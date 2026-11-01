@@ -1,0 +1,81 @@
+{
+  "source_sha256": "2de95795dce235605a9f8260fb845b343d19ca8a403aab0c2a70878f8b48fe16",
+  "versioned_source_sha256": "f2e6d96188f4ed904ba9d5705940e22a98db2a9fc5d209cdc0afc12fccc10fb9",
+  "shared_swift_files": 4,
+  "helper_python_files": 4,
+  "ai_ocr_swift_files": 7,
+  "source_files": [
+    {
+      "path": "macOS/main.swift",
+      "sha256": "f2e6d96188f4ed904ba9d5705940e22a98db2a9fc5d209cdc0afc12fccc10fb9"
+    },
+    {
+      "path": "SharedCore/Package.swift",
+      "sha256": "bf98a3c4c844fc41cb1820666aee82bb71b56611c8c4f22a7a41994a226b14af"
+    },
+    {
+      "path": "SharedCore/Sources/BW1300SharedCore/BLECodec.swift",
+      "sha256": "659c8c4509f1ca5c64f78eb8691a51e014e32689524b47f43d58bbd45b196cff"
+    },
+    {
+      "path": "SharedCore/Sources/BW1300SharedCore/Media.swift",
+      "sha256": "c79483dd2dcdb333119007adbba38c1940385edd6e56f1b4ecf1a15c304a1f87"
+    },
+    {
+      "path": "SharedCore/Sources/BW1300SharedCore/ValidationAndAI.swift",
+      "sha256": "70db559e4c3c3c10f851e33404dc1c50f0eeeba54b8fac20c468aeef3e89a5d1"
+    },
+    {
+      "path": "SharedCore/Tests/BW1300SharedCoreTests/SharedCoreTests.swift",
+      "sha256": "c943da5b26b785d98dcdac4d4dc5f61f7c02c0cf7c646b26994e23f25d445572"
+    },
+    {
+      "path": "Helpers/bw1300_analysis_cache_reuse.py",
+      "sha256": "d5398c08324e53b295fba08c0741b798edefbd81b1fa0d8b4167ca0b918fcdd9"
+    },
+    {
+      "path": "Helpers/bw1300_analysis_cache_safe.py",
+      "sha256": "70fe2729cbdc46968a2979609a62e90aad9b04a3a30dc7bfe2f8e5de830d58cf"
+    },
+    {
+      "path": "Helpers/bw1300_download_safe.py",
+      "sha256": "95aa2dc969673fdda65301c3cffc9b2788c0a04021b3eb951327767f0989a0c8"
+    },
+    {
+      "path": "Helpers/bw1300_video_safe.py",
+      "sha256": "d4bd53bd641b12c6a42131a77af00be806e9694a1a490dfbfbf79460b3c89d00"
+    },
+    {
+      "path": "Labs/BW1300-AI-Lab-R6-E16E16B/AIProbe.swift",
+      "sha256": "a03024981deaa480914f92b7dd295d8dc6497d3472a15de33e3a6919669362af"
+    },
+    {
+      "path": "Labs/BW1300-AI-Lab-R6-E16E16B/OCRProbe.swift",
+      "sha256": "708c4ac3e98c2d5b73b5a64d1d669ae3b0bd5eae09db936196a23a36eb3ceefa"
+    },
+    {
+      "path": "Labs/BW1300-AI-Lab-R6-E16E16B1/AIProbe.swift",
+      "sha256": "bb524777585eca826968362e55597574922415bcceee8af0c58672cfc0688309"
+    },
+    {
+      "path": "Labs/BW1300-AI-Lab-R6-E16E16C/AIProbe.swift",
+      "sha256": "d1c823fc0a7a4b2323c97b2542790b7ecd247e350822f7ea5898f3043ad040a6"
+    },
+    {
+      "path": "Labs/BW1300-AI-Lab-R6-E16E16C3/AIProbeGuided.swift",
+      "sha256": "3e33c0a54d069eba502e98c025ba4d8708d6842458d21395189b70037e88370f"
+    },
+    {
+      "path": "Labs/BW1300-OCR-Lab-R6-E16E16E1/OCRFastProbe.swift",
+      "sha256": "7814a6544c25eaf5914e875365ebd85fdf67de807b5987e765c64d6d8957143f"
+    },
+    {
+      "path": "Labs/BW1300-OCR-Lab-R6-E16E16E2/OCRAccurateProbe.swift",
+      "sha256": "f04624633d3f4185eded9cad6f8a9206ddc477e11413ebbe0c1b0d2d13055e41"
+    },
+    {
+      "path": "BuildArchive/BW1300_R6_E16E17F5G_build.py",
+      "sha256": "1e2061b957d5c506897d57472ea10c5be6be59f5b2c47778554f2333d415c672"
+    }
+  ]
+}

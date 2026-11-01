@@ -1,0 +1,8 @@
+{
+  "app_version": "0.1.0",
+  "build": 1,
+  "development_baseline": "R6-E17F5G",
+  "git_tag": "v0.1.0-macos-beta.1",
+  "platform": "macOS",
+  "status": "source snapshot; versioned macOS rebuild pending"
+}
