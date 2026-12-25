@@ -95,13 +95,15 @@ private struct SettingsContent: View {
                 }
 
                 Section {
-                    Toggle("啟用 Google 即時搜尋（查展覽、新聞、天氣）", isOn: $vm.enableGoogleSearch)
+                    Toggle("啟用 Google 即時搜尋（需 AI Studio 綁卡）", isOn: $vm.enableGoogleSearch)
                     Toggle("回到 App 自動下載眼鏡新照片", isOn: $vm.autoDownloadOnWiFiDetected)
                     Toggle("下載照片自動存入 iPhone 相簿", isOn: $vm.autoSaveToPhotosLibrary)
                     Toggle("Gemini 回覆自動從眼鏡朗讀", isOn: $vm.autoSpeakAnswers)
                     Toggle("提問時附帶本機 OCR 文字", isOn: $vm.attachOCRToGemini)
                 } header: {
                     Text("體驗與語音")
+                } footer: {
+                    Text("Google 即時搜尋在免費版 API Key 上額度為 0（若開啟遇到 429，App 會自動改用一般模式回答）。若在 Google AI Studio 綁定付款方式，每月送 5,000 次免費搜尋即可即時查展覽、新聞與天氣。")
                 }
 
                 Section {

@@ -23,7 +23,7 @@ public struct BWGeminiConfiguration: Equatable, Sendable {
         model: String = BWGeminiConfiguration.defaultModel,
         systemInstruction: String = BWGeminiConfiguration.defaultSystemInstruction,
         baseURL: URL = BWGeminiConfiguration.defaultBaseURL,
-        enableGoogleSearch: Bool = true
+        enableGoogleSearch: Bool = false
     ) {
         self.apiKey = apiKey
         self.model = model
@@ -239,6 +239,13 @@ public final class BWGeminiClient: BWImageAnalyzer, @unchecked Sendable {
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else {
             throw BWGeminiError.invalidResponseFormat
+        }
+        if useGoogleSearch, [429, 400, 403].contains(http.statusCode) {
+            return try await generateContent(
+                contents: contents,
+                expectJSON: expectJSON,
+                useGoogleSearch: false
+            )
         }
         guard (200...299).contains(http.statusCode) else {
             let errMsg = Self.extractErrorMessage(from: data) ?? "請求失敗"

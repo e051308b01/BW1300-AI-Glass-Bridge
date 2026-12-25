@@ -331,20 +331,64 @@ private struct GlassesSyncDashboard: View {
             .buttonStyle(.plain)
 
             Button {
+                Task { await vm.captureThroughGlassesBLEAndAskGemini() }
+            } label: {
+                HStack(spacing: 10) {
+                    if vm.isCapturingBLEPhoto {
+                        ProgressView()
+                            .tint(.white)
+                    } else {
+                        Image(systemName: "eye.circle.fill")
+                            .font(.title2)
+                            .foregroundStyle(.white)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(vm.isCapturingBLEPhoto ? "眼鏡正在藍牙直傳眼前畫面..." : "眼鏡秒拍眼前問 Gemini")
+                            .font(.headline)
+                            .foregroundStyle(.white)
+                        Text(
+                            ble.photoTransferProgress
+                                ?? "免切 Wi-Fi・藍牙直傳眼鏡照片並耳機播報"
+                        )
+                        .font(.caption2)
+                        .foregroundStyle(.white.opacity(0.88))
+                        .lineLimit(1)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption.bold())
+                        .foregroundStyle(.white.opacity(0.8))
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .background(
+                    LinearGradient(
+                        colors: [Color.teal, Color.green],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    ),
+                    in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(vm.isCapturingBLEPhoto)
+
+            Button {
                 vm.showQuickCamera = true
             } label: {
                 HStack(spacing: 8) {
-                    Image(systemName: "camera.viewfinder")
-                        .font(.body.weight(.semibold))
-                    Text("拍眼前秒問 Gemini（免切 Wi-Fi・耳機播報）")
-                        .font(.subheadline.weight(.medium))
+                    Image(systemName: "iphone.rear.camera")
+                        .font(.caption.weight(.semibold))
+                    Text("改用手機相機拍眼前問 Gemini")
+                        .font(.caption.weight(.medium))
                         .lineLimit(1)
-                        .minimumScaleFactor(0.8)
+                        .minimumScaleFactor(0.85)
                     Spacer()
                 }
+                .foregroundStyle(.secondary)
                 .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+                .padding(.vertical, 8)
+                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 10))
             }
             .buttonStyle(.plain)
 

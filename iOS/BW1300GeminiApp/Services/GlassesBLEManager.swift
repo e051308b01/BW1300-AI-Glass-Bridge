@@ -15,6 +15,8 @@ enum GlassesBLEError: Error, LocalizedError {
     case notConnected
     case characteristicsUnavailable
     case wifiRefusedLowBatteryOrCharging
+    case photoChannelUnavailable
+    case emptyBLEPhoto
     case timeout(String)
 
     var errorDescription: String? {
@@ -27,18 +29,24 @@ enum GlassesBLEError: Error, LocalizedError {
             return "找不到眼鏡控制通道（AA12 / AA13 / AA14）。"
         case .wifiRefusedLowBatteryOrCharging:
             return "眼鏡回傳 Wi-Fi 未開啟（若電量低於 15% 請先充電；若剛剛已開啟過，請再按一次「同步眼鏡新照片」重新喚醒）。"
+        case .photoChannelUnavailable:
+            return "這副眼鏡目前未開放 AA15 藍牙直傳照片通道（請查看「設定 → BLE 即時封包紀錄」確認回傳封包）。"
+        case .emptyBLEPhoto:
+            return "眼鏡未回傳完整的藍牙照片資料，請確認眼鏡已配戴且電量充足後再試一次。"
         case .timeout(let step):
             return "BLE 等待逾時：\(step)"
         }
     }
 }
 
-/// Manages CoreBluetooth communication with BW1300 glasses on iOS (AA12/AA13/AA14).
+/// Manages CoreBluetooth communication with BW1300 glasses on iOS (AA12/AA13/AA14/AA15).
 @MainActor
 final class GlassesBLEManager: NSObject, ObservableObject {
     @Published var isConnected = false
     @Published var isScanning = false
     @Published var isGlassesWiFiActive = false
+    @Published var hasPhotoChannel = false
+    @Published var photoTransferProgress: String?
     @Published var connectedName: String?
     @Published var statusText = "尚未連線"
     @Published var battery: BWBatteryReading?
@@ -48,15 +56,27 @@ final class GlassesBLEManager: NSObject, ObservableObject {
     private let serviceUUID = CBUUID(string: BW1300BLEConstants.serviceUUID)
     private let writeUUID = CBUUID(string: BW1300BLEConstants.writeUUID)
     private let notifyUUID = CBUUID(string: BW1300BLEConstants.notifyUUID)
+    private let photoNotifyUUID = CBUUID(string: BW1300BLEConstants.photoNotifyUUID)
 
     private var central: CBCentralManager?
     private var peripheral: CBPeripheral?
     private var writeChar: CBCharacteristic?
+    private var photoNotifyChar: CBCharacteristic?
+    private var isCmdNotifyReady = false
+    private var isPhotoNotifyReady = false
     private var targetPrefix = BW1300BLEConstants.defaultDevicePrefix
     private var pendingFallbackSSID = "DH-wI-b294"
 
     private var readyContinuation: CheckedContinuation<Void, Error>?
     private var ssidContinuation: CheckedContinuation<String, Error>?
+    private var photoContinuation: CheckedContinuation<Data, Error>?
+
+    // BLE AA15 photo reassembly state
+    private var isCapturingPhoto = false
+    private var expectedPhotoSize: Int?
+    private var photoBuffer = Data()
+    private var photoHighWaterMark = 0
+    private var photoChunks: [(offset: Int, bytes: [UInt8])] = []
 
     override init() {
         super.init()
@@ -101,8 +121,66 @@ final class GlassesBLEManager: NSObject, ObservableObject {
         try writeCommand(BWBLECodec.batteryQueryCommand(), label: "查詢電量 0x17")
     }
 
+    /// Triggers glasses camera via BLE `0x22` and streams the JPEG directly back over BLE `AA15`
+    /// without ever switching Wi-Fi (iPhone stays on 4G/5G/Home Wi-Fi!).
+    func capturePhotoOverBLE(devicePrefix: String, highQuality: Bool = true) async throws -> Data {
+        try await connectIfNeeded(devicePrefix: devicePrefix)
+        guard hasPhotoChannel else {
+            throw GlassesBLEError.photoChannelUnavailable
+        }
+
+        isCapturingPhoto = true
+        expectedPhotoSize = nil
+        photoBuffer = Data()
+        photoHighWaterMark = 0
+        photoChunks = []
+        photoTransferProgress = "正在請眼鏡拍眼前畫面..."
+        statusText = "正在透過藍牙直拍眼鏡畫面..."
+
+        return try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Data, Error>) in
+            self.photoContinuation?.resume(throwing: GlassesBLEError.timeout("被新的藍牙拍照請求取代"))
+            self.photoContinuation = cont
+
+            do {
+                let cmd = BWBLECodec.takePhotoBLECommand(highQuality: highQuality)
+                try self.writeCommand(cmd, label: "藍牙直拍 0x22 (\(highQuality ? "0x31" : "0x30"))")
+            } catch {
+                self.resetPhotoCaptureState()
+                self.photoContinuation?.resume(throwing: error)
+                self.photoContinuation = nil
+                return
+            }
+
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 18_000_000_000)
+                guard let self = self, let pending = self.photoContinuation else { return }
+                let recovered = BWBLECodec.repairBLEPhotoData(
+                    chunks: self.photoChunks,
+                    rawBuffer: self.photoBuffer,
+                    expectedSize: self.expectedPhotoSize
+                )
+                self.resetPhotoCaptureState()
+                self.photoContinuation = nil
+                if recovered.count > 2048,
+                   recovered[recovered.startIndex] == 0xFF,
+                   recovered[recovered.index(after: recovered.startIndex)] == 0xD8 {
+                    self.statusText = "藍牙直拍完成（逾時補救：\(recovered.count / 1024) KB）"
+                    pending.resume(returning: recovered)
+                } else {
+                    self.statusText = "藍牙直拍逾時，未收到完整照片"
+                    pending.resume(throwing: GlassesBLEError.timeout("等待眼鏡透過 AA15 傳回照片（已收 \(self.photoHighWaterMark) bytes）"))
+                }
+            }
+        }
+    }
+
+    private func resetPhotoCaptureState() {
+        isCapturingPhoto = false
+        photoTransferProgress = nil
+    }
+
     /// Sends BLE 0x39 to wake the glasses Wi-Fi AP.
-    /// Resolves immediately on 0x25 SSID, or after 1.5s once 0x39 ACK=0x01 / 0x45 AP=active is received,
+    /// Resolves immediately on 0x25 SSID, or after 1.2s once 0x39 ACK=0x01 / 0x45 AP=active is received,
     /// and fails immediately if 0x39 returns 0x00 (low battery / charging).
     func wakeWiFiAP(devicePrefix: String, fallbackSSID: String? = nil) async throws -> String {
         try await connectIfNeeded(devicePrefix: devicePrefix)
@@ -141,8 +219,17 @@ final class GlassesBLEManager: NSObject, ObservableObject {
         }
         peripheral = nil
         writeChar = nil
+        photoNotifyChar = nil
+        hasPhotoChannel = false
+        isCmdNotifyReady = false
+        isPhotoNotifyReady = false
         isConnected = false
         connectedName = nil
+        resetPhotoCaptureState()
+        if let pendingPhoto = photoContinuation {
+            photoContinuation = nil
+            pendingPhoto.resume(throwing: GlassesBLEError.notConnected)
+        }
         statusText = "未連線"
     }
 
@@ -235,16 +322,107 @@ final class GlassesBLEManager: NSObject, ObservableObject {
     private func handleDisconnected(_ error: Error?) {
         isConnected = false
         isGlassesWiFiActive = false
+        hasPhotoChannel = false
+        isCmdNotifyReady = false
+        isPhotoNotifyReady = false
         writeChar = nil
+        photoNotifyChar = nil
         peripheral = nil
+        resetPhotoCaptureState()
         statusText = "已離線（點擊同步時將自動重連）"
         if let pending = readyContinuation {
             readyContinuation = nil
             pending.resume(throwing: error ?? GlassesBLEError.notConnected)
         }
+        if let pendingPhoto = photoContinuation {
+            photoContinuation = nil
+            pendingPhoto.resume(throwing: error ?? GlassesBLEError.notConnected)
+        }
     }
 
-    private func handleIncomingData(_ data: Data) {
+    private func handlePhotoFrameData(_ data: Data) {
+        guard isCapturingPhoto else {
+            appendLog(direction: "RX", summary: "AA15 閒置封包 (\(data.count) bytes)", rawHex: Self.hex(data.prefix(20)))
+            return
+        }
+        guard let photoFrame = BWBLECodec.decodePhotoFrame(data) else {
+            appendLog(direction: "RX", summary: "AA15 非標準封包 (\(data.count) bytes)", rawHex: Self.hex(data.prefix(20)))
+            return
+        }
+        let bytes = [UInt8](photoFrame.payload)
+        switch photoFrame.command {
+        case BWBLEPhotoFrame.cmdPhotoStart:
+            expectedPhotoSize = nil
+            if bytes.count >= 4 {
+                expectedPhotoSize = (Int(bytes[2]) << 8) | Int(bytes[3])
+            }
+            photoBuffer = Data(count: expectedPhotoSize ?? 0)
+            photoHighWaterMark = 0
+            photoChunks = []
+            let sizeLabel = expectedPhotoSize.map { "\($0) bytes" } ?? "未知大小"
+            photoTransferProgress = "開始接收眼鏡照片（\(sizeLabel)）..."
+            appendLog(direction: "RX", summary: "AA15 PHOTO_START (\(sizeLabel))", rawHex: Self.hex(data.prefix(20)))
+
+        case BWBLEPhotoFrame.cmdPhotoTrans:
+            guard bytes.count > 4 else { return }
+            let offset = (Int(bytes[0]) << 24)
+                | (Int(bytes[1]) << 16)
+                | (Int(bytes[2]) << 8)
+                | Int(bytes[3])
+            let chunkBytes = Array(bytes[4...])
+            let endOffset = offset + chunkBytes.count
+            guard offset >= 0, endOffset <= 4 * 1024 * 1024 else { return }
+            if photoBuffer.count < endOffset {
+                photoBuffer.append(contentsOf: repeatElement(0, count: endOffset - photoBuffer.count))
+            }
+            photoBuffer.replaceSubrange(offset..<endOffset, with: chunkBytes)
+            photoHighWaterMark = max(photoHighWaterMark, endOffset)
+            photoChunks.append((offset: offset, bytes: chunkBytes))
+
+            if let expected = expectedPhotoSize, expected > 0 {
+                let pct = min(100, Int((Double(photoHighWaterMark) / Double(expected)) * 100.0))
+                photoTransferProgress = "接收眼鏡照片中 \(pct)%（\(photoHighWaterMark / 1024) KB）..."
+            } else {
+                photoTransferProgress = "接收眼鏡照片中（\(photoHighWaterMark / 1024) KB）..."
+            }
+
+        case BWBLEPhotoFrame.cmdPhotoEnd:
+            let finalData = BWBLECodec.repairBLEPhotoData(
+                chunks: photoChunks,
+                rawBuffer: photoBuffer,
+                expectedSize: expectedPhotoSize
+            )
+            appendLog(
+                direction: "RX",
+                summary: "AA15 PHOTO_END（\(finalData.count) bytes，共 \(photoChunks.count) 塊）",
+                rawHex: Self.hex(data.prefix(16))
+            )
+            resetPhotoCaptureState()
+            if let pending = photoContinuation {
+                photoContinuation = nil
+                if finalData.count > 512,
+                   finalData[finalData.startIndex] == 0xFF,
+                   finalData[finalData.index(after: finalData.startIndex)] == 0xD8 {
+                    statusText = "藍牙直拍完成（\(finalData.count / 1024) KB）"
+                    pending.resume(returning: finalData)
+                } else {
+                    statusText = "藍牙照片資料異常（\(finalData.count) bytes）"
+                    pending.resume(throwing: GlassesBLEError.emptyBLEPhoto)
+                }
+            }
+
+        default:
+            let cmdHex = String(format: "0x%02X", photoFrame.command)
+            appendLog(direction: "RX", summary: "AA15 未知指令 \(cmdHex)", rawHex: Self.hex(data.prefix(20)))
+        }
+    }
+
+    private func handleIncomingData(_ data: Data, from characteristicUUID: CBUUID) {
+        if characteristicUUID == photoNotifyUUID {
+            handlePhotoFrameData(data)
+            return
+        }
+
         let rawHex = Self.hex(data)
         guard let frame = try? BWBLECodec.decode(data) else {
             appendLog(direction: "RX", summary: "非標準封包 (\(data.count) bytes)", rawHex: rawHex)
@@ -264,6 +442,12 @@ final class GlassesBLEManager: NSObject, ObservableObject {
             let chargeLabel = reading.isChargingCandidate ? "充電中" : "使用中"
             statusText = "電量 \(reading.percent)%（\(chargeLabel)）"
             appendLog(direction: "RX", summary: "電量推播 0x53: \(reading.percent)% (\(chargeLabel))", rawHex: rawHex)
+
+        case .takePhotoAck:
+            if isCapturingPhoto {
+                photoTransferProgress = "眼鏡已快門拍照，正在透過藍牙傳回..."
+            }
+            appendLog(direction: "RX", summary: "拍照確認 0x22（等待 AA15 影像）", rawHex: rawHex)
 
         case .wifiWakeAck(let accepted, _):
             if accepted {
@@ -316,6 +500,15 @@ final class GlassesBLEManager: NSObject, ObservableObject {
             let cmdHex = String(format: "0x%02X", cmd)
             appendLog(direction: "RX", summary: "未解碼事件 \(cmdHex)", rawHex: rawHex)
         }
+    }
+
+    private func completeReadyIfChannelsSubscribed() {
+        guard isCmdNotifyReady, (!hasPhotoChannel || isPhotoNotifyReady) else { return }
+        isConnected = true
+        let photoTag = hasPhotoChannel ? "・含 AA15 直拍" : ""
+        statusText = "BLE 已就緒（\(connectedName ?? targetPrefix)\(photoTag)）"
+        readyContinuation?.resume()
+        readyContinuation = nil
     }
 }
 
@@ -378,7 +571,7 @@ extension GlassesBLEManager: CBCentralManagerDelegate, CBPeripheralDelegate {
                 self.failReady(GlassesBLEError.characteristicsUnavailable)
                 return
             }
-            peripheral.discoverCharacteristics([self.writeUUID, self.notifyUUID], for: service)
+            peripheral.discoverCharacteristics([self.writeUUID, self.notifyUUID, self.photoNotifyUUID], for: service)
         }
     }
 
@@ -399,6 +592,16 @@ extension GlassesBLEManager: CBCentralManagerDelegate, CBPeripheralDelegate {
                 return
             }
             self.writeChar = w
+            self.isCmdNotifyReady = false
+            self.isPhotoNotifyReady = false
+            if let p = chars.first(where: { $0.uuid == self.photoNotifyUUID }) {
+                self.photoNotifyChar = p
+                self.hasPhotoChannel = true
+                peripheral.setNotifyValue(true, for: p)
+            } else {
+                self.photoNotifyChar = nil
+                self.hasPhotoChannel = false
+            }
             peripheral.setNotifyValue(true, for: n)
         }
     }
@@ -409,16 +612,25 @@ extension GlassesBLEManager: CBCentralManagerDelegate, CBPeripheralDelegate {
         error: Error?
     ) {
         Task { @MainActor in
+            if characteristic.uuid == self.photoNotifyUUID {
+                if error == nil, characteristic.isNotifying {
+                    self.isPhotoNotifyReady = true
+                } else {
+                    // Don't block BLE connection if AA15 notification fails on a variant unit.
+                    self.hasPhotoChannel = false
+                }
+                self.completeReadyIfChannelsSubscribed()
+                return
+            }
+
             guard characteristic.uuid == self.notifyUUID else { return }
             if let error = error {
                 self.failReady(error)
                 return
             }
             if characteristic.isNotifying {
-                self.isConnected = true
-                self.statusText = "BLE 已就緒（\(self.connectedName ?? self.targetPrefix)）"
-                self.readyContinuation?.resume()
-                self.readyContinuation = nil
+                self.isCmdNotifyReady = true
+                self.completeReadyIfChannelsSubscribed()
             }
         }
     }
@@ -429,8 +641,9 @@ extension GlassesBLEManager: CBCentralManagerDelegate, CBPeripheralDelegate {
         error: Error?
     ) {
         guard error == nil, let data = characteristic.value else { return }
+        let uuid = characteristic.uuid
         Task { @MainActor in
-            self.handleIncomingData(data)
+            self.handleIncomingData(data, from: uuid)
         }
     }
 }

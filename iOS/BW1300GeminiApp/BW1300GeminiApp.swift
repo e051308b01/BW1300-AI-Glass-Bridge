@@ -67,7 +67,7 @@ struct AskGeminiIntent: AppIntent {
         } else {
             systemPrompt = BWGeminiConfiguration.defaultSystemInstruction
         }
-        let enableSearch = defaults.object(forKey: "bw1300.ios.enableGoogleSearch") as? Bool ?? true
+        let enableSearch = defaults.object(forKey: "bw1300.ios.enableGoogleSearch") as? Bool ?? false
         let voiceSystemPrompt = systemPrompt + "\n請用簡潔、自然口語的繁體中文回答，適合直接透過語音念出，不要使用 Markdown 符號或星號。"
 
         let client = BWGeminiClient(

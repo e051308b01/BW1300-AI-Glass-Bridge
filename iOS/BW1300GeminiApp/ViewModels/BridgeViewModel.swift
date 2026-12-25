@@ -46,7 +46,8 @@ final class BridgeViewModel: ObservableObject {
     @Published var voiceChatHistory: [BWGeminiChatTurn] = []
     @Published var isVoiceAsking = false
 
-    // Experimental direct glasses live-view / remote shutter
+    // Experimental direct glasses live-view / remote shutter / BLE AA15 direct photo
+    @Published var isCapturingBLEPhoto = false
     @Published var isLiveLooking = false
     @Published var liveCameraProbeReport: String?
 
@@ -123,7 +124,7 @@ final class BridgeViewModel: ObservableObject {
         self.autoLeaveWiFiAfterSync = d.object(forKey: "bw1300.ios.autoLeaveWiFi") as? Bool ?? true
         self.autoSpeakAnswers = d.object(forKey: "bw1300.ios.autoSpeak") as? Bool ?? true
         self.attachOCRToGemini = d.object(forKey: "bw1300.ios.attachOCR") as? Bool ?? true
-        self.enableGoogleSearch = d.object(forKey: "bw1300.ios.enableGoogleSearch") as? Bool ?? true
+        self.enableGoogleSearch = d.object(forKey: "bw1300.ios.enableGoogleSearch") as? Bool ?? false
         refreshKeychainFlags()
     }
 
@@ -510,7 +511,36 @@ final class BridgeViewModel: ObservableObject {
         lastErrorMessage = nil
     }
 
-    // MARK: - Experimental Direct Glasses Lens ("Look What's In Front Of Me")
+    // MARK: - Direct Glasses Lens Over BLE (`0x22` -> `AA15`, Zero Wi-Fi Switch!)
+
+    /// Snaps a photo directly from the BW1300 glasses camera and streams the JPEG over BLE `AA15`
+    /// while iPhone stays on 4G/5G/Home Wi-Fi, then asks Gemini and speaks the answer into the glasses.
+    func captureThroughGlassesBLEAndAskGemini(
+        question: String = "請直接告訴我眼前看到什麼？用簡短自然的繁體中文口語說明。"
+    ) async {
+        guard !isCapturingBLEPhoto else { return }
+        isCapturingBLEPhoto = true
+        lastErrorMessage = nil
+        pipelineStatus = "正在透過藍牙請眼鏡拍眼前畫面（免切 Wi-Fi）..."
+        defer { isCapturingBLEPhoto = false }
+
+        do {
+            let jpeg = try await ble.capturePhotoOverBLE(devicePrefix: bleDevicePrefix, highQuality: true)
+            let stamp = Int(Date().timeIntervalSince1970)
+            let record = try mediaStore.saveImportedPhoto(name: "GlassesBLE_\(stamp).jpg", data: jpeg)
+            await autoSaveToPhotosIfEnabled(record: record, data: jpeg)
+            pipelineStatus = "已透過藍牙收到眼鏡照片（\(jpeg.count / 1024) KB），正在交給 Gemini 分析！"
+            openRecordInGemini(record.id)
+            if hasGeminiAPIKey {
+                await askGemini(for: record.id, question: question)
+            }
+        } catch {
+            lastErrorMessage = error.localizedDescription
+            pipelineStatus = "藍牙直拍失敗：\(error.localizedDescription)"
+        }
+    }
+
+    // MARK: - Experimental Direct Glasses Lens Over Wi-Fi (Novatek LiveView / RTSP)
 
     func runLiveCameraProbe() async {
         guard !isLiveLooking else { return }
