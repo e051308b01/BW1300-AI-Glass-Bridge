@@ -8,6 +8,7 @@ public struct BWGeminiConfiguration: Equatable, Sendable {
     public static let defaultBaseURL = URL(string: "https://generativelanguage.googleapis.com/v1beta")!
     public static let defaultSystemInstruction = """
     你是使用者的智慧眼鏡（BW1300）隨身 AI 助理。請使用繁體中文回答，語氣自然簡潔，適合手機閱讀或語音播報。
+    若使用者詢問最新展覽、新聞、天氣、營業時間或即時資訊，請直接使用 Google 搜尋工具查詢最新資料再回答。
     回答照片問題時，請優先依據實際視覺內容；看不清楚或不確定的細節請直接說明，不要臆測。
     """
 
@@ -15,17 +16,20 @@ public struct BWGeminiConfiguration: Equatable, Sendable {
     public var model: String
     public var systemInstruction: String
     public var baseURL: URL
+    public var enableGoogleSearch: Bool
 
     public init(
         apiKey: String,
         model: String = BWGeminiConfiguration.defaultModel,
         systemInstruction: String = BWGeminiConfiguration.defaultSystemInstruction,
-        baseURL: URL = BWGeminiConfiguration.defaultBaseURL
+        baseURL: URL = BWGeminiConfiguration.defaultBaseURL,
+        enableGoogleSearch: Bool = true
     ) {
         self.apiKey = apiKey
         self.model = model
         self.systemInstruction = systemInstruction
         self.baseURL = baseURL
+        self.enableGoogleSearch = enableGoogleSearch
     }
 }
 
@@ -72,7 +76,7 @@ public enum BWGeminiError: Error, LocalizedError, Equatable {
 }
 
 /// Multimodal Gemini REST API client conforming to `BWImageAnalyzer`, plus
-/// multi-turn photo & voice Q&A for BW1300 smart glasses.
+/// multi-turn photo & voice Q&A with optional Google Search grounding.
 public final class BWGeminiClient: BWImageAnalyzer, @unchecked Sendable {
     public let configuration: BWGeminiConfiguration
     private let session: URLSession
@@ -123,7 +127,8 @@ public final class BWGeminiClient: BWImageAnalyzer, @unchecked Sendable {
                     ]
                 )
             ],
-            expectJSON: true
+            expectJSON: true,
+            useGoogleSearch: false
         )
 
         if let parsed = Self.parseStructuredAnalysis(from: rawText) {
@@ -151,7 +156,7 @@ public final class BWGeminiClient: BWImageAnalyzer, @unchecked Sendable {
         )
     }
 
-    /// Multi-turn multimodal Q&A (supports image + question + conversation history + optional on-device OCR context).
+    /// Multi-turn multimodal Q&A (supports image + question + conversation history + optional OCR + Google Search).
     public func ask(
         imageData: Data?,
         mimeType: String = "image/jpeg",
@@ -195,12 +200,20 @@ public final class BWGeminiClient: BWImageAnalyzer, @unchecked Sendable {
             contents.append(GeminiContent(role: "user", parts: [.text(cleanedQuestion)]))
         }
 
-        return try await generateContent(contents: contents, expectJSON: false)
+        return try await generateContent(
+            contents: contents,
+            expectJSON: false,
+            useGoogleSearch: configuration.enableGoogleSearch
+        )
     }
 
     // MARK: - Internal Transport & Parsing
 
-    private func generateContent(contents: [GeminiContent], expectJSON: Bool) async throws -> String {
+    private func generateContent(
+        contents: [GeminiContent],
+        expectJSON: Bool,
+        useGoogleSearch: Bool
+    ) async throws -> String {
         let key = configuration.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else {
             throw BWGeminiError.missingAPIKey
@@ -216,6 +229,7 @@ public final class BWGeminiClient: BWImageAnalyzer, @unchecked Sendable {
         let body = GeminiGenerateRequest(
             systemInstruction: sysText.isEmpty ? nil : GeminiContent(role: nil, parts: [.text(sysText)]),
             contents: contents,
+            tools: useGoogleSearch ? [GeminiTool(googleSearch: GeminiEmptyObject())] : nil,
             generationConfig: expectJSON
                 ? GeminiGenerationConfig(responseMimeType: "application/json")
                 : nil
@@ -295,12 +309,24 @@ public final class BWGeminiClient: BWImageAnalyzer, @unchecked Sendable {
 private struct GeminiGenerateRequest: Encodable {
     let systemInstruction: GeminiContent?
     let contents: [GeminiContent]
+    let tools: [GeminiTool]?
     let generationConfig: GeminiGenerationConfig?
 
     enum CodingKeys: String, CodingKey {
         case systemInstruction = "system_instruction"
         case contents
+        case tools
         case generationConfig
+    }
+}
+
+private struct GeminiEmptyObject: Encodable {}
+
+private struct GeminiTool: Encodable {
+    let googleSearch: GeminiEmptyObject
+
+    enum CodingKeys: String, CodingKey {
+        case googleSearch = "google_search"
     }
 }
 

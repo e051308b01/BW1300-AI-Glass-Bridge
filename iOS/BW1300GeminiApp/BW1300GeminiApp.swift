@@ -59,15 +59,23 @@ struct AskGeminiIntent: AppIntent {
             model = BWGeminiConfiguration.defaultModel
         }
 
-        let systemPrompt = defaults.string(forKey: "bw1300.ios.geminiSystemPrompt")
-            ?? BWGeminiConfiguration.defaultSystemInstruction
+        let savedPrompt = defaults.string(forKey: "bw1300.ios.geminiSystemPrompt")
+        let systemPrompt: String
+        if let savedPrompt,
+           !(savedPrompt.hasPrefix("你是使用者的智慧眼鏡（BW1300）隨身 AI 助理。") && !savedPrompt.contains("Google 搜尋")) {
+            systemPrompt = savedPrompt
+        } else {
+            systemPrompt = BWGeminiConfiguration.defaultSystemInstruction
+        }
+        let enableSearch = defaults.object(forKey: "bw1300.ios.enableGoogleSearch") as? Bool ?? true
         let voiceSystemPrompt = systemPrompt + "\n請用簡潔、自然口語的繁體中文回答，適合直接透過語音念出，不要使用 Markdown 符號或星號。"
 
         let client = BWGeminiClient(
             configuration: BWGeminiConfiguration(
                 apiKey: apiKey,
                 model: model,
-                systemInstruction: voiceSystemPrompt
+                systemInstruction: voiceSystemPrompt,
+                enableGoogleSearch: enableSearch
             )
         )
 

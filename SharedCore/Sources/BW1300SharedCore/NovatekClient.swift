@@ -2,6 +2,9 @@ import Foundation
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
+#if canImport(Network)
+import Network
+#endif
 
 public enum BWNovatekError: Error, LocalizedError, Equatable {
     case invalidGatewayHost
@@ -267,26 +270,111 @@ public final class BWNovatekClient: @unchecked Sendable {
         throw BWDownloadError.invalidJPEG
     }
 
-    private func queryRawCGI(cmd: Int) async -> String? {
+    /// Attempts instant live-view JPEG snapshot using Novatek Movie/LiveView RAWENC sequence:
+    /// `cmd=3001&par=1` (Movie mode) -> `cmd=2015&par=1` (LiveView Start) -> `cmd=2017` (RAWENC trigger)
+    /// -> `cmd=2018` (GET_RAWENC_JPG), and also probes `rtsp://host/xxx.mov` while LiveView is active.
+    public func captureLiveViewRawEncJPEG(rtspPath: String = "/xxx.mov") async -> BWLiveSnapshotResult {
+        let modeXML = try? await switchMode(1)
+        try? await Task.sleep(nanoseconds: 500_000_000)
+
+        let liveXML = await queryRawCGI(cmd: 2015, par: 1)
+        try? await Task.sleep(nanoseconds: 600_000_000)
+
+        var jpegData: Data?
+        var triggerXML: String?
+        var fetchStatus: Int?
+        var fetchText: String?
+
+        let triggerResp = await fetchRawCGIBytes(cmd: 2017)
+        if let bytes = triggerResp.data, Self.looksLikeJPEG(bytes) {
+            jpegData = bytes
+            triggerXML = "直接回傳 JPEG（\(bytes.count) bytes）"
+        } else {
+            triggerXML = triggerResp.utf8Preview ?? "無回應（HTTP \(triggerResp.statusCode.map(String.init) ?? "-")）"
+        }
+
+        if jpegData == nil {
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            let fetchResp = await fetchRawCGIBytes(cmd: 2018)
+            fetchStatus = fetchResp.statusCode
+            if let bytes = fetchResp.data, Self.looksLikeJPEG(bytes) {
+                jpegData = bytes
+                fetchText = "成功取得 JPEG（\(bytes.count) bytes）"
+            } else {
+                fetchText = fetchResp.utf8Preview ?? "無回應（HTTP \(fetchResp.statusCode.map(String.init) ?? "-")）"
+            }
+        }
+
+        let rtspReport = await probeRTSPDescribe(path: rtspPath)
+
+        return BWLiveSnapshotResult(
+            modeSwitchXML: modeXML,
+            liveViewStartXML: liveXML,
+            rawEncTriggerXML: triggerXML,
+            rawEncFetchStatus: fetchStatus,
+            rawEncFetchText: fetchText,
+            jpegData: jpegData,
+            rtspProbeReport: rtspReport
+        )
+    }
+
+    /// Read-only TCP port 554 RTSP `DESCRIBE` probe to inspect SDP video codec & stream readiness.
+    public func probeRTSPDescribe(path: String = "/xxx.mov") async -> String {
+        #if canImport(Network)
+        let normalizedPath = path.hasPrefix("/") ? path : "/\(path)"
+        let probe = RTSPDescribeProbe(host: host, path: normalizedPath)
+        return await withCheckedContinuation { continuation in
+            probe.start(continuation: continuation)
+        }
+        #else
+        return "此平台不支援 Network.framework RTSP 探測"
+        #endif
+    }
+
+    private func queryRawCGI(cmd: Int, par: Int? = nil) async -> String? {
+        let resp = await fetchRawCGIBytes(cmd: cmd, par: par)
+        guard resp.statusCode == 200 else { return nil }
+        return resp.utf8Preview
+    }
+
+    private func fetchRawCGIBytes(
+        cmd: Int,
+        par: Int? = nil
+    ) async -> (statusCode: Int?, data: Data?, utf8Preview: String?) {
         var components = URLComponents()
         components.scheme = "http"
         components.host = host
         components.port = port == 80 ? nil : port
         components.path = "/"
-        components.queryItems = [
+        var items = [
             URLQueryItem(name: "custom", value: "1"),
             URLQueryItem(name: "cmd", value: String(cmd))
         ]
-        guard let url = components.url else { return nil }
+        if let par = par {
+            items.append(URLQueryItem(name: "par", value: String(par)))
+        }
+        components.queryItems = items
+        guard let url = components.url else { return (nil, nil, nil) }
+
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
-        request.timeoutInterval = 3
+        request.timeoutInterval = 3.5
+        request.setValue("close", forHTTPHeaderField: "Connection")
+
         guard let (data, resp) = try? await session.data(for: request),
-              let http = resp as? HTTPURLResponse,
-              http.statusCode == 200 else {
-            return nil
+              let http = resp as? HTTPURLResponse else {
+            return (nil, nil, nil)
         }
-        return String(data: data.prefix(2048), encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let preview = String(data: data.prefix(1024), encoding: .utf8)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return (http.statusCode, data, preview)
+    }
+
+    private static func looksLikeJPEG(_ data: Data) -> Bool {
+        guard data.count > 1024 else { return false }
+        let first = data[data.startIndex]
+        let second = data[data.index(after: data.startIndex)]
+        return first == 0xFF && second == 0xD8
     }
 
     private func checkMJPEGEndpoint() async -> Bool {
@@ -313,6 +401,123 @@ public final class BWNovatekClient: @unchecked Sendable {
     }
 }
 
+#if canImport(Network)
+private final class RTSPDescribeProbe: @unchecked Sendable {
+    private let host: String
+    private let path: String
+    private let queue = DispatchQueue(label: "bw1300.rtsp.probe")
+    private let connection: NWConnection
+    private var continuation: CheckedContinuation<String, Never>?
+    private var finished = false
+    private var accumulated = Data()
+    private var shortDrainScheduled = false
+    private var lastWaitingReason: String?
+
+    init(host: String, path: String) {
+        self.host = host
+        self.path = path
+        self.connection = NWConnection(
+            host: NWEndpoint.Host(host),
+            port: NWEndpoint.Port(integerLiteral: 554),
+            using: .tcp
+        )
+    }
+
+    func start(continuation: CheckedContinuation<String, Never>) {
+        self.continuation = continuation
+
+        queue.asyncAfter(deadline: .now() + 3.5) { [self] in
+            if !accumulated.isEmpty {
+                finish(decodedPreview())
+            } else if let reason = lastWaitingReason {
+                finish("RTSP 連線逾時（port 554 等待中：\(reason)）")
+            } else {
+                finish("RTSP 連線逾時（3.5s，port 554 無回應）")
+            }
+        }
+
+        connection.stateUpdateHandler = { [self] state in
+            switch state {
+            case .ready:
+                sendDescribe()
+            case .waiting(let err):
+                lastWaitingReason = err.localizedDescription
+            case .failed(let err):
+                finish("RTSP 連線失敗：\(err.localizedDescription)")
+            case .cancelled:
+                if !finished {
+                    finish(accumulated.isEmpty ? "RTSP 連線已取消" : decodedPreview())
+                }
+            default:
+                break
+            }
+        }
+
+        connection.start(queue: queue)
+    }
+
+    private func sendDescribe() {
+        let req = "DESCRIBE rtsp://\(host)\(path) RTSP/1.0\r\nCSeq: 1\r\nUser-Agent: BW1300Bridge/1.0\r\nAccept: application/sdp\r\n\r\n"
+        guard let payload = req.data(using: .utf8) else {
+            finish("無法編碼 RTSP 請求")
+            return
+        }
+        connection.send(content: payload, completion: .contentProcessed { [self] error in
+            if let error {
+                finish("RTSP 傳送失敗：\(error.localizedDescription)")
+                return
+            }
+            receiveNext()
+        })
+    }
+
+    private func receiveNext() {
+        guard !finished else { return }
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { [self] data, _, isComplete, error in
+            if let data, !data.isEmpty {
+                accumulated.append(data)
+                let text = decodedPreview()
+                if isComplete || accumulated.count >= 2048 {
+                    finish(text)
+                    return
+                }
+                if !shortDrainScheduled {
+                    shortDrainScheduled = true
+                    let delay: TimeInterval = (text.contains("m=video") || text.contains("v=0")) ? 0.35 : 0.8
+                    queue.asyncAfter(deadline: .now() + delay) { [self] in
+                        finish(decodedPreview())
+                    }
+                }
+            }
+            if let error {
+                finish(accumulated.isEmpty ? "RTSP 讀取失敗：\(error.localizedDescription)" : decodedPreview())
+                return
+            }
+            if isComplete {
+                finish(accumulated.isEmpty ? "RTSP 伺服器關閉連線（無資料）" : decodedPreview())
+            } else if !finished {
+                receiveNext()
+            }
+        }
+    }
+
+    private func decodedPreview() -> String {
+        String(decoding: accumulated.prefix(2048), as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func finish(_ message: String) {
+        guard !finished else { return }
+        finished = true
+        connection.stateUpdateHandler = nil
+        connection.cancel()
+        let cont = continuation
+        continuation = nil
+        cont?.resume(returning: message)
+    }
+}
+#endif
+
 public struct BWLiveCameraProbeResult: Equatable, Sendable {
     public let firmwareResponse: String?
     public let supportedCommandsXML: String?
@@ -329,6 +534,34 @@ public struct BWLiveCameraProbeResult: Equatable, Sendable {
         self.supportedCommandsXML = supportedCommandsXML
         self.liveStreamInfoXML = liveStreamInfoXML
         self.mjpegPort8192Reachable = mjpegPort8192Reachable
+    }
+}
+
+public struct BWLiveSnapshotResult: Equatable, Sendable {
+    public let modeSwitchXML: String?
+    public let liveViewStartXML: String?
+    public let rawEncTriggerXML: String?
+    public let rawEncFetchStatus: Int?
+    public let rawEncFetchText: String?
+    public let jpegData: Data?
+    public let rtspProbeReport: String?
+
+    public init(
+        modeSwitchXML: String?,
+        liveViewStartXML: String?,
+        rawEncTriggerXML: String?,
+        rawEncFetchStatus: Int?,
+        rawEncFetchText: String?,
+        jpegData: Data?,
+        rtspProbeReport: String? = nil
+    ) {
+        self.modeSwitchXML = modeSwitchXML
+        self.liveViewStartXML = liveViewStartXML
+        self.rawEncTriggerXML = rawEncTriggerXML
+        self.rawEncFetchStatus = rawEncFetchStatus
+        self.rawEncFetchText = rawEncFetchText
+        self.jpegData = jpegData
+        self.rtspProbeReport = rtspProbeReport
     }
 }
 

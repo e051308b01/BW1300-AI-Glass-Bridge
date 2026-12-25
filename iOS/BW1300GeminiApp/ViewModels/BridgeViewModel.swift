@@ -84,6 +84,9 @@ final class BridgeViewModel: ObservableObject {
     @Published var attachOCRToGemini: Bool {
         didSet { UserDefaults.standard.set(attachOCRToGemini, forKey: "bw1300.ios.attachOCR") }
     }
+    @Published var enableGoogleSearch: Bool {
+        didSet { UserDefaults.standard.set(enableGoogleSearch, forKey: "bw1300.ios.enableGoogleSearch") }
+    }
 
     // Keychain presence indicators
     @Published private(set) var hasGeminiAPIKey = false
@@ -107,14 +110,20 @@ final class BridgeViewModel: ObservableObject {
         } else {
             self.geminiModel = BWGeminiConfiguration.defaultModel
         }
-        self.geminiSystemPrompt = d.string(forKey: "bw1300.ios.geminiSystemPrompt")
-            ?? BWGeminiConfiguration.defaultSystemInstruction
+        let savedPrompt = d.string(forKey: "bw1300.ios.geminiSystemPrompt")
+        if let savedPrompt,
+           !(savedPrompt.hasPrefix("你是使用者的智慧眼鏡（BW1300）隨身 AI 助理。") && !savedPrompt.contains("Google 搜尋")) {
+            self.geminiSystemPrompt = savedPrompt
+        } else {
+            self.geminiSystemPrompt = BWGeminiConfiguration.defaultSystemInstruction
+        }
         self.useHotspotAutoJoin = d.object(forKey: "bw1300.ios.useHotspotAutoJoin") as? Bool ?? false
         self.autoDownloadOnWiFiDetected = d.object(forKey: "bw1300.ios.autoDownloadOnWiFi") as? Bool ?? true
         self.autoSaveToPhotosLibrary = d.object(forKey: "bw1300.ios.autoSaveToPhotos") as? Bool ?? true
         self.autoLeaveWiFiAfterSync = d.object(forKey: "bw1300.ios.autoLeaveWiFi") as? Bool ?? true
         self.autoSpeakAnswers = d.object(forKey: "bw1300.ios.autoSpeak") as? Bool ?? true
         self.attachOCRToGemini = d.object(forKey: "bw1300.ios.attachOCR") as? Bool ?? true
+        self.enableGoogleSearch = d.object(forKey: "bw1300.ios.enableGoogleSearch") as? Bool ?? true
         refreshKeychainFlags()
     }
 
@@ -520,25 +529,64 @@ final class BridgeViewModel: ObservableObject {
         """
     }
 
+    func testLiveViewSnapshotAndRTSP() async {
+        guard !isLiveLooking else { return }
+        isLiveLooking = true
+        lastErrorMessage = nil
+        defer { isLiveLooking = false }
+
+        let result = await novatek.captureLiveViewRawEncJPEG(rtspPath: "/xxx.mov")
+        let jpegSummary: String
+        if let jpeg = result.jpegData {
+            jpegSummary = "成功取得即時截圖（\(jpeg.count) bytes）✅"
+        } else {
+            jpegSummary = "尚未回傳 JPEG（將依下方 RTSP SDP 決定下一步）"
+        }
+        liveCameraProbeReport = """
+        【即時截圖＋RTSP 實測】
+        結果：\(jpegSummary)
+        切錄影/預覽 (3001=1)：\(result.modeSwitchXML ?? "無回應")
+        啟動 LiveView (2015=1)：\(result.liveViewStartXML ?? "無回應")
+        觸發截圖 (2017)：\(result.rawEncTriggerXML ?? "無回應")
+        取回 JPEG (2018)：\(result.rawEncFetchText ?? "無回應")
+        RTSP (/xxx.mov)：
+        \(result.rtspProbeReport ?? "無回應")
+        """
+
+        if let jpeg = result.jpegData, jpeg.count > 1024 {
+            do {
+                let name = "GlassesLive_\(Int(Date().timeIntervalSince1970)).jpg"
+                let record = try mediaStore.saveImportedPhoto(name: name, data: jpeg)
+                openRecordInGemini(record.id)
+                if hasGeminiAPIKey {
+                    await askGemini(for: record.id, question: "請直接告訴我眼前看到什麼？用簡短口語說明。")
+                }
+            } catch {
+                lastErrorMessage = error.localizedDescription
+            }
+        }
+    }
+
     /// Tries to capture what is currently in front of the glasses without touching the glasses button:
-    /// Step 1: Grab a live MJPEG frame from :8192 if firmware supports live preview;
+    /// Step 1: Try Movie/LiveView RAWENC instant snapshot (`3001=1` -> `2015=1` -> `2017`/`2018`);
     /// Step 2: Switch to Photo Mode (cmd=3001&par=0) and trigger remote shutter (cmd=1001);
     /// Step 3: Download the newly captured photo and ask Gemini, reading the answer into the glasses.
     func lookThroughGlassesAndAskGemini(question: String = "請直接告訴我眼前看到什麼？用簡短口語說明。") async {
         guard !isLiveLooking else { return }
         isLiveLooking = true
         lastErrorMessage = nil
-        pipelineStatus = "正在切換眼鏡至拍照模式並看眼前..."
+        pipelineStatus = "正在嘗試透過眼鏡即時鏡頭看眼前..."
         defer { isLiveLooking = false }
 
         do {
-            // Strategy 1: Live MJPEG stream frame (zero SD card write!)
-            if let liveFrame = try? await novatek.grabMJPEGFrame(), liveFrame.count > 1024 {
-                let name = "Live_\(Int(Date().timeIntervalSince1970)).jpg"
+            // Strategy 1: LiveView RAWENC instant JPEG snapshot (`2015=1` -> `2017`/`2018`)
+            let liveSnap = await novatek.captureLiveViewRawEncJPEG(rtspPath: "/xxx.mov")
+            if let liveFrame = liveSnap.jpegData, liveFrame.count > 1024 {
+                let name = "GlassesLive_\(Int(Date().timeIntervalSince1970)).jpg"
                 let record = try mediaStore.saveImportedPhoto(name: name, data: liveFrame)
                 openRecordInGemini(record.id)
                 await askGemini(for: record.id, question: question)
-                pipelineStatus = "已從眼鏡即時串流看到眼前並由 Gemini 回答！"
+                pipelineStatus = "已從眼鏡即時鏡頭看到眼前並由 Gemini 回答！"
                 return
             }
 
@@ -707,7 +755,8 @@ final class BridgeViewModel: ObservableObject {
         let config = BWGeminiConfiguration(
             apiKey: apiKey,
             model: geminiModel,
-            systemInstruction: geminiSystemPrompt
+            systemInstruction: geminiSystemPrompt,
+            enableGoogleSearch: enableGoogleSearch
         )
         return BWGeminiClient(configuration: config)
     }

@@ -95,6 +95,7 @@ private struct SettingsContent: View {
                 }
 
                 Section {
+                    Toggle("啟用 Google 即時搜尋（查展覽、新聞、天氣）", isOn: $vm.enableGoogleSearch)
                     Toggle("回到 App 自動下載眼鏡新照片", isOn: $vm.autoDownloadOnWiFiDetected)
                     Toggle("下載照片自動存入 iPhone 相簿", isOn: $vm.autoSaveToPhotosLibrary)
                     Toggle("Gemini 回覆自動從眼鏡朗讀", isOn: $vm.autoSpeakAnswers)
@@ -105,14 +106,20 @@ private struct SettingsContent: View {
 
                 Section {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("鎖螢幕免開 App 直接說：")
+                        Text("推薦設定純中文 Siri 口令（10 秒完成，避免 Siri 誤搜網路）：")
                             .font(.subheadline.weight(.semibold))
-                        Text("「嘿 Siri，問 BW1300 Gemini」")
-                            .font(.subheadline.monospaced())
-                            .foregroundStyle(.tint)
-                        Text("想要更短的口令？打開 iPhone「捷徑」App → 右上角 + → 搜尋並加入「問 Gemini」→ 將捷徑名稱改成「問問」或「問 Gemini」，之後直接喊「嘿 Siri，問 Gemini」就能免碰手機對話！")
+                        Text("1. 打開 iPhone「捷徑」App → 右上角「＋」")
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                        Text("2. 搜尋並加入「BW1300 Gemini」的「問 Gemini」動作")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Text("3. 點上方標題改成純中文「問我的AI」→ 完成！")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Text("之後手機鎖螢幕也能直接戴眼鏡喊：「嘿 Siri，問我的AI」")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.tint)
                     }
                     .padding(.vertical, 4)
                 } header: {
@@ -181,6 +188,20 @@ private struct SettingsContent: View {
                 }
 
                 Section("開發者診斷") {
+                    Button {
+                        Task { await vm.testLiveViewSnapshotAndRTSP() }
+                    } label: {
+                        HStack {
+                            Label("⚡ 測試眼鏡即時截圖（2015+2017/2018 + RTSP）", systemImage: "bolt.circle.fill")
+                            Spacer()
+                            if vm.isLiveLooking {
+                                ProgressView()
+                                    .controlSize(.small)
+                            }
+                        }
+                    }
+                    .disabled(vm.isLiveLooking)
+
                     Button {
                         Task { await vm.runLiveCameraProbe() }
                     } label: {

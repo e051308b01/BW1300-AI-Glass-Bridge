@@ -554,7 +554,7 @@ private struct VoiceGeminiSheetContent: View {
                 continuousPocketMode = false
                 voice.onAutoCommitTranscript = nil
                 voice.onFinishSpeaking = nil
-                voice.stopListening()
+                voice.resetAudioRoute()
             }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -567,7 +567,7 @@ private struct VoiceGeminiSheetContent: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("完成") {
                         continuousPocketMode = false
-                        voice.stopListening()
+                        voice.resetAudioRoute()
                         dismiss()
                     }
                 }
@@ -579,7 +579,7 @@ private struct VoiceGeminiSheetContent: View {
         HStack(spacing: 8) {
             Image(systemName: "waveform.badge.mic")
                 .foregroundStyle(.indigo)
-            Text("鎖螢幕免開 App 也能直接喊：「嘿 Siri，問 BW1300 Gemini」")
+            Text("想鎖螢幕用眼鏡喊 Siri？到「捷徑」App 建立純中文捷徑「問我的AI」（詳見設定頁），避免 Siri 誤搜網路。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             Spacer(minLength: 0)

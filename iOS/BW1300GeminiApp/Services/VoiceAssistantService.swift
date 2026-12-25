@@ -20,10 +20,15 @@ enum VoiceAssistantError: Error, LocalizedError {
 }
 
 /// Bluetooth-aware voice input (SFSpeechRecognizer) and TTS playback (AVSpeechSynthesizer).
-/// Routes audio through standard iOS HFP/A2DP so BW1300 glasses mic & speakers work automatically,
-/// including hands-free silence auto-send and continuous pocket conversation mode.
+/// Avoids redundant AVAudioSession category switches that cause BW1300 Bluetooth HFP chimes/beeps.
 @MainActor
 final class VoiceAssistantService: NSObject, ObservableObject {
+    private enum AudioRouteMode {
+        case none
+        case playbackA2DP
+        case voiceBidirectional
+    }
+
     @Published var isListening = false
     @Published var isSpeaking = false
     @Published var liveTranscript = ""
@@ -41,10 +46,33 @@ final class VoiceAssistantService: NSObject, ObservableObject {
     private var recognitionTask: SFSpeechRecognitionTask?
     private var silenceTimerTask: Task<Void, Never>?
     private var autoSendEnabled = false
+    private var routeMode: AudioRouteMode = .none
 
     override init() {
         super.init()
         synthesizer.delegate = self
+    }
+
+    private func ensureAudioRoute(_ target: AudioRouteMode) throws {
+        guard routeMode != target else { return }
+        let session = AVAudioSession.sharedInstance()
+        switch target {
+        case .playbackA2DP:
+            // Pure A2DP playback — crisp speaker quality, zero Bluetooth HFP call-mode beeps!
+            try session.setCategory(.playback, mode: .spokenAudio, options: [.mixWithOthers])
+            try session.setActive(true)
+        case .voiceBidirectional:
+            // Configure once for mic + speaker so we don't trigger repeated HFP connect/disconnect chimes.
+            try session.setCategory(
+                .playAndRecord,
+                mode: .default,
+                options: [.allowBluetooth, .allowBluetoothA2DP, .defaultToSpeaker]
+            )
+            try session.setActive(true)
+        case .none:
+            break
+        }
+        routeMode = target
     }
 
     func startListening(autoSendOnSilence: Bool = false) async throws {
@@ -61,13 +89,7 @@ final class VoiceAssistantService: NSObject, ObservableObject {
             throw VoiceAssistantError.recognizerUnavailable
         }
 
-        let session = AVAudioSession.sharedInstance()
-        try session.setCategory(
-            .playAndRecord,
-            mode: .default,
-            options: [.allowBluetooth, .allowBluetoothA2DP, .defaultToSpeaker]
-        )
-        try session.setActive(true, options: .notifyOthersOnDeactivation)
+        try ensureAudioRoute(.voiceBidirectional)
 
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
@@ -149,13 +171,11 @@ final class VoiceAssistantService: NSObject, ObservableObject {
         guard !cleaned.isEmpty else { return }
         stopSpeaking()
 
-        let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(
-            .playAndRecord,
-            mode: .spokenAudio,
-            options: [.allowBluetooth, .allowBluetoothA2DP, .defaultToSpeaker]
-        )
-        try? session.setActive(true, options: .notifyOthersOnDeactivation)
+        // If already in voiceBidirectional mode (e.g. pocket continuous chat), stay in the same route
+        // without re-configuring AVAudioSession so Bluetooth HFP never plays a reconnect beep!
+        if routeMode == .none {
+            try? ensureAudioRoute(.playbackA2DP)
+        }
 
         let utterance = AVSpeechUtterance(string: cleaned)
         utterance.voice = AVSpeechSynthesisVoice(language: "zh-TW")
@@ -169,6 +189,15 @@ final class VoiceAssistantService: NSObject, ObservableObject {
             synthesizer.stopSpeaking(at: .immediate)
         }
         isSpeaking = false
+    }
+
+    func resetAudioRoute() {
+        stopListening()
+        stopSpeaking()
+        if routeMode != .none {
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
+        routeMode = .none
     }
 
     private func requestSpeechAuth() async -> Bool {
