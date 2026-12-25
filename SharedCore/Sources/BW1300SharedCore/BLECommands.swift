@@ -35,10 +35,41 @@ public struct BWBLEPhotoFrame: Equatable, Sendable {
     }
 }
 
+/// Decoded 10-byte `0x45` (`ACTION_SYNC`) spontaneous hardware state flags on E09/BW1300 glasses.
+public struct BWActionSyncFlags: Equatable, Sendable {
+    public let isTakePhoto: Bool
+    public let isTakeAudio: Bool
+    public let isTakeVideo: Bool
+    public let isVolumeUp: Bool
+    public let isVolumeDown: Bool
+    public let isNod: Bool
+    public let isShakeHand: Bool
+    public let isPlayMusic: Bool
+    public let isWear: Bool
+    public let isImport: Bool
+
+    public var activeLabels: [String] {
+        var list: [String] = []
+        if isTakePhoto { list.append("isTakePhoto") }
+        if isTakeAudio { list.append("isTakeAudio") }
+        if isTakeVideo { list.append("isTakeVideo") }
+        if isVolumeUp { list.append("isVolumeUp") }
+        if isVolumeDown { list.append("isVolumeDown") }
+        if isNod { list.append("isNod") }
+        if isShakeHand { list.append("isShakeHand") }
+        if isPlayMusic { list.append("isPlayMusic") }
+        if isWear { list.append("isWear") }
+        if isImport { list.append("isImport") }
+        return list
+    }
+}
+
 public enum BWBLEEvent: Equatable, Sendable {
     case battery(BWBatteryReading)
     case batteryPush(BWBatteryReading)
     case takePhotoAck(Data)
+    case thumbnailCount(Int, rawPayload: Data)
+    case wakeWordStart(Data)
     case wifiWakeAck(accepted: Bool, rawPayload: Data)
     case wifiSSID(String)
     case wifiStatus45(apActive: Bool, rawPayload: Data)
@@ -48,6 +79,24 @@ public enum BWBLEEvent: Equatable, Sendable {
 }
 
 public extension BWBLECodec {
+    /// Decodes the 10-byte `0x45` (`ACTION_SYNC`) payload into individual boolean flags.
+    static func decodeActionSyncFlags(from payload: Data) -> BWActionSyncFlags {
+        let b = [UInt8](payload)
+        func flag(_ idx: Int) -> Bool { idx < b.count && b[idx] == 1 }
+        return BWActionSyncFlags(
+            isTakePhoto: flag(0),
+            isTakeAudio: flag(1),
+            isTakeVideo: flag(2),
+            isVolumeUp: flag(3),
+            isVolumeDown: flag(4),
+            isNod: flag(5),
+            isShakeHand: flag(6),
+            isPlayMusic: flag(7),
+            isWear: flag(8),
+            isImport: flag(9)
+        )
+    }
+
     /// Verified 0x17 battery query packet: AB 55 00 03 17 00 17.
     static func batteryQueryCommand() -> Data {
         (try? makeCommand(0x17, payload: Data([0x00]))) ?? Data([0xAB, 0x55, 0x00, 0x03, 0x17, 0x00, 0x17])
@@ -158,8 +207,20 @@ public extension BWBLECodec {
             let accepted = bytes.first == 0x01
             return .wifiWakeAck(accepted: accepted, rawPayload: frame.payload)
 
+        case 0x42:
+            // Pushed whenever a new photo/video/audio is saved on the glasses (`APP_RECEIVE_THUMBNAIL_COUNT`).
+            let count: Int
+            if bytes.count >= 2 {
+                count = (Int(bytes[0]) << 8) | Int(bytes[1])
+            } else if let first = bytes.first {
+                count = Int(first)
+            } else {
+                count = 0
+            }
+            return .thumbnailCount(count, rawPayload: frame.payload)
+
         case 0x45:
-            // Verified on hardware: 10-byte status where last byte 0x01 = AP active, 0x00 = AP inactive.
+            // Verified on hardware: 10-byte ACTION_SYNC where byte 0 = isTakePhoto and byte 9 = isImport (Wi-Fi AP active).
             let active = bytes.last == 0x01
             return .wifiStatus45(apActive: active, rawPayload: frame.payload)
 
@@ -178,6 +239,9 @@ public extension BWBLECodec {
 
         case 0x55:
             return .deviceInfo(frame.payload)
+
+        case 0x97:
+            return .wakeWordStart(frame.payload)
 
         default:
             return .unknown(command: frame.command, payload: frame.payload)

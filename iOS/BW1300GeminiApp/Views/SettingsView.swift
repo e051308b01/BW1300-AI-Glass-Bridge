@@ -109,18 +109,15 @@ private struct SettingsContent: View {
 
                 Section {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("推薦設定純中文 Siri 口令（10 秒完成，避免 Siri 誤搜網路）：")
+                        Text("鎖螢幕免開 App・推薦在「捷徑」建立 2 個純中文口令：")
                             .font(.subheadline.weight(.semibold))
-                        Text("1. 打開 iPhone「捷徑」App → 右上角「＋」")
+                        Text("① 純語音問答：「捷徑」→ ＋ → 加入「BW1300 Gemini」的「問 Gemini」→ 改名「問我的AI」")
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                        Text("2. 搜尋並加入「BW1300 Gemini」的「問 Gemini」動作")
+                        Text("② 眼鏡看眼前：「捷徑」→ ＋ → 加入「BW1300 Gemini」的「用眼鏡看眼前」→ 改名「看眼前」")
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                        Text("3. 點上方標題改成純中文「問我的AI」→ 完成！")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Text("之後手機鎖螢幕也能直接戴眼鏡喊：「嘿 Siri，問我的AI」")
+                        Text("設定完後，手機放口袋也能直接戴眼鏡喊：「嘿 Siri，問我的AI」或「嘿 Siri，看眼前」！")
                             .font(.caption.weight(.medium))
                             .foregroundStyle(.tint)
                     }

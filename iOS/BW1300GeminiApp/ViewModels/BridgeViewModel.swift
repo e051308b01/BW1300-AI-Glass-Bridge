@@ -18,7 +18,7 @@ enum SyncStage: Equatable {
 
 @MainActor
 final class BridgeViewModel: ObservableObject {
-    let ble = GlassesBLEManager()
+    let ble = GlassesBLEManager.shared
     let wifi = GlassesWiFiManager()
     let mediaStore = LocalMediaStore()
     let voice = VoiceAssistantService()
@@ -30,7 +30,7 @@ final class BridgeViewModel: ObservableObject {
     @Published var syncStage: SyncStage = .idle
     @Published var isOnGlassesWiFi = false
     @Published var isPipelineBusy = false
-    @Published var pipelineStatus = "戴上眼鏡拍完照後，點一下即可同步並問 Gemini"
+    @Published var pipelineStatus = "戴上眼鏡後會自動連上藍牙；點綠色按鈕或按眼鏡拍照鍵即可問 Gemini"
     @Published var lastErrorMessage: String?
     @Published var glassesItems: [BWMediaItem] = []
     @Published var isAnalyzing = false
@@ -136,6 +136,20 @@ final class BridgeViewModel: ObservableObject {
                 await self?.handleUnsolicitedGlassesBLEPhoto(jpegData)
             }
         }
+
+        ble.onPhysicalShutterPressed = { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self = self, self.autoAskOnGlassesButtonPhoto,
+                      !self.isCapturingBLEPhoto, !self.isAsking else { return }
+                // Wait briefly for the glasses physical shutter to finish writing, then grab BLE AA15 frame.
+                try? await Task.sleep(nanoseconds: 900_000_000)
+                guard self.autoAskOnGlassesButtonPhoto, !self.isCapturingBLEPhoto else { return }
+                await self.captureThroughGlassesBLEAndAskGemini()
+            }
+        }
+
+        // Automatically connect BLE on launch so user never has to tap "查電量" manually.
+        ble.startAutoConnect(devicePrefix: bleDevicePrefix)
     }
 
     func refreshKeychainFlags() {
@@ -174,6 +188,7 @@ final class BridgeViewModel: ObservableObject {
     /// Called whenever user switches back from iOS Wi-Fi Settings (or opens the app).
     func handleAppBecameActive() async {
         mediaStore.reloadVoiceSessions()
+        ble.startAutoConnect(devicePrefix: bleDevicePrefix)
         // Silently probe 192.168.1.254 with short timeout to detect glasses Wi-Fi automatically.
         let quickProbeClient = makeQuickProbeClient()
         if let items = try? await quickProbeClient.fetchMediaList() {

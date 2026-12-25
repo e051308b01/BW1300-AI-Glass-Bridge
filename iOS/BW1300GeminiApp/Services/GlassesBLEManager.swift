@@ -39,16 +39,22 @@ enum GlassesBLEError: Error, LocalizedError {
     }
 }
 
-/// Manages CoreBluetooth communication with BW1300 glasses on iOS (AA12/AA13/AA14/AA15).
+/// Manages CoreBluetooth communication with BW1300 glasses on iOS (AA12/AA13/AA14/AA15),
+/// including automatic launch connect, background state restoration, and physical shutter detection.
 @MainActor
 final class GlassesBLEManager: NSObject, ObservableObject {
+    static let shared = GlassesBLEManager()
+
+    private static let savedPeripheralUUIDKey = "bw1300.ios.lastBLEPeripheralUUID"
+    private static let restoreIdentifier = "local.bw1300.gemini.ble.central"
+
     @Published var isConnected = false
     @Published var isScanning = false
     @Published var isGlassesWiFiActive = false
     @Published var hasPhotoChannel = false
     @Published var photoTransferProgress: String?
     @Published var connectedName: String?
-    @Published var statusText = "尚未連線"
+    @Published var statusText = "準備自動連線眼鏡..."
     @Published var battery: BWBatteryReading?
     @Published var discoveredSSID: String?
     @Published var eventLog: [BLELogEntry] = []
@@ -64,6 +70,7 @@ final class GlassesBLEManager: NSObject, ObservableObject {
     private var photoNotifyChar: CBCharacteristic?
     private var isCmdNotifyReady = false
     private var isPhotoNotifyReady = false
+    private var autoReconnectEnabled = false
     private var targetPrefix = BW1300BLEConstants.defaultDevicePrefix
     private var pendingFallbackSSID = "DH-wI-b294"
 
@@ -71,9 +78,10 @@ final class GlassesBLEManager: NSObject, ObservableObject {
     private var ssidContinuation: CheckedContinuation<String, Error>?
     private var photoContinuation: CheckedContinuation<Data, Error>?
 
-    /// Invoked whenever the glasses spontaneously push a complete JPEG over AA15
-    /// (for example, when pressing the physical shutter button on the glasses while BLE is connected).
+    /// Invoked whenever the glasses spontaneously push a complete JPEG over AA15.
     var onUnsolicitedBLEPhoto: (@MainActor (Data) -> Void)?
+    /// Invoked when the user presses the physical shutter button on the glasses (`0x45 isTakePhoto` or `0x42` count +1).
+    var onPhysicalShutterPressed: (@MainActor (String) -> Void)?
 
     // BLE AA15 photo reassembly state
     private var isCapturingPhoto = false
@@ -85,15 +93,46 @@ final class GlassesBLEManager: NSObject, ObservableObject {
     private var photoChunks: [(offset: Int, bytes: [UInt8])] = []
     private var lastCompletedPhotoTimestamp: Date?
     private var lastCompletedPhotoData: Data?
+    private var lastAppTriggeredPhotoAt: Date?
+    private var lastPhysicalShutterAt: Date?
+    private var lastKnownThumbnailCount: Int?
 
     override init() {
         super.init()
     }
 
+    private func ensureCentral() -> CBCentralManager {
+        if let existing = central {
+            return existing
+        }
+        let manager = CBCentralManager(
+            delegate: self,
+            queue: nil,
+            options: [CBCentralManagerOptionRestoreIdentifierKey: Self.restoreIdentifier]
+        )
+        central = manager
+        return manager
+    }
+
+    /// Quietly auto-connects on app launch / foreground and keeps BLE alive in background.
+    func startAutoConnect(devicePrefix: String) {
+        let trimmed = devicePrefix.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.targetPrefix = trimmed.isEmpty ? BW1300BLEConstants.defaultDevicePrefix : trimmed
+        self.autoReconnectEnabled = true
+
+        if isConnected, peripheral?.state == .connected, writeChar != nil {
+            return
+        }
+        let manager = ensureCentral()
+        if manager.state == .poweredOn {
+            startDiscovery(on: manager)
+        }
+    }
+
     func connectIfNeeded(devicePrefix: String) async throws {
-        self.targetPrefix = devicePrefix.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? BW1300BLEConstants.defaultDevicePrefix
-            : devicePrefix.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = devicePrefix.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.targetPrefix = trimmed.isEmpty ? BW1300BLEConstants.defaultDevicePrefix : trimmed
+        self.autoReconnectEnabled = true
 
         if isConnected, peripheral?.state == .connected, writeChar != nil {
             return
@@ -106,14 +145,13 @@ final class GlassesBLEManager: NSObject, ObservableObject {
             self.readyContinuation?.resume(throwing: GlassesBLEError.timeout("被新的連線請求取代"))
             self.readyContinuation = cont
 
-            if let c = self.central {
-                self.startDiscovery(on: c)
-            } else {
-                self.central = CBCentralManager(delegate: self, queue: nil)
+            let manager = self.ensureCentral()
+            if manager.state == .poweredOn {
+                self.startDiscovery(on: manager)
             }
 
             Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: 20_000_000_000)
+                try? await Task.sleep(nanoseconds: 15_000_000_000)
                 guard let self = self, self.readyContinuation != nil else { return }
                 self.isScanning = false
                 self.central?.stopScan()
@@ -141,6 +179,7 @@ final class GlassesBLEManager: NSObject, ObservableObject {
         unsolicitedWatchdogTask = nil
         isReceivingUnsolicitedPhoto = false
         isCapturingPhoto = true
+        lastAppTriggeredPhotoAt = Date()
         expectedPhotoSize = nil
         photoBuffer = Data()
         photoHighWaterMark = 0
@@ -228,6 +267,7 @@ final class GlassesBLEManager: NSObject, ObservableObject {
     }
 
     func disconnect() {
+        autoReconnectEnabled = false
         isScanning = false
         central?.stopScan()
         if let p = peripheral {
@@ -264,16 +304,30 @@ final class GlassesBLEManager: NSObject, ObservableObject {
     private func startDiscovery(on manager: CBCentralManager) {
         switch manager.state {
         case .poweredOn:
+            // 1) Fast background-capable reconnect using saved peripheral UUID (no scan required!).
+            if let uuidStr = UserDefaults.standard.string(forKey: Self.savedPeripheralUUIDKey),
+               let uuid = UUID(uuidString: uuidStr),
+               let saved = manager.retrievePeripherals(withIdentifiers: [uuid]).first {
+                peripheral = saved
+                isScanning = false
+                statusText = "正在自動連線 \(saved.name ?? targetPrefix)..."
+                manager.connect(saved, options: nil)
+                return
+            }
+
+            // 2) Already connected to system GATT service AA12.
             let existing = manager.retrieveConnectedPeripherals(withServices: [serviceUUID])
             if let match = existing.first(where: {
                 ($0.name ?? "").lowercased().contains(targetPrefix.lowercased())
             }) {
                 peripheral = match
                 isScanning = false
-                statusText = "已連線 \(match.name ?? "")"
+                statusText = "正在連線 \(match.name ?? targetPrefix)..."
                 manager.connect(match, options: nil)
                 return
             }
+
+            // 3) Foreground BLE discovery scan.
             isScanning = true
             statusText = "正在掃描 \(targetPrefix)..."
             manager.scanForPeripherals(withServices: nil, options: nil)
@@ -313,8 +367,22 @@ final class GlassesBLEManager: NSObject, ObservableObject {
     // MARK: - MainActor Event Handlers
 
     private func handleStateUpdate(_ manager: CBCentralManager) {
-        if readyContinuation != nil {
+        if readyContinuation != nil || (autoReconnectEnabled && !isConnected) {
             startDiscovery(on: manager)
+        }
+    }
+
+    private func handleRestoredPeripherals(_ peripherals: [CBPeripheral]) {
+        guard let restored = peripherals.first else { return }
+        autoReconnectEnabled = true
+        peripheral = restored
+        connectedName = restored.name ?? targetPrefix
+        restored.delegate = self
+        if restored.state == .connected {
+            statusText = "背景恢復藍牙連線中..."
+            restored.discoverServices([serviceUUID])
+        } else if let manager = central, manager.state == .poweredOn {
+            manager.connect(restored, options: nil)
         }
     }
 
@@ -329,6 +397,7 @@ final class GlassesBLEManager: NSObject, ObservableObject {
     }
 
     private func handleConnected(_ device: CBPeripheral) {
+        UserDefaults.standard.set(device.identifier.uuidString, forKey: Self.savedPeripheralUUIDKey)
         connectedName = device.name ?? targetPrefix
         statusText = "已連線，初始化通道..."
         device.delegate = self
@@ -336,6 +405,7 @@ final class GlassesBLEManager: NSObject, ObservableObject {
     }
 
     private func handleDisconnected(_ error: Error?) {
+        let previousPeripheral = peripheral
         isConnected = false
         isGlassesWiFiActive = false
         hasPhotoChannel = false
@@ -345,7 +415,7 @@ final class GlassesBLEManager: NSObject, ObservableObject {
         photoNotifyChar = nil
         peripheral = nil
         resetPhotoCaptureState()
-        statusText = "已離線（點擊同步時將自動重連）"
+        statusText = autoReconnectEnabled ? "眼鏡已離線，等待自動重連..." : "已離線（點擊同步時將自動重連）"
         if let pending = readyContinuation {
             readyContinuation = nil
             pending.resume(throwing: error ?? GlassesBLEError.notConnected)
@@ -354,6 +424,29 @@ final class GlassesBLEManager: NSObject, ObservableObject {
             photoContinuation = nil
             pendingPhoto.resume(throwing: error ?? GlassesBLEError.notConnected)
         }
+
+        if autoReconnectEnabled, let prev = previousPeripheral, let manager = central, manager.state == .poweredOn {
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                guard let self = self, self.autoReconnectEnabled, !self.isConnected,
+                      let c = self.central, c.state == .poweredOn else { return }
+                self.peripheral = prev
+                c.connect(prev, options: nil)
+            }
+        }
+    }
+
+    private func triggerPhysicalShutterIfAllowed(reason: String) {
+        if isCapturingPhoto || isReceivingUnsolicitedPhoto { return }
+        if let appShot = lastAppTriggeredPhotoAt, Date().timeIntervalSince(appShot) < 10.0 {
+            return
+        }
+        if let lastPhysical = lastPhysicalShutterAt, Date().timeIntervalSince(lastPhysical) < 6.0 {
+            return
+        }
+        lastPhysicalShutterAt = Date()
+        appendLog(direction: "RX", summary: "觸發實體拍照聯動：\(reason)", rawHex: "")
+        onPhysicalShutterPressed?(reason)
     }
 
     private func handlePhotoFrameData(_ data: Data) {
@@ -514,6 +607,17 @@ final class GlassesBLEManager: NSObject, ObservableObject {
             }
             appendLog(direction: "RX", summary: "拍照確認 0x22（等待 AA15 影像）", rawHex: rawHex)
 
+        case .thumbnailCount(let count, _):
+            let previous = lastKnownThumbnailCount
+            lastKnownThumbnailCount = count
+            appendLog(direction: "RX", summary: "媒體計數 0x42：\(count)", rawHex: rawHex)
+            if let prev = previous, count > prev {
+                triggerPhysicalShutterIfAllowed(reason: "實體拍照計數 0x42 (\(prev)→\(count))")
+            }
+
+        case .wakeWordStart:
+            appendLog(direction: "RX", summary: "眼鏡語音喚醒 0x97", rawHex: rawHex)
+
         case .wifiWakeAck(let accepted, _):
             if accepted {
                 isGlassesWiFiActive = true
@@ -546,13 +650,16 @@ final class GlassesBLEManager: NSObject, ObservableObject {
                 pending.resume(returning: ssid)
             }
 
-        case .wifiStatus45(let apActive, _):
+        case .wifiStatus45(let apActive, let rawPayload):
+            let flags = BWBLECodec.decodeActionSyncFlags(from: rawPayload)
             isGlassesWiFiActive = apActive
+            let flagSummary = flags.activeLabels.isEmpty ? "待機" : flags.activeLabels.joined(separator: ", ")
+            appendLog(direction: "RX", summary: "狀態 0x45：\(flagSummary)", rawHex: rawHex)
             if apActive {
                 statusText = "眼鏡 Wi-Fi 熱點運作中（\(discoveredSSID ?? pendingFallbackSSID)）"
-                appendLog(direction: "RX", summary: "Wi-Fi 狀態 0x45：熱點開啟 (0x01)", rawHex: rawHex)
-            } else {
-                appendLog(direction: "RX", summary: "Wi-Fi 狀態 0x45：熱點關閉 (0x00)", rawHex: rawHex)
+            }
+            if flags.isTakePhoto {
+                triggerPhysicalShutterIfAllowed(reason: "實體拍照鍵 0x45 (isTakePhoto)")
             }
 
         case .privateEvent53:
@@ -571,15 +678,30 @@ final class GlassesBLEManager: NSObject, ObservableObject {
         guard isCmdNotifyReady, (!hasPhotoChannel || isPhotoNotifyReady) else { return }
         isConnected = true
         let photoTag = hasPhotoChannel ? "・含 AA15 直拍" : ""
-        statusText = "BLE 已就緒（\(connectedName ?? targetPrefix)\(photoTag)）"
+        statusText = "BLE 已自動連線（\(connectedName ?? targetPrefix)\(photoTag)）"
         readyContinuation?.resume()
         readyContinuation = nil
+
+        // Automatically query battery once after connecting so user never needs to tap "查電量".
+        if battery == nil {
+            try? writeCommand(BWBLECodec.batteryQueryCommand(), label: "自動查詢電量 0x17")
+        }
     }
 }
 
 // MARK: - CoreBluetooth Delegates
 
 extension GlassesBLEManager: CBCentralManagerDelegate, CBPeripheralDelegate {
+    nonisolated func centralManager(
+        _ central: CBCentralManager,
+        willRestoreState dict: [String: Any]
+    ) {
+        let peripherals = (dict[CBCentralManagerRestoredStatePeripheralsKey] as? [CBPeripheral]) ?? []
+        Task { @MainActor in
+            self.handleRestoredPeripherals(peripherals)
+        }
+    }
+
     nonisolated func centralManagerDidUpdateState(_ central: CBCentralManager) {
         Task { @MainActor in
             self.handleStateUpdate(central)
