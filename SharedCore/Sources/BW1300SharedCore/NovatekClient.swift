@@ -152,19 +152,57 @@ public final class BWNovatekClient: @unchecked Sendable {
         return (data, evidence)
     }
 
-    /// Read-only probe of Novatek live-view & status endpoints on 192.168.1.254.
+    /// Read-only probe of Novatek live-view, supported commands (`cmd=3002`), and stream URL (`cmd=2019`).
     public func probeLiveCameraCapabilities() async -> BWLiveCameraProbeResult {
         async let fw = queryRawCGI(cmd: 3012)
+        async let supported = queryRawCGI(cmd: 3002)
+        async let liveURL = queryRawCGI(cmd: 2019)
         async let mjpegOK = checkMJPEGEndpoint()
-        let (fwResult, hasMJPEG) = await (fw, mjpegOK)
+        let (fwResult, supportedResult, liveURLResult, hasMJPEG) = await (fw, supported, liveURL, mjpegOK)
         return BWLiveCameraProbeResult(
             firmwareResponse: fwResult,
+            supportedCommandsXML: supportedResult,
+            liveStreamInfoXML: liveURLResult,
             mjpegPort8192Reachable: hasMJPEG
         )
     }
 
-    /// Opt-in single remote shutter trigger (`GET /?custom=1&cmd=1001`).
-    public func triggerRemoteShutter() async throws -> String {
+    /// Switches Novatek camera mode (`0` = Photo, `1` = Movie/LiveView, `2` = Playback).
+    @discardableResult
+    public func switchMode(_ mode: Int) async throws -> String {
+        var components = URLComponents()
+        components.scheme = "http"
+        components.host = host
+        components.port = port == 80 ? nil : port
+        components.path = "/"
+        components.queryItems = [
+            URLQueryItem(name: "custom", value: "1"),
+            URLQueryItem(name: "cmd", value: "3001"),
+            URLQueryItem(name: "par", value: String(mode))
+        ]
+        guard let url = components.url else {
+            throw BWNovatekError.invalidGatewayHost
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.setValue("close", forHTTPHeaderField: "Connection")
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+            let code = (response as? HTTPURLResponse)?.statusCode ?? -1
+            throw BWNovatekError.httpStatus(code)
+        }
+        return String(data: data.prefix(1024), encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+
+    /// Opt-in remote shutter trigger: switches to Photo mode (`cmd=3001&par=0`) first if requested,
+    /// then sends `cmd=1001` (`WIFIAPP_CMD_CAPTURE`).
+    public func triggerRemoteShutter(switchToPhotoModeFirst: Bool = true) async throws -> BWRemoteShutterResult {
+        var modeXML: String? = nil
+        if switchToPhotoModeFirst {
+            modeXML = try? await switchMode(0)
+            try? await Task.sleep(nanoseconds: 700_000_000)
+        }
+
         var components = URLComponents()
         components.scheme = "http"
         components.host = host
@@ -185,7 +223,14 @@ public final class BWNovatekClient: @unchecked Sendable {
             let code = (response as? HTTPURLResponse)?.statusCode ?? -1
             throw BWNovatekError.httpStatus(code)
         }
-        return String(data: data.prefix(1024), encoding: .utf8) ?? ""
+        let xml = String(data: data.prefix(2048), encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return BWRemoteShutterResult(
+            modeSwitchXML: modeXML,
+            captureXML: xml,
+            status: Self.extractXMLTag("Status", from: xml).flatMap(Int.init),
+            capturedName: Self.extractXMLTag("NAME", from: xml),
+            capturedFPath: Self.extractXMLTag("FPATH", from: xml)
+        )
     }
 
     /// Attempts to grab a single JPEG frame directly from Novatek MJPEG live view (`http://host:8192/`).
@@ -241,7 +286,7 @@ public final class BWNovatekClient: @unchecked Sendable {
               http.statusCode == 200 else {
             return nil
         }
-        return String(data: data.prefix(512), encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return String(data: data.prefix(2048), encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private func checkMJPEGEndpoint() async -> Bool {
@@ -255,14 +300,42 @@ public final class BWNovatekClient: @unchecked Sendable {
         }
         return (200...399).contains(http.statusCode)
     }
+
+    private static func extractXMLTag(_ tag: String, from xml: String) -> String? {
+        let pattern = "<\(tag)>(.*?)</\(tag)>"
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive, .dotMatchesLineSeparators]),
+              let match = regex.firstMatch(in: xml, range: NSRange(xml.startIndex..., in: xml)),
+              let range = Range(match.range(at: 1), in: xml) else {
+            return nil
+        }
+        let val = String(xml[range]).trimmingCharacters(in: .whitespacesAndNewlines)
+        return val.isEmpty ? nil : val
+    }
 }
 
 public struct BWLiveCameraProbeResult: Equatable, Sendable {
     public let firmwareResponse: String?
+    public let supportedCommandsXML: String?
+    public let liveStreamInfoXML: String?
     public let mjpegPort8192Reachable: Bool
 
-    public init(firmwareResponse: String?, mjpegPort8192Reachable: Bool) {
+    public init(
+        firmwareResponse: String?,
+        supportedCommandsXML: String? = nil,
+        liveStreamInfoXML: String? = nil,
+        mjpegPort8192Reachable: Bool
+    ) {
         self.firmwareResponse = firmwareResponse
+        self.supportedCommandsXML = supportedCommandsXML
+        self.liveStreamInfoXML = liveStreamInfoXML
         self.mjpegPort8192Reachable = mjpegPort8192Reachable
     }
+}
+
+public struct BWRemoteShutterResult: Equatable, Sendable {
+    public let modeSwitchXML: String?
+    public let captureXML: String
+    public let status: Int?
+    public let capturedName: String?
+    public let capturedFPath: String?
 }

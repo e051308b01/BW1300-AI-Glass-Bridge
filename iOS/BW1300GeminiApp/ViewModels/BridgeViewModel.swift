@@ -507,65 +507,88 @@ final class BridgeViewModel: ObservableObject {
         defer { isLiveLooking = false }
 
         let result = await novatek.probeLiveCameraCapabilities()
-        let fwText = result.firmwareResponse ?? "無回應（請確認已連上眼鏡 Wi-Fi）"
+        let fwText = result.firmwareResponse ?? "無回應"
+        let liveText = result.liveStreamInfoXML ?? "無回應"
+        let cmdsText = result.supportedCommandsXML ?? "無回應"
         liveCameraProbeReport = """
-        MJPEG 即時串流 (:8192)：\(result.mjpegPort8192Reachable ? "可用 ✅" : "未開放 ❌")
-        韌體查詢 (cmd=3012)：\(fwText)
+        MJPEG (:8192)：\(result.mjpegPort8192Reachable ? "可用 ✅" : "未開放 ❌")
+        串流網址 (2019)：\(liveText)
+        韌體 (3012)：\(fwText)
+        支援指令 (3002)：\(cmdsText)
         """
     }
 
     /// Tries to capture what is currently in front of the glasses without touching the glasses button:
-    /// 1) Grab a live MJPEG frame from :8192 if firmware supports live preview;
-    /// 2) Otherwise try Novatek remote shutter (cmd=1001) and pull the newly taken photo;
-    /// 3) Immediately send the frame + question to Gemini and read the answer into the glasses.
+    /// Step 1: Grab a live MJPEG frame from :8192 if firmware supports live preview;
+    /// Step 2: Switch to Photo Mode (cmd=3001&par=0) and trigger remote shutter (cmd=1001);
+    /// Step 3: Download the newly captured photo and ask Gemini, reading the answer into the glasses.
     func lookThroughGlassesAndAskGemini(question: String = "請直接告訴我眼前看到什麼？用簡短口語說明。") async {
         guard !isLiveLooking else { return }
         isLiveLooking = true
         lastErrorMessage = nil
-        pipelineStatus = "正在嘗試透過眼鏡鏡頭看眼前..."
+        pipelineStatus = "正在切換眼鏡至拍照模式並看眼前..."
         defer { isLiveLooking = false }
 
         do {
-            var capturedData: Data?
-            var captureSourceLabel = ""
-
             // Strategy 1: Live MJPEG stream frame (zero SD card write!)
             if let liveFrame = try? await novatek.grabMJPEGFrame(), liveFrame.count > 1024 {
-                capturedData = liveFrame
-                captureSourceLabel = "Live_\(Int(Date().timeIntervalSince1970)).jpg"
-            } else {
-                // Strategy 2: Novatek remote shutter (cmd=1001)
-                let beforeItems = try await novatek.fetchMediaList()
-                let beforePhotos = Set(beforeItems.filter { $0.kind == .photo }.map(\.remotePath))
-                let shutterXML = try await novatek.triggerRemoteShutter()
-                liveCameraProbeReport = "遠端快門 (cmd=1001) 回應：\(shutterXML)"
+                let name = "Live_\(Int(Date().timeIntervalSince1970)).jpg"
+                let record = try mediaStore.saveImportedPhoto(name: name, data: liveFrame)
+                openRecordInGemini(record.id)
+                await askGemini(for: record.id, question: question)
+                pipelineStatus = "已從眼鏡即時串流看到眼前並由 Gemini 回答！"
+                return
+            }
 
-                try? await Task.sleep(nanoseconds: 2_200_000_000)
-                let afterItems = try await novatek.fetchMediaList()
-                glassesItems = afterItems.reversed()
-                if let newest = afterItems.reversed().first(where: {
+            // Strategy 2: Switch to Photo mode (cmd=3001&par=0) -> Capture (cmd=1001)
+            let beforeItems = (try? await novatek.fetchMediaList()) ?? []
+            let beforePhotos = Set(beforeItems.filter { $0.kind == .photo }.map(\.remotePath))
+
+            let shutter = try await novatek.triggerRemoteShutter(switchToPhotoModeFirst: true)
+            let probe = await novatek.probeLiveCameraCapabilities()
+            liveCameraProbeReport = """
+            切拍照模式 (3001)：\(shutter.modeSwitchXML ?? "無")
+            遠端快門 (1001)：\(shutter.captureXML)
+            串流查詢 (2019)：\(probe.liveStreamInfoXML ?? "無")
+            支援指令 (3002)：\(probe.supportedCommandsXML ?? "無")
+            """
+
+            try? await Task.sleep(nanoseconds: 1_800_000_000)
+
+            // Some Novatek firmwares require switching back to Playback mode (par=2) to list/download.
+            var afterItems = (try? await novatek.fetchMediaList()) ?? []
+            if afterItems.isEmpty {
+                _ = try? await novatek.switchMode(2)
+                try? await Task.sleep(nanoseconds: 600_000_000)
+                afterItems = (try? await novatek.fetchMediaList()) ?? []
+            }
+            glassesItems = afterItems.reversed()
+
+            let capturedItem: BWMediaItem?
+            if let targetName = shutter.capturedName {
+                capturedItem = afterItems.reversed().first {
+                    $0.name.caseInsensitiveCompare(targetName) == .orderedSame
+                }
+            } else {
+                capturedItem = afterItems.reversed().first {
                     $0.kind == .photo && !beforePhotos.contains($0.remotePath)
-                }) {
-                    let (data, evidence) = try await novatek.downloadMedia(newest)
-                    let record = try mediaStore.saveDownloadedPhoto(item: newest, data: data, evidence: evidence)
-                    await autoSaveToPhotosIfEnabled(record: record, data: data)
-                    openRecordInGemini(record.id)
-                    await askGemini(for: record.id, question: question)
-                    pipelineStatus = "已透過眼鏡遠端快門看到眼前並由 Gemini 回答！"
-                    return
-                } else {
-                    lastErrorMessage = "已送出遠端快門指令，但眼鏡未產生新照片（此版韌體可能不支援 Wi-Fi 遠端拍照或即時串流）。\n回應：\(shutterXML)"
-                    pipelineStatus = "此眼鏡韌體未開放遠端快門／即時串流"
-                    return
                 }
             }
 
-            if let data = capturedData {
-                let record = try mediaStore.saveImportedPhoto(name: captureSourceLabel, data: data)
+            if let newest = capturedItem {
+                let (data, evidence) = try await novatek.downloadMedia(newest)
+                let record = try mediaStore.saveDownloadedPhoto(item: newest, data: data, evidence: evidence)
+                await autoSaveToPhotosIfEnabled(record: record, data: data)
                 openRecordInGemini(record.id)
                 await askGemini(for: record.id, question: question)
-                pipelineStatus = "已從眼鏡即時畫面取得影像並由 Gemini 回答！"
+                pipelineStatus = "已透過眼鏡遠端快門看到眼前並由 Gemini 回答！"
+                return
             }
+
+            let modeInfo = shutter.modeSwitchXML ?? "無"
+            let streamInfo = probe.liveStreamInfoXML ?? "無"
+            lastErrorMessage = "眼鏡尚未開放遠端拍照（Status=\(shutter.status.map(String.init) ?? "?")）。\n3001：\(modeInfo)\n1001：\(shutter.captureXML)\n2019：\(streamInfo)"
+            pipelineStatus = "已取得眼鏡遠端指令回應，詳見錯誤卡片或開發者診斷"
         } catch {
             lastErrorMessage = "無法連上眼鏡鏡頭（請先連上眼鏡 Wi-Fi \(targetSSIDDisplay)）：\(error.localizedDescription)"
             pipelineStatus = "無法透過眼鏡鏡頭取畫面"
