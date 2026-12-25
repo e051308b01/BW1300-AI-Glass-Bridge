@@ -88,6 +88,9 @@ final class BridgeViewModel: ObservableObject {
     @Published var enableGoogleSearch: Bool {
         didSet { UserDefaults.standard.set(enableGoogleSearch, forKey: "bw1300.ios.enableGoogleSearch") }
     }
+    @Published var autoAskOnGlassesButtonPhoto: Bool {
+        didSet { UserDefaults.standard.set(autoAskOnGlassesButtonPhoto, forKey: "bw1300.ios.autoAskOnGlassesButton") }
+    }
 
     // Keychain presence indicators
     @Published private(set) var hasGeminiAPIKey = false
@@ -125,7 +128,14 @@ final class BridgeViewModel: ObservableObject {
         self.autoSpeakAnswers = d.object(forKey: "bw1300.ios.autoSpeak") as? Bool ?? true
         self.attachOCRToGemini = d.object(forKey: "bw1300.ios.attachOCR") as? Bool ?? true
         self.enableGoogleSearch = d.object(forKey: "bw1300.ios.enableGoogleSearch") as? Bool ?? false
+        self.autoAskOnGlassesButtonPhoto = d.object(forKey: "bw1300.ios.autoAskOnGlassesButton") as? Bool ?? true
         refreshKeychainFlags()
+
+        ble.onUnsolicitedBLEPhoto = { [weak self] jpegData in
+            Task { @MainActor [weak self] in
+                await self?.handleUnsolicitedGlassesBLEPhoto(jpegData)
+            }
+        }
     }
 
     func refreshKeychainFlags() {
@@ -537,6 +547,27 @@ final class BridgeViewModel: ObservableObject {
         } catch {
             lastErrorMessage = error.localizedDescription
             pipelineStatus = "藍牙直拍失敗：\(error.localizedDescription)"
+        }
+    }
+
+    /// Triggered automatically when the glasses push a JPEG over BLE `AA15`
+    /// (for example after pressing the physical shutter button on the glasses).
+    private func handleUnsolicitedGlassesBLEPhoto(_ jpeg: Data) async {
+        lastErrorMessage = nil
+        do {
+            let stamp = Int(Date().timeIntervalSince1970)
+            let record = try mediaStore.saveImportedPhoto(name: "GlassesBtn_\(stamp).jpg", data: jpeg)
+            await autoSaveToPhotosIfEnabled(record: record, data: jpeg)
+            pipelineStatus = "已自動收到眼鏡實體拍照（\(jpeg.count / 1024) KB）！"
+            if autoAskOnGlassesButtonPhoto, hasGeminiAPIKey, !isAsking, !isAnalyzing, !isCapturingBLEPhoto {
+                openRecordInGemini(record.id)
+                await askGemini(
+                    for: record.id,
+                    question: "請直接告訴我眼前看到什麼？用簡短自然的繁體中文口語說明。"
+                )
+            }
+        } catch {
+            lastErrorMessage = error.localizedDescription
         }
     }
 

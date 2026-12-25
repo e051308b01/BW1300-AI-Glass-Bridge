@@ -104,6 +104,9 @@ private struct PhotoGeminiChatContent: View {
                 .onAppear {
                     vm.photoSaveFeedback = nil
                 }
+                .onDisappear {
+                    voice.resetAudioRoute()
+                }
                 .toolbar {
                     ToolbarItem(placement: .topBarTrailing) {
                         HStack(spacing: 12) {
@@ -190,16 +193,18 @@ private struct PhotoGeminiChatContent: View {
                             .controlSize(.small)
                     } else {
                         Image(systemName: "sparkles")
+                            .font(.footnote)
                     }
                     Text(vm.isAnalyzing ? "分析中..." : "Gemini 分析")
-                        .font(.subheadline.weight(.semibold))
+                        .font(.footnote.weight(.semibold))
                         .lineLimit(1)
+                        .minimumScaleFactor(0.75)
                 }
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 8)
+                .padding(.vertical, 6)
             }
             .buttonStyle(.borderedProminent)
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .controlSize(.regular)
             .disabled(vm.isAnalyzing || vm.isAsking)
 
             Button {
@@ -211,16 +216,18 @@ private struct PhotoGeminiChatContent: View {
                             .controlSize(.small)
                     } else {
                         Image(systemName: "text.viewfinder")
+                            .font(.footnote)
                     }
                     Text("OCR")
-                        .font(.subheadline.weight(.medium))
+                        .font(.footnote.weight(.medium))
                         .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
-                .padding(.vertical, 8)
-                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
             }
             .buttonStyle(.bordered)
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .controlSize(.regular)
+            .fixedSize(horizontal: true, vertical: false)
             .disabled(vm.isRunningOCR)
 
             Button {
@@ -232,17 +239,19 @@ private struct PhotoGeminiChatContent: View {
                             .controlSize(.small)
                     } else {
                         Image(systemName: rec.isSavedToPhotos ? "checkmark" : "square.and.arrow.down")
+                            .font(.footnote)
                     }
                     Text(rec.isSavedToPhotos ? "已存" : "存相簿")
-                        .font(.subheadline.weight(.medium))
+                        .font(.footnote.weight(.medium))
                         .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
-                .padding(.vertical, 8)
-                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
             }
             .buttonStyle(.bordered)
+            .controlSize(.regular)
             .tint(rec.isSavedToPhotos ? .green : .accentColor)
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .fixedSize(horizontal: true, vertical: false)
             .disabled(vm.isSavingToPhotos)
         }
     }

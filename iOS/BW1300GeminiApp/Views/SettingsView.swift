@@ -95,6 +95,7 @@ private struct SettingsContent: View {
                 }
 
                 Section {
+                    Toggle("按眼鏡按鈕拍照時自動問 Gemini 並播報", isOn: $vm.autoAskOnGlassesButtonPhoto)
                     Toggle("啟用 Google 即時搜尋（需 AI Studio 綁卡）", isOn: $vm.enableGoogleSearch)
                     Toggle("回到 App 自動下載眼鏡新照片", isOn: $vm.autoDownloadOnWiFiDetected)
                     Toggle("下載照片自動存入 iPhone 相簿", isOn: $vm.autoSaveToPhotosLibrary)

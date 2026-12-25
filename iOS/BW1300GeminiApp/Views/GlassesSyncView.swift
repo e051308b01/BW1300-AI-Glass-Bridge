@@ -348,7 +348,9 @@ private struct GlassesSyncDashboard: View {
                             .foregroundStyle(.white)
                         Text(
                             ble.photoTransferProgress
-                                ?? "免切 Wi-Fi・藍牙直傳眼鏡照片並耳機播報"
+                                ?? (ble.isConnected && ble.hasPhotoChannel
+                                    ? "藍牙待命中・按此鈕或眼鏡實體鍵皆可直傳問 Gemini"
+                                    : "免切 Wi-Fi・藍牙直傳眼鏡照片並耳機播報")
                         )
                         .font(.caption2)
                         .foregroundStyle(.white.opacity(0.88))

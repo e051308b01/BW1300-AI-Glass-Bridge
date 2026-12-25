@@ -71,12 +71,20 @@ final class GlassesBLEManager: NSObject, ObservableObject {
     private var ssidContinuation: CheckedContinuation<String, Error>?
     private var photoContinuation: CheckedContinuation<Data, Error>?
 
+    /// Invoked whenever the glasses spontaneously push a complete JPEG over AA15
+    /// (for example, when pressing the physical shutter button on the glasses while BLE is connected).
+    var onUnsolicitedBLEPhoto: (@MainActor (Data) -> Void)?
+
     // BLE AA15 photo reassembly state
     private var isCapturingPhoto = false
+    private var isReceivingUnsolicitedPhoto = false
+    private var unsolicitedWatchdogTask: Task<Void, Never>?
     private var expectedPhotoSize: Int?
     private var photoBuffer = Data()
     private var photoHighWaterMark = 0
     private var photoChunks: [(offset: Int, bytes: [UInt8])] = []
+    private var lastCompletedPhotoTimestamp: Date?
+    private var lastCompletedPhotoData: Data?
 
     override init() {
         super.init()
@@ -129,6 +137,9 @@ final class GlassesBLEManager: NSObject, ObservableObject {
             throw GlassesBLEError.photoChannelUnavailable
         }
 
+        unsolicitedWatchdogTask?.cancel()
+        unsolicitedWatchdogTask = nil
+        isReceivingUnsolicitedPhoto = false
         isCapturingPhoto = true
         expectedPhotoSize = nil
         photoBuffer = Data()
@@ -164,6 +175,8 @@ final class GlassesBLEManager: NSObject, ObservableObject {
                 if recovered.count > 2048,
                    recovered[recovered.startIndex] == 0xFF,
                    recovered[recovered.index(after: recovered.startIndex)] == 0xD8 {
+                    self.lastCompletedPhotoTimestamp = Date()
+                    self.lastCompletedPhotoData = recovered
                     self.statusText = "藍牙直拍完成（逾時補救：\(recovered.count / 1024) KB）"
                     pending.resume(returning: recovered)
                 } else {
@@ -176,6 +189,9 @@ final class GlassesBLEManager: NSObject, ObservableObject {
 
     private func resetPhotoCaptureState() {
         isCapturingPhoto = false
+        isReceivingUnsolicitedPhoto = false
+        unsolicitedWatchdogTask?.cancel()
+        unsolicitedWatchdogTask = nil
         photoTransferProgress = nil
     }
 
@@ -341,17 +357,25 @@ final class GlassesBLEManager: NSObject, ObservableObject {
     }
 
     private func handlePhotoFrameData(_ data: Data) {
-        guard isCapturingPhoto else {
-            appendLog(direction: "RX", summary: "AA15 閒置封包 (\(data.count) bytes)", rawHex: Self.hex(data.prefix(20)))
-            return
-        }
         guard let photoFrame = BWBLECodec.decodePhotoFrame(data) else {
-            appendLog(direction: "RX", summary: "AA15 非標準封包 (\(data.count) bytes)", rawHex: Self.hex(data.prefix(20)))
+            if isCapturingPhoto || isReceivingUnsolicitedPhoto {
+                appendLog(direction: "RX", summary: "AA15 非標準封包 (\(data.count) bytes)", rawHex: Self.hex(data.prefix(20)))
+            }
             return
         }
         let bytes = [UInt8](photoFrame.payload)
         switch photoFrame.command {
         case BWBLEPhotoFrame.cmdPhotoStart:
+            let spontaneous = !isCapturingPhoto
+            if spontaneous {
+                isReceivingUnsolicitedPhoto = true
+                unsolicitedWatchdogTask?.cancel()
+                unsolicitedWatchdogTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: 15_000_000_000)
+                    guard let self = self, self.isReceivingUnsolicitedPhoto, !self.isCapturingPhoto else { return }
+                    self.resetPhotoCaptureState()
+                }
+            }
             expectedPhotoSize = nil
             if bytes.count >= 4 {
                 expectedPhotoSize = (Int(bytes[2]) << 8) | Int(bytes[3])
@@ -360,10 +384,18 @@ final class GlassesBLEManager: NSObject, ObservableObject {
             photoHighWaterMark = 0
             photoChunks = []
             let sizeLabel = expectedPhotoSize.map { "\($0) bytes" } ?? "未知大小"
-            photoTransferProgress = "開始接收眼鏡照片（\(sizeLabel)）..."
-            appendLog(direction: "RX", summary: "AA15 PHOTO_START (\(sizeLabel))", rawHex: Self.hex(data.prefix(20)))
+            photoTransferProgress = spontaneous
+                ? "偵測到眼鏡拍照，藍牙接收中（\(sizeLabel)）..."
+                : "開始接收眼鏡照片（\(sizeLabel)）..."
+            appendLog(
+                direction: "RX",
+                summary: spontaneous ? "AA15 眼鏡主動推播 PHOTO_START (\(sizeLabel))" : "AA15 PHOTO_START (\(sizeLabel))",
+                rawHex: Self.hex(data.prefix(20))
+            )
 
         case BWBLEPhotoFrame.cmdPhotoTrans:
+            // Silently ignore stray trailing chunks when no transfer is active (prevents BLE log flooding).
+            guard isCapturingPhoto || isReceivingUnsolicitedPhoto else { return }
             guard bytes.count > 4 else { return }
             let offset = (Int(bytes[0]) << 24)
                 | (Int(bytes[1]) << 16)
@@ -387,33 +419,66 @@ final class GlassesBLEManager: NSObject, ObservableObject {
             }
 
         case BWBLEPhotoFrame.cmdPhotoEnd:
+            guard isCapturingPhoto || isReceivingUnsolicitedPhoto else { return }
+            let wasUnsolicited = isReceivingUnsolicitedPhoto && photoContinuation == nil
             let finalData = BWBLECodec.repairBLEPhotoData(
                 chunks: photoChunks,
                 rawBuffer: photoBuffer,
                 expectedSize: expectedPhotoSize
             )
-            appendLog(
-                direction: "RX",
-                summary: "AA15 PHOTO_END（\(finalData.count) bytes，共 \(photoChunks.count) 塊）",
-                rawHex: Self.hex(data.prefix(16))
-            )
+            let chunkCount = photoChunks.count
             resetPhotoCaptureState()
+
+            let isValidJPEG = finalData.count > 512
+                && finalData[finalData.startIndex] == 0xFF
+                && finalData[finalData.index(after: finalData.startIndex)] == 0xD8
+
             if let pending = photoContinuation {
                 photoContinuation = nil
-                if finalData.count > 512,
-                   finalData[finalData.startIndex] == 0xFF,
-                   finalData[finalData.index(after: finalData.startIndex)] == 0xD8 {
+                appendLog(
+                    direction: "RX",
+                    summary: "AA15 PHOTO_END（\(finalData.count) bytes，共 \(chunkCount) 塊）",
+                    rawHex: Self.hex(data.prefix(16))
+                )
+                if isValidJPEG {
+                    lastCompletedPhotoTimestamp = Date()
+                    lastCompletedPhotoData = finalData
                     statusText = "藍牙直拍完成（\(finalData.count / 1024) KB）"
                     pending.resume(returning: finalData)
                 } else {
                     statusText = "藍牙照片資料異常（\(finalData.count) bytes）"
                     pending.resume(throwing: GlassesBLEError.emptyBLEPhoto)
                 }
+            } else if wasUnsolicited {
+                // Deduplicate if the glasses firmware echoed the same image right after a BLE capture.
+                if let prevTime = lastCompletedPhotoTimestamp,
+                   Date().timeIntervalSince(prevTime) < 8.0,
+                   lastCompletedPhotoData == finalData {
+                    appendLog(
+                        direction: "RX",
+                        summary: "AA15 略過重複照片（\(finalData.count) bytes）",
+                        rawHex: Self.hex(data.prefix(16))
+                    )
+                    return
+                }
+                appendLog(
+                    direction: "RX",
+                    summary: "AA15 眼鏡實體拍照接收完成（\(finalData.count) bytes，共 \(chunkCount) 塊）",
+                    rawHex: Self.hex(data.prefix(16))
+                )
+                if isValidJPEG {
+                    lastCompletedPhotoTimestamp = Date()
+                    lastCompletedPhotoData = finalData
+                    statusText = "已收到眼鏡主動拍照（\(finalData.count / 1024) KB）"
+                    onUnsolicitedBLEPhoto?(finalData)
+                }
             }
 
         default:
-            let cmdHex = String(format: "0x%02X", photoFrame.command)
-            appendLog(direction: "RX", summary: "AA15 未知指令 \(cmdHex)", rawHex: Self.hex(data.prefix(20)))
+            if isCapturingPhoto || isReceivingUnsolicitedPhoto {
+                let cmdHex = String(format: "0x%02X", photoFrame.command)
+                appendLog(direction: "RX", summary: "AA15 未知指令 \(cmdHex)", rawHex: Self.hex(data.prefix(20)))
+            }
         }
     }
 
