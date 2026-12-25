@@ -1,0 +1,157 @@
+import Foundation
+import BW1300SharedCore
+
+struct StoredMediaRecord: Codable, Equatable, Identifiable {
+    let id: UUID
+    let name: String
+    let remotePath: String?
+    let recordedTime: String
+    let bytes: Int64
+    let sha256: String?
+    let localFilename: String
+    let addedAt: Date
+    var analysis: BWAIAnalysis?
+    var ocrLines: [String]
+    var chatHistory: [BWGeminiChatTurn]
+}
+
+/// Persists downloaded glasses photos (and PhotosPicker imports) inside the app's
+/// Application Support directory so they stay accessible after disconnecting glasses Wi-Fi.
+@MainActor
+final class LocalMediaStore: ObservableObject {
+    @Published private(set) var records: [StoredMediaRecord] = []
+
+    private let baseDirectory: URL
+    private let indexURL: URL
+
+    init() {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        self.baseDirectory = appSupport.appendingPathComponent("BW1300MediaCache", isDirectory: true)
+        self.indexURL = baseDirectory.appendingPathComponent("index.json")
+        try? FileManager.default.createDirectory(at: baseDirectory, withIntermediateDirectories: true)
+        loadIndex()
+    }
+
+    func fileURL(for record: StoredMediaRecord) -> URL {
+        baseDirectory.appendingPathComponent(record.localFilename)
+    }
+
+    func imageData(for record: StoredMediaRecord) -> Data? {
+        try? Data(contentsOf: fileURL(for: record))
+    }
+
+    func existingRecord(matching item: BWMediaItem) -> StoredMediaRecord? {
+        records.first { rec in
+            rec.remotePath == item.remotePath && rec.bytes == item.bytes
+        }
+    }
+
+    @discardableResult
+    func saveDownloadedPhoto(
+        item: BWMediaItem,
+        data: Data,
+        evidence: BWDownloadEvidence
+    ) throws -> StoredMediaRecord {
+        if let existing = existingRecord(matching: item),
+           FileManager.default.fileExists(atPath: fileURL(for: existing).path) {
+            return existing
+        }
+
+        let id = UUID()
+        let safeExt = (item.name as NSString).pathExtension.lowercased()
+        let ext = ["jpg", "jpeg"].contains(safeExt) ? safeExt : "jpg"
+        let filename = "\(id.uuidString).\(ext)"
+        let destination = baseDirectory.appendingPathComponent(filename)
+        try data.write(to: destination, options: .atomic)
+
+        let record = StoredMediaRecord(
+            id: id,
+            name: item.name,
+            remotePath: item.remotePath,
+            recordedTime: item.recordedTime,
+            bytes: evidence.bytes,
+            sha256: evidence.sha256,
+            localFilename: filename,
+            addedAt: Date(),
+            analysis: nil,
+            ocrLines: [],
+            chatHistory: []
+        )
+        records.insert(record, at: 0)
+        persistIndex()
+        return record
+    }
+
+    @discardableResult
+    func saveImportedPhoto(name: String, data: Data) throws -> StoredMediaRecord {
+        let id = UUID()
+        let filename = "\(id.uuidString).jpg"
+        let destination = baseDirectory.appendingPathComponent(filename)
+        try data.write(to: destination, options: .atomic)
+
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy/MM/dd HH:mm:ss"
+
+        let record = StoredMediaRecord(
+            id: id,
+            name: name,
+            remotePath: nil,
+            recordedTime: formatter.string(from: Date()),
+            bytes: Int64(data.count),
+            sha256: nil,
+            localFilename: filename,
+            addedAt: Date(),
+            analysis: nil,
+            ocrLines: [],
+            chatHistory: []
+        )
+        records.insert(record, at: 0)
+        persistIndex()
+        return record
+    }
+
+    func updateAnalysis(_ analysis: BWAIAnalysis, for id: UUID) {
+        guard let idx = records.firstIndex(where: { $0.id == id }) else { return }
+        records[idx].analysis = analysis
+        persistIndex()
+    }
+
+    func updateOCR(_ lines: [String], for id: UUID) {
+        guard let idx = records.firstIndex(where: { $0.id == id }) else { return }
+        records[idx].ocrLines = lines
+        persistIndex()
+    }
+
+    func appendChatTurns(_ turns: [BWGeminiChatTurn], for id: UUID) {
+        guard let idx = records.firstIndex(where: { $0.id == id }) else { return }
+        records[idx].chatHistory.append(contentsOf: turns)
+        persistIndex()
+    }
+
+    func clearChat(for id: UUID) {
+        guard let idx = records.firstIndex(where: { $0.id == id }) else { return }
+        records[idx].chatHistory.removeAll()
+        persistIndex()
+    }
+
+    func delete(id: UUID) {
+        guard let idx = records.firstIndex(where: { $0.id == id }) else { return }
+        let record = records.remove(at: idx)
+        try? FileManager.default.removeItem(at: fileURL(for: record))
+        persistIndex()
+    }
+
+    private func loadIndex() {
+        guard let data = try? Data(contentsOf: indexURL),
+              let decoded = try? JSONDecoder().decode([StoredMediaRecord].self, from: data) else {
+            return
+        }
+        records = decoded.filter { FileManager.default.fileExists(atPath: fileURL(for: $0).path) }
+    }
+
+    private func persistIndex() {
+        guard let data = try? JSONEncoder().encode(records) else { return }
+        try? data.write(to: indexURL, options: .atomic)
+    }
+}

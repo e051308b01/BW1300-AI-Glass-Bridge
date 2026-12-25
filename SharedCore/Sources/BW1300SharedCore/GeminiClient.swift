@@ -1,0 +1,362 @@
+import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+public struct BWGeminiConfiguration: Equatable, Sendable {
+    public static let defaultModel = "gemini-2.5-flash"
+    public static let defaultBaseURL = URL(string: "https://generativelanguage.googleapis.com/v1beta")!
+    public static let defaultSystemInstruction = """
+    你是使用者的智慧眼鏡（BW1300）隨身 AI 助理。請使用繁體中文回答，語氣自然簡潔，適合手機閱讀或語音播報。
+    回答照片問題時，請優先依據實際視覺內容；看不清楚或不確定的細節請直接說明，不要臆測。
+    """
+
+    public var apiKey: String
+    public var model: String
+    public var systemInstruction: String
+    public var baseURL: URL
+
+    public init(
+        apiKey: String,
+        model: String = BWGeminiConfiguration.defaultModel,
+        systemInstruction: String = BWGeminiConfiguration.defaultSystemInstruction,
+        baseURL: URL = BWGeminiConfiguration.defaultBaseURL
+    ) {
+        self.apiKey = apiKey
+        self.model = model
+        self.systemInstruction = systemInstruction
+        self.baseURL = baseURL
+    }
+}
+
+public struct BWGeminiChatTurn: Codable, Equatable, Identifiable, Sendable {
+    public enum Role: String, Codable, Sendable {
+        case user
+        case model
+    }
+
+    public let id: UUID
+    public let role: Role
+    public let text: String
+    public let timestamp: Date
+
+    public init(id: UUID = UUID(), role: Role, text: String, timestamp: Date = Date()) {
+        self.id = id
+        self.role = role
+        self.text = text
+        self.timestamp = timestamp
+    }
+}
+
+public enum BWGeminiError: Error, LocalizedError, Equatable {
+    case missingAPIKey
+    case invalidModelName
+    case httpError(statusCode: Int, message: String)
+    case emptyResponse
+    case invalidResponseFormat
+
+    public var errorDescription: String? {
+        switch self {
+        case .missingAPIKey:
+            return "尚未設定 Gemini API Key，請先到「設定」頁輸入並儲存於 Keychain。"
+        case .invalidModelName:
+            return "無效的 Gemini 模型名稱。"
+        case .httpError(let code, let message):
+            return "Gemini API 錯誤（HTTP \(code)）：\(message)"
+        case .emptyResponse:
+            return "Gemini 未回傳任何文字內容。"
+        case .invalidResponseFormat:
+            return "無法解析 Gemini 回傳格式。"
+        }
+    }
+}
+
+/// Multimodal Gemini REST API client conforming to `BWImageAnalyzer`, plus
+/// multi-turn photo & voice Q&A for BW1300 smart glasses.
+public final class BWGeminiClient: BWImageAnalyzer, @unchecked Sendable {
+    public let configuration: BWGeminiConfiguration
+    private let session: URLSession
+
+    public init(configuration: BWGeminiConfiguration, session: URLSession? = nil) {
+        self.configuration = configuration
+        if let session = session {
+            self.session = session
+        } else {
+            let cfg = URLSessionConfiguration.default
+            cfg.timeoutIntervalForRequest = 45
+            cfg.timeoutIntervalForResource = 90
+            self.session = URLSession(configuration: cfg)
+        }
+    }
+
+    public func endpointURL() throws -> URL {
+        let trimmedModel = configuration.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedModel.isEmpty,
+              trimmedModel.range(of: "^[A-Za-z0-9._-]+$", options: .regularExpression) != nil else {
+            throw BWGeminiError.invalidModelName
+        }
+        return configuration.baseURL
+            .appendingPathComponent("models")
+            .appendingPathComponent("\(trimmedModel):generateContent")
+    }
+
+    /// Conforms to `BWImageAnalyzer`: requests a structured Traditional Chinese
+    /// scene summary, observable details, recognized text, and uncertainties.
+    public func analyze(imageData: Data, mediaID: String) async throws -> BWAIAnalysis {
+        let prompt = """
+        請觀察這張智慧眼鏡拍攝的照片，並嚴格回傳 JSON 物件（不要加上 Markdown 程式碼區塊）：
+        {
+          "observed_description": "一到兩句繁體中文場景摘要，只描述畫面中看得到的內容",
+          "recognized_text": ["畫面中清晰可辨識的文字陣列，沒有則回傳空陣列"],
+          "unverified_claims": ["模糊或無法確定的細節，沒有則回傳空陣列"],
+          "observations": ["三到六項具體可見的物件、環境或重點"]
+        }
+        """
+
+        let rawText = try await generateContent(
+            contents: [
+                GeminiContent(
+                    role: "user",
+                    parts: [
+                        .text(prompt),
+                        .inlineData(mimeType: "image/jpeg", base64Data: imageData.base64EncodedString())
+                    ]
+                )
+            ],
+            expectJSON: true
+        )
+
+        if let parsed = Self.parseStructuredAnalysis(from: rawText) {
+            let combinedDescription: String
+            if parsed.observations.isEmpty {
+                combinedDescription = parsed.observedDescription
+            } else {
+                combinedDescription = parsed.observedDescription + "\n\n" +
+                    parsed.observations.map { "• \($0)" }.joined(separator: "\n")
+            }
+            return BWAIAnalysis(
+                mediaID: mediaID,
+                engine: "gemini:\(configuration.model)",
+                observedDescription: combinedDescription,
+                recognizedText: parsed.recognizedText,
+                unverifiedClaims: parsed.unverifiedClaims
+            )
+        }
+
+        return BWAIAnalysis(
+            mediaID: mediaID,
+            engine: "gemini:\(configuration.model)",
+            observedDescription: rawText.trimmingCharacters(in: .whitespacesAndNewlines),
+            recognizedText: []
+        )
+    }
+
+    /// Multi-turn multimodal Q&A (supports image + question + conversation history + optional on-device OCR context).
+    public func ask(
+        imageData: Data?,
+        mimeType: String = "image/jpeg",
+        question: String,
+        history: [BWGeminiChatTurn] = [],
+        ocrContext: [String] = []
+    ) async throws -> String {
+        let cleanedQuestion = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanedQuestion.isEmpty else {
+            throw BWGeminiError.emptyResponse
+        }
+
+        var contents: [GeminiContent] = []
+        let recentHistory = history.suffix(8)
+
+        if let data = imageData {
+            var contextParts: [GeminiPart] = [
+                .inlineData(mimeType: mimeType, base64Data: data.base64EncodedString())
+            ]
+            if !ocrContext.isEmpty {
+                let ocrLines = ocrContext.prefix(30).joined(separator: "\n")
+                contextParts.append(
+                    .text("本機 Apple Vision OCR 輔助辨識文字（僅供參考，請以原圖為準）：\n\(ocrLines)")
+                )
+            }
+            if recentHistory.isEmpty {
+                contextParts.append(.text(cleanedQuestion))
+                contents.append(GeminiContent(role: "user", parts: contextParts))
+            } else {
+                contextParts.append(.text("以下是針對這張智慧眼鏡照片的對話紀錄。"))
+                contents.append(GeminiContent(role: "user", parts: contextParts))
+                for turn in recentHistory {
+                    contents.append(GeminiContent(role: turn.role.rawValue, parts: [.text(turn.text)]))
+                }
+                contents.append(GeminiContent(role: "user", parts: [.text(cleanedQuestion)]))
+            }
+        } else {
+            for turn in recentHistory {
+                contents.append(GeminiContent(role: turn.role.rawValue, parts: [.text(turn.text)]))
+            }
+            contents.append(GeminiContent(role: "user", parts: [.text(cleanedQuestion)]))
+        }
+
+        return try await generateContent(contents: contents, expectJSON: false)
+    }
+
+    // MARK: - Internal Transport & Parsing
+
+    private func generateContent(contents: [GeminiContent], expectJSON: Bool) async throws -> String {
+        let key = configuration.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else {
+            throw BWGeminiError.missingAPIKey
+        }
+
+        let url = try endpointURL()
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(key, forHTTPHeaderField: "x-goog-api-key")
+
+        let sysText = configuration.systemInstruction.trimmingCharacters(in: .whitespacesAndNewlines)
+        let body = GeminiGenerateRequest(
+            systemInstruction: sysText.isEmpty ? nil : GeminiContent(role: nil, parts: [.text(sysText)]),
+            contents: contents,
+            generationConfig: expectJSON
+                ? GeminiGenerationConfig(responseMimeType: "application/json")
+                : nil
+        )
+        request.httpBody = try JSONEncoder().encode(body)
+
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw BWGeminiError.invalidResponseFormat
+        }
+        guard (200...299).contains(http.statusCode) else {
+            let errMsg = Self.extractErrorMessage(from: data) ?? "請求失敗"
+            throw BWGeminiError.httpError(statusCode: http.statusCode, message: errMsg)
+        }
+
+        return try Self.extractText(from: data)
+    }
+
+    internal static func extractText(from data: Data) throws -> String {
+        let decoded = try JSONDecoder().decode(GeminiGenerateResponse.self, from: data)
+        let texts = decoded.candidates?
+            .first?
+            .content?
+            .parts?
+            .compactMap(\.text) ?? []
+        let joined = texts.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !joined.isEmpty else {
+            throw BWGeminiError.emptyResponse
+        }
+        return joined
+    }
+
+    internal static func extractErrorMessage(from data: Data) -> String? {
+        guard let decoded = try? JSONDecoder().decode(GeminiErrorEnvelope.self, from: data) else {
+            return String(data: data.prefix(240), encoding: .utf8)
+        }
+        return decoded.error.message
+    }
+
+    internal struct StructuredPayload: Decodable {
+        let observedDescription: String
+        let recognizedText: [String]
+        let unverifiedClaims: [String]
+        let observations: [String]
+
+        enum CodingKeys: String, CodingKey {
+            case observedDescription = "observed_description"
+            case recognizedText = "recognized_text"
+            case unverifiedClaims = "unverified_claims"
+            case observations
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.observedDescription = try c.decode(String.self, forKey: .observedDescription)
+            self.recognizedText = (try? c.decode([String].self, forKey: .recognizedText)) ?? []
+            self.unverifiedClaims = (try? c.decode([String].self, forKey: .unverifiedClaims)) ?? []
+            self.observations = (try? c.decode([String].self, forKey: .observations)) ?? []
+        }
+    }
+
+    internal static func parseStructuredAnalysis(from raw: String) -> StructuredPayload? {
+        var cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.hasPrefix("```") {
+            let lines = cleaned.components(separatedBy: .newlines)
+            if lines.count >= 3 {
+                cleaned = lines.dropFirst().dropLast().joined(separator: "\n")
+            }
+        }
+        guard let data = cleaned.data(using: .utf8) else { return nil }
+        return try? JSONDecoder().decode(StructuredPayload.self, from: data)
+    }
+}
+
+// MARK: - Wire DTOs
+
+private struct GeminiGenerateRequest: Encodable {
+    let systemInstruction: GeminiContent?
+    let contents: [GeminiContent]
+    let generationConfig: GeminiGenerationConfig?
+
+    enum CodingKeys: String, CodingKey {
+        case systemInstruction = "system_instruction"
+        case contents
+        case generationConfig
+    }
+}
+
+private struct GeminiGenerationConfig: Encodable {
+    let responseMimeType: String
+}
+
+private struct GeminiContent: Encodable {
+    let role: String?
+    let parts: [GeminiPart]
+}
+
+private struct GeminiInlineData: Encodable {
+    let mimeType: String
+    let data: String
+
+    enum CodingKeys: String, CodingKey {
+        case mimeType = "mime_type"
+        case data
+    }
+}
+
+private struct GeminiPart: Encodable {
+    let text: String?
+    let inlineData: GeminiInlineData?
+
+    enum CodingKeys: String, CodingKey {
+        case text
+        case inlineData = "inline_data"
+    }
+
+    static func text(_ value: String) -> GeminiPart {
+        GeminiPart(text: value, inlineData: nil)
+    }
+
+    static func inlineData(mimeType: String, base64Data: String) -> GeminiPart {
+        GeminiPart(text: nil, inlineData: GeminiInlineData(mimeType: mimeType, data: base64Data))
+    }
+}
+
+private struct GeminiGenerateResponse: Decodable {
+    struct Candidate: Decodable {
+        struct Content: Decodable {
+            struct Part: Decodable {
+                let text: String?
+            }
+            let parts: [Part]?
+        }
+        let content: Content?
+    }
+    let candidates: [Candidate]?
+}
+
+private struct GeminiErrorEnvelope: Decodable {
+    struct Detail: Decodable {
+        let message: String
+    }
+    let error: Detail
+}
