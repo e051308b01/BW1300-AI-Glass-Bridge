@@ -59,6 +59,19 @@ private struct PhotoGeminiChatContent: View {
                                     .background(.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
                                 }
 
+                                if let savedMsg = vm.photoSaveFeedback {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .foregroundStyle(.green)
+                                        Text(savedMsg)
+                                            .font(.caption.weight(.medium))
+                                            .foregroundStyle(.green)
+                                    }
+                                    .padding(10)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(.green.opacity(0.1), in: RoundedRectangle(cornerRadius: 12))
+                                }
+
                                 if let analysis = rec.analysis {
                                     analysisCard(analysis)
                                 }
@@ -88,6 +101,9 @@ private struct PhotoGeminiChatContent: View {
                 .navigationTitle(rec.name)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar(.hidden, for: .tabBar)
+                .onAppear {
+                    vm.photoSaveFeedback = nil
+                }
                 .toolbar {
                     ToolbarItem(placement: .topBarTrailing) {
                         HStack(spacing: 12) {
@@ -100,6 +116,14 @@ private struct PhotoGeminiChatContent: View {
                                 }
                             }
                             Menu {
+                                Button {
+                                    Task { await vm.saveRecordToPhotosLibrary(rec.id) }
+                                } label: {
+                                    Label(
+                                        rec.isSavedToPhotos ? "再次存入 iPhone 相簿" : "存入 iPhone 相簿",
+                                        systemImage: "square.and.arrow.down"
+                                    )
+                                }
                                 Button {
                                     withAnimation { collapsePhoto.toggle() }
                                 } label: {
@@ -155,11 +179,11 @@ private struct PhotoGeminiChatContent: View {
 
     @ViewBuilder
     private func quickActionRow(_ rec: StoredMediaRecord) -> some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             Button {
                 Task { await vm.analyzeRecordWithGemini(rec.id, speakResult: vm.autoSpeakAnswers) }
             } label: {
-                HStack(spacing: 6) {
+                HStack(spacing: 5) {
                     if vm.isAnalyzing {
                         ProgressView()
                             .tint(.white)
@@ -167,8 +191,9 @@ private struct PhotoGeminiChatContent: View {
                     } else {
                         Image(systemName: "sparkles")
                     }
-                    Text(vm.isAnalyzing ? "分析中..." : "Gemini 一鍵分析")
+                    Text(vm.isAnalyzing ? "分析中..." : "Gemini 分析")
                         .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 8)
@@ -180,7 +205,7 @@ private struct PhotoGeminiChatContent: View {
             Button {
                 Task { await vm.runOCR(for: rec.id) }
             } label: {
-                HStack(spacing: 5) {
+                HStack(spacing: 4) {
                     if vm.isRunningOCR {
                         ProgressView()
                             .controlSize(.small)
@@ -189,13 +214,36 @@ private struct PhotoGeminiChatContent: View {
                     }
                     Text("OCR")
                         .font(.subheadline.weight(.medium))
+                        .lineLimit(1)
                 }
                 .padding(.vertical, 8)
-                .padding(.horizontal, 12)
+                .padding(.horizontal, 10)
             }
             .buttonStyle(.bordered)
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             .disabled(vm.isRunningOCR)
+
+            Button {
+                Task { await vm.saveRecordToPhotosLibrary(rec.id) }
+            } label: {
+                HStack(spacing: 4) {
+                    if vm.isSavingToPhotos {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else {
+                        Image(systemName: rec.isSavedToPhotos ? "checkmark" : "square.and.arrow.down")
+                    }
+                    Text(rec.isSavedToPhotos ? "已存" : "存相簿")
+                        .font(.subheadline.weight(.medium))
+                        .lineLimit(1)
+                }
+                .padding(.vertical, 8)
+                .padding(.horizontal, 10)
+            }
+            .buttonStyle(.bordered)
+            .tint(rec.isSavedToPhotos ? .green : .accentColor)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .disabled(vm.isSavingToPhotos)
         }
     }
 
@@ -393,3 +441,271 @@ private struct PhotoGeminiChatContent: View {
         Task { await vm.askGemini(for: id, question: q) }
     }
 }
+
+// MARK: - Pure Voice / Text Gemini Assistant Sheet (No Photo Required)
+
+struct VoiceGeminiSheetView: View {
+    @EnvironmentObject private var vm: BridgeViewModel
+
+    var body: some View {
+        VoiceGeminiSheetContent(vm: vm, voice: vm.voice)
+    }
+}
+
+private struct VoiceGeminiSheetContent: View {
+    @ObservedObject var vm: BridgeViewModel
+    @ObservedObject var voice: VoiceAssistantService
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var inputText = ""
+
+    private let starterPrompts = [
+        "今天台灣天氣或穿搭建議？",
+        "幫我把下一句翻譯成英文",
+        "用三句話介紹量子電腦",
+        "幫我記一個待辦提醒清單"
+    ]
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(spacing: 14) {
+                            if vm.voiceChatHistory.isEmpty {
+                                emptyStateHeader
+                            } else {
+                                ForEach(vm.voiceChatHistory) { turn in
+                                    HStack {
+                                        if turn.role == .user { Spacer(minLength: 40) }
+                                        VStack(alignment: .leading, spacing: 6) {
+                                            Text(turn.text)
+                                                .font(.subheadline)
+                                                .foregroundStyle(turn.role == .user ? Color.white : Color.primary)
+                                                .textSelection(.enabled)
+                                            if turn.role == .model {
+                                                Button {
+                                                    voice.speak(turn.text)
+                                                } label: {
+                                                    Label("耳機重播", systemImage: "speaker.wave.2")
+                                                        .font(.caption2.weight(.medium))
+                                                }
+                                                .buttonStyle(.borderless)
+                                            }
+                                        }
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, 10)
+                                        .background(
+                                            turn.role == .user
+                                                ? Color.accentColor
+                                                : Color(.systemBackground),
+                                            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                        )
+                                        if turn.role == .model { Spacer(minLength: 40) }
+                                    }
+                                }
+                            }
+
+                            if vm.isVoiceAsking {
+                                HStack(spacing: 8) {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                    Text("Gemini 思考中...")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .padding(.vertical, 6)
+                            }
+
+                            if let err = vm.lastErrorMessage {
+                                Text(err)
+                                    .font(.caption)
+                                    .foregroundStyle(.red)
+                                    .padding(10)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+                            }
+
+                            Color.clear
+                                .frame(height: 12)
+                                .id("voice-bottom")
+                        }
+                        .padding(16)
+                    }
+                    .onChange(of: vm.voiceChatHistory.count) { _, _ in
+                        withAnimation {
+                            proxy.scrollTo("voice-bottom", anchor: .bottom)
+                        }
+                    }
+                }
+
+                voiceControlDeck
+            }
+            .background(Color(.systemGroupedBackground))
+            .navigationTitle("語音問 Gemini")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    if !vm.voiceChatHistory.isEmpty {
+                        Button("新對話") {
+                            vm.clearVoiceChat()
+                        }
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") {
+                        voice.stopListening()
+                        dismiss()
+                    }
+                }
+            }
+        }
+    }
+
+    private var emptyStateHeader: some View {
+        VStack(spacing: 14) {
+            ZStack {
+                Circle()
+                    .fill(Color.accentColor.opacity(0.12))
+                    .frame(width: 72, height: 72)
+                Image(systemName: "waveform.and.mic")
+                    .font(.system(size: 30, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+            }
+            .padding(.top, 12)
+
+            Text("免拍照，直接用語音問 Gemini")
+                .font(.headline)
+
+            Text("戴著 BW1300 眼鏡按下方大麥克風即可提問，回答會自動從眼鏡耳機念給你聽。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 16)
+
+            VStack(spacing: 8) {
+                ForEach(starterPrompts, id: \.self) { prompt in
+                    Button {
+                        Task { await vm.askGeminiVoiceOnly(prompt) }
+                    } label: {
+                        HStack {
+                            Text(prompt)
+                                .font(.subheadline)
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            Image(systemName: "arrow.up.right")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 12))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(vm.isVoiceAsking)
+                }
+            }
+            .padding(.top, 4)
+        }
+    }
+
+    private var voiceControlDeck: some View {
+        VStack(spacing: 10) {
+            if voice.isListening {
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(.red)
+                        .frame(width: 8, height: 8)
+                    Text(voice.liveTranscript.isEmpty ? "正在透過麥克風聆聽..." : voice.liveTranscript)
+                        .font(.subheadline)
+                        .lineLimit(3)
+                    Spacer()
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 10)
+            }
+
+            HStack(spacing: 14) {
+                if voice.isSpeaking {
+                    Button {
+                        voice.stopSpeaking()
+                    } label: {
+                        Label("停止朗讀", systemImage: "speaker.slash.fill")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 10)
+                            .background(.red.opacity(0.14), in: Capsule())
+                            .foregroundStyle(.red)
+                    }
+                }
+
+                Button {
+                    toggleVoiceAsk()
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: voice.isListening ? "stop.fill" : "mic.fill")
+                            .font(.title3)
+                        Text(voice.isListening ? "說完了，送出" : "按一下開始說話")
+                            .font(.headline)
+                    }
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 14)
+                    .background(
+                        voice.isListening ? Color.red : Color.accentColor,
+                        in: Capsule()
+                    )
+                }
+                .disabled(vm.isVoiceAsking)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, voice.isListening ? 2 : 12)
+
+            HStack(spacing: 8) {
+                TextField("也可以直接打字問 Gemini...", text: $inputText)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(Color(.secondarySystemGroupedBackground), in: Capsule())
+                    .submitLabel(.send)
+                    .onSubmit { sendTypedQuestion() }
+                    .disabled(vm.isVoiceAsking)
+
+                Button {
+                    sendTypedQuestion()
+                } label: {
+                    Image(systemName: "arrow.up.circle.fill")
+                        .font(.system(size: 28))
+                }
+                .disabled(vm.isVoiceAsking || inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 12)
+        }
+        .background(.ultraThinMaterial)
+    }
+
+    private func toggleVoiceAsk() {
+        if voice.isListening {
+            let spoken = voice.stopListening()
+            if !spoken.isEmpty {
+                Task { await vm.askGeminiVoiceOnly(spoken) }
+            }
+        } else {
+            Task {
+                do {
+                    try await voice.startListening()
+                } catch {
+                    vm.lastErrorMessage = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private func sendTypedQuestion() {
+        let q = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return }
+        inputText = ""
+        Task { await vm.askGeminiVoiceOnly(q) }
+    }
+}
+

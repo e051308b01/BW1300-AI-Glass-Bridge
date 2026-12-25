@@ -96,6 +96,7 @@ private struct SettingsContent: View {
 
                 Section {
                     Toggle("回到 App 自動下載眼鏡新照片", isOn: $vm.autoDownloadOnWiFiDetected)
+                    Toggle("下載照片自動存入 iPhone 相簿", isOn: $vm.autoSaveToPhotosLibrary)
                     Toggle("Gemini 回覆自動從眼鏡朗讀", isOn: $vm.autoSpeakAnswers)
                     Toggle("提問時附帶本機 OCR 文字", isOn: $vm.attachOCRToGemini)
                 } header: {

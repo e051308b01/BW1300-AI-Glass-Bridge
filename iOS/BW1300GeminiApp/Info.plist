@@ -33,6 +33,8 @@
 	<string>用於透過眼鏡本地 Wi-Fi（192.168.1.254）唯讀取得照片清單並下載照片至本機。</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>用於透過 iPhone 或 BW1300 藍牙麥克風進行語音提問。</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>用於將從 BW1300 眼鏡下載的照片儲存至你的 iPhone 系統相簿。</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>用於將你的語音提問轉換為文字並送交 Gemini 回答。</string>
 	<key>UILaunchScreen</key>

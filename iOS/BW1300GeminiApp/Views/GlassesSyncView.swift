@@ -72,19 +72,23 @@ private struct GlassesSyncDashboard: View {
                         .frame(width: 8, height: 8)
                     Text(statusHeadline)
                         .font(.headline)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
                 }
                 Text(statusSubline)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.85)
             }
+            .layoutPriority(1)
 
-            Spacer()
+            Spacer(minLength: 8)
 
             Button {
                 Task { await vm.checkBattery() }
             } label: {
-                HStack(spacing: 5) {
+                HStack(spacing: 4) {
                     if ble.isScanning {
                         ProgressView()
                             .controlSize(.mini)
@@ -95,6 +99,8 @@ private struct GlassesSyncDashboard: View {
                     if let b = ble.battery {
                         Text("\(b.percent)%")
                             .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                         if b.isChargingCandidate {
                             Image(systemName: "bolt.fill")
                                 .font(.caption2)
@@ -103,13 +109,16 @@ private struct GlassesSyncDashboard: View {
                     } else {
                         Text("查電量")
                             .font(.caption.weight(.medium))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                 }
-                .padding(.horizontal, 12)
+                .padding(.horizontal, 11)
                 .padding(.vertical, 8)
                 .background(Color(.secondarySystemGroupedBackground), in: Capsule())
             }
             .buttonStyle(.plain)
+            .fixedSize(horizontal: true, vertical: false)
             .disabled(ble.isScanning)
         }
         .padding(14)
@@ -259,6 +268,21 @@ private struct GlassesSyncDashboard: View {
                 .buttonStyle(.borderedProminent)
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .disabled(vm.isPipelineBusy)
+
+                Button {
+                    vm.showVoiceAssistant = true
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "mic.fill")
+                            .font(.body)
+                        Text("語音隨時問 Gemini（免拍照）")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+                }
+                .buttonStyle(.bordered)
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
 
                 Text(vm.pipelineStatus)
                     .font(.caption)

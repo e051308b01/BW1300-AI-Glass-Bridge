@@ -32,5 +32,9 @@ struct ContentView: View {
         .task {
             await vm.handleAppBecameActive()
         }
+        .sheet(isPresented: $vm.showVoiceAssistant) {
+            VoiceGeminiSheetView()
+                .environmentObject(vm)
+        }
     }
 }

@@ -36,6 +36,13 @@ final class BridgeViewModel: ObservableObject {
     @Published var isAnalyzing = false
     @Published var isAsking = false
     @Published var isRunningOCR = false
+    @Published var isSavingToPhotos = false
+    @Published var photoSaveFeedback: String?
+
+    // Pure voice/text Gemini assistant (no photo required)
+    @Published var showVoiceAssistant = false
+    @Published var voiceChatHistory: [BWGeminiChatTurn] = []
+    @Published var isVoiceAsking = false
 
     private var wifiPollTask: Task<Void, Never>?
 
@@ -58,6 +65,9 @@ final class BridgeViewModel: ObservableObject {
     }
     @Published var autoDownloadOnWiFiDetected: Bool {
         didSet { UserDefaults.standard.set(autoDownloadOnWiFiDetected, forKey: "bw1300.ios.autoDownloadOnWiFi") }
+    }
+    @Published var autoSaveToPhotosLibrary: Bool {
+        didSet { UserDefaults.standard.set(autoSaveToPhotosLibrary, forKey: "bw1300.ios.autoSaveToPhotos") }
     }
     @Published var autoLeaveWiFiAfterSync: Bool {
         didSet { UserDefaults.standard.set(autoLeaveWiFiAfterSync, forKey: "bw1300.ios.autoLeaveWiFi") }
@@ -95,6 +105,7 @@ final class BridgeViewModel: ObservableObject {
             ?? BWGeminiConfiguration.defaultSystemInstruction
         self.useHotspotAutoJoin = d.object(forKey: "bw1300.ios.useHotspotAutoJoin") as? Bool ?? false
         self.autoDownloadOnWiFiDetected = d.object(forKey: "bw1300.ios.autoDownloadOnWiFi") as? Bool ?? true
+        self.autoSaveToPhotosLibrary = d.object(forKey: "bw1300.ios.autoSaveToPhotos") as? Bool ?? true
         self.autoLeaveWiFiAfterSync = d.object(forKey: "bw1300.ios.autoLeaveWiFi") as? Bool ?? true
         self.autoSpeakAnswers = d.object(forKey: "bw1300.ios.autoSpeak") as? Bool ?? true
         self.attachOCRToGemini = d.object(forKey: "bw1300.ios.attachOCR") as? Bool ?? true
@@ -281,6 +292,7 @@ final class BridgeViewModel: ObservableObject {
                 do {
                     let (data, evidence) = try await novatek.downloadMedia(item)
                     let saved = try mediaStore.saveDownloadedPhoto(item: item, data: data, evidence: evidence)
+                    await autoSaveToPhotosIfEnabled(record: saved, data: data)
                     if latestRecord == nil { latestRecord = saved }
                     downloadedCount += 1
                 } catch {
@@ -290,7 +302,8 @@ final class BridgeViewModel: ObservableObject {
             }
             syncStage = .completed(downloadedCount: downloadedCount, latestRecordID: latestRecord?.id)
             if downloadedCount > 0 {
-                pipelineStatus = "已自動同步 \(downloadedCount) 張新照片！點下方直接問 Gemini。"
+                let suffix = autoSaveToPhotosLibrary ? "（已自動存入 iPhone 相簿）" : ""
+                pipelineStatus = "已自動同步 \(downloadedCount) 張新照片\(suffix)！點下方直接問 Gemini。"
             }
         }
 
@@ -344,6 +357,7 @@ final class BridgeViewModel: ObservableObject {
             do {
                 let (data, evidence) = try await novatek.downloadMedia(item)
                 let saved = try mediaStore.saveDownloadedPhoto(item: item, data: data, evidence: evidence)
+                await autoSaveToPhotosIfEnabled(record: saved, data: data)
                 if latestID == nil { latestID = saved.id }
                 done += 1
             } catch {
@@ -352,7 +366,8 @@ final class BridgeViewModel: ObservableObject {
             }
         }
         syncStage = .completed(downloadedCount: done, latestRecordID: latestID)
-        pipelineStatus = "已完成下載 \(done) 張照片！"
+        let suffix = autoSaveToPhotosLibrary ? "並存入 iPhone 相簿" : ""
+        pipelineStatus = "已完成下載 \(done) 張照片\(suffix)！"
     }
 
     func downloadSingleGlassesPhoto(_ item: BWMediaItem) async {
@@ -366,8 +381,11 @@ final class BridgeViewModel: ObservableObject {
         do {
             let (data, evidence) = try await novatek.downloadMedia(item)
             let record = try mediaStore.saveDownloadedPhoto(item: item, data: data, evidence: evidence)
+            await autoSaveToPhotosIfEnabled(record: record, data: data)
             syncStage = .completed(downloadedCount: 1, latestRecordID: record.id)
-            pipelineStatus = "已下載 \(record.name)，點擊即可問 Gemini！"
+            pipelineStatus = autoSaveToPhotosLibrary
+                ? "已下載 \(record.name) 並存入 iPhone 相簿！"
+                : "已下載 \(record.name)，點擊即可問 Gemini！"
         } catch {
             syncStage = .idle
             lastErrorMessage = error.localizedDescription
@@ -385,6 +403,69 @@ final class BridgeViewModel: ObservableObject {
     func openRecordInGemini(_ id: UUID) {
         activeRecordID = id
         selectedTab = .gallery
+    }
+
+    // MARK: - iPhone Photos Library Export
+
+    private func autoSaveToPhotosIfEnabled(record: StoredMediaRecord, data: Data) async {
+        guard autoSaveToPhotosLibrary, !record.isSavedToPhotos else { return }
+        do {
+            try await PhotoLibrarySaver.saveJPEGData(data)
+            mediaStore.markSavedToPhotos(true, for: record.id)
+        } catch {
+            // Keep local download intact even if user declined Photos permission.
+            lastErrorMessage = error.localizedDescription
+        }
+    }
+
+    func saveRecordToPhotosLibrary(_ recordID: UUID) async {
+        guard !isSavingToPhotos,
+              let record = mediaStore.records.first(where: { $0.id == recordID }),
+              let data = mediaStore.imageData(for: record) else { return }
+        isSavingToPhotos = true
+        lastErrorMessage = nil
+        photoSaveFeedback = nil
+        defer { isSavingToPhotos = false }
+
+        do {
+            try await PhotoLibrarySaver.saveJPEGData(data)
+            mediaStore.markSavedToPhotos(true, for: recordID)
+            photoSaveFeedback = "已存入 iPhone 系統相簿"
+        } catch {
+            lastErrorMessage = error.localizedDescription
+        }
+    }
+
+    // MARK: - Pure Voice / Text Gemini Assistant (No Photo Required)
+
+    func askGeminiVoiceOnly(_ question: String) async {
+        let trimmed = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !isVoiceAsking, !trimmed.isEmpty else { return }
+        isVoiceAsking = true
+        lastErrorMessage = nil
+        defer { isVoiceAsking = false }
+
+        do {
+            let client = try makeGeminiClient()
+            let reply = try await client.ask(
+                imageData: nil,
+                question: trimmed,
+                history: voiceChatHistory
+            )
+            voiceChatHistory.append(BWGeminiChatTurn(role: .user, text: trimmed))
+            voiceChatHistory.append(BWGeminiChatTurn(role: .model, text: reply))
+            if autoSpeakAnswers {
+                voice.speak(reply)
+            }
+        } catch {
+            lastErrorMessage = friendlyGeminiError(error)
+        }
+    }
+
+    func clearVoiceChat() {
+        voice.stopSpeaking()
+        voiceChatHistory.removeAll()
+        lastErrorMessage = nil
     }
 
     // MARK: - Local Import, OCR & Gemini Actions

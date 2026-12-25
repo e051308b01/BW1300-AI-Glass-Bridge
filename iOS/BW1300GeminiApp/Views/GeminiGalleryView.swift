@@ -44,6 +44,11 @@ private struct GeminiGalleryContent: View {
                                 }
                                 .buttonStyle(.plain)
                                 .contextMenu {
+                                    Button {
+                                        Task { await vm.saveRecordToPhotosLibrary(record.id) }
+                                    } label: {
+                                        Label("存入 iPhone 相簿", systemImage: "square.and.arrow.down")
+                                    }
                                     Button(role: .destructive) {
                                         mediaStore.delete(id: record.id)
                                     } label: {
@@ -60,6 +65,13 @@ private struct GeminiGalleryContent: View {
             }
             .navigationTitle("Gemini 照片")
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        vm.showVoiceAssistant = true
+                    } label: {
+                        Label("純語音問", systemImage: "mic.fill")
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     PhotosPicker(selection: $pickerItem, matching: .images) {
                         Label("匯入", systemImage: "plus.circle.fill")

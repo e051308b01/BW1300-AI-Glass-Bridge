@@ -1,5 +1,31 @@
 import Foundation
+import Photos
 import BW1300SharedCore
+
+enum PhotoLibrarySaveError: Error, LocalizedError {
+    case permissionDenied
+
+    var errorDescription: String? {
+        switch self {
+        case .permissionDenied:
+            return "尚未授權「加入照片」權限，請至 iOS「設定 → 隱私權 → 照片」允許本 App 加入照片。"
+        }
+    }
+}
+
+/// Saves original JPEG bytes directly to the iPhone Photos library without recompression.
+enum PhotoLibrarySaver {
+    static func saveJPEGData(_ data: Data) async throws {
+        let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+        guard status == .authorized || status == .limited else {
+            throw PhotoLibrarySaveError.permissionDenied
+        }
+        try await PHPhotoLibrary.shared().performChanges {
+            let request = PHAssetCreationRequest.forAsset()
+            request.addResource(with: .photo, data: data, options: nil)
+        }
+    }
+}
 
 struct StoredMediaRecord: Codable, Equatable, Identifiable {
     let id: UUID
@@ -13,6 +39,12 @@ struct StoredMediaRecord: Codable, Equatable, Identifiable {
     var analysis: BWAIAnalysis?
     var ocrLines: [String]
     var chatHistory: [BWGeminiChatTurn]
+    /// Optional for seamless backwards compatibility with previously saved index.json files.
+    var savedToPhotos: Bool?
+
+    var isSavedToPhotos: Bool {
+        savedToPhotos == true
+    }
 }
 
 /// Persists downloaded glasses photos (and PhotosPicker imports) inside the app's
@@ -76,7 +108,8 @@ final class LocalMediaStore: ObservableObject {
             addedAt: Date(),
             analysis: nil,
             ocrLines: [],
-            chatHistory: []
+            chatHistory: [],
+            savedToPhotos: false
         )
         records.insert(record, at: 0)
         persistIndex()
@@ -104,7 +137,8 @@ final class LocalMediaStore: ObservableObject {
             addedAt: Date(),
             analysis: nil,
             ocrLines: [],
-            chatHistory: []
+            chatHistory: [],
+            savedToPhotos: true
         )
         records.insert(record, at: 0)
         persistIndex()
@@ -120,6 +154,12 @@ final class LocalMediaStore: ObservableObject {
     func updateOCR(_ lines: [String], for id: UUID) {
         guard let idx = records.firstIndex(where: { $0.id == id }) else { return }
         records[idx].ocrLines = lines
+        persistIndex()
+    }
+
+    func markSavedToPhotos(_ saved: Bool, for id: UUID) {
+        guard let idx = records.firstIndex(where: { $0.id == id }) else { return }
+        records[idx].savedToPhotos = saved
         persistIndex()
     }
 
