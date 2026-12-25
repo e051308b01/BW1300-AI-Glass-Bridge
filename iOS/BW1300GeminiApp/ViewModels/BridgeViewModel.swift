@@ -8,6 +8,14 @@ enum AppTab: Hashable {
     case settings
 }
 
+enum SyncStage: Equatable {
+    case idle
+    case wakingWiFi
+    case waitingForWiFi(ssid: String)
+    case syncing(detail: String)
+    case completed(downloadedCount: Int, latestRecordID: UUID?)
+}
+
 @MainActor
 final class BridgeViewModel: ObservableObject {
     let ble = GlassesBLEManager()
@@ -19,13 +27,17 @@ final class BridgeViewModel: ObservableObject {
     // Navigation & UI state
     @Published var selectedTab: AppTab = .sync
     @Published var activeRecordID: UUID?
+    @Published var syncStage: SyncStage = .idle
+    @Published var isOnGlassesWiFi = false
     @Published var isPipelineBusy = false
-    @Published var pipelineStatus = "就緒：可一鍵同步眼鏡照片並呼叫 Gemini"
+    @Published var pipelineStatus = "戴上眼鏡拍完照後，點一下即可同步並問 Gemini"
     @Published var lastErrorMessage: String?
     @Published var glassesItems: [BWMediaItem] = []
     @Published var isAnalyzing = false
     @Published var isAsking = false
     @Published var isRunningOCR = false
+
+    private var wifiPollTask: Task<Void, Never>?
 
     // Non-secret persisted preferences
     @Published var bleDevicePrefix: String {
@@ -40,6 +52,13 @@ final class BridgeViewModel: ObservableObject {
     @Published var geminiSystemPrompt: String {
         didSet { UserDefaults.standard.set(geminiSystemPrompt, forKey: "bw1300.ios.geminiSystemPrompt") }
     }
+    /// Default false so Free Personal Team signing works seamlessly without Hotspot entitlement errors.
+    @Published var useHotspotAutoJoin: Bool {
+        didSet { UserDefaults.standard.set(useHotspotAutoJoin, forKey: "bw1300.ios.useHotspotAutoJoin") }
+    }
+    @Published var autoDownloadOnWiFiDetected: Bool {
+        didSet { UserDefaults.standard.set(autoDownloadOnWiFiDetected, forKey: "bw1300.ios.autoDownloadOnWiFi") }
+    }
     @Published var autoLeaveWiFiAfterSync: Bool {
         didSet { UserDefaults.standard.set(autoLeaveWiFiAfterSync, forKey: "bw1300.ios.autoLeaveWiFi") }
     }
@@ -50,9 +69,17 @@ final class BridgeViewModel: ObservableObject {
         didSet { UserDefaults.standard.set(attachOCRToGemini, forKey: "bw1300.ios.attachOCR") }
     }
 
-    // Keychain presence indicators (actual secrets never stored in Published strings)
+    // Keychain presence indicators
     @Published private(set) var hasGeminiAPIKey = false
     @Published private(set) var hasWiFiPassword = false
+
+    var uncachedGlassesPhotos: [BWMediaItem] {
+        glassesItems.filter { $0.kind == .photo && mediaStore.existingRecord(matching: $0) == nil }
+    }
+
+    var targetSSIDDisplay: String {
+        ble.discoveredSSID ?? fallbackSSID
+    }
 
     init() {
         let d = UserDefaults.standard
@@ -66,6 +93,8 @@ final class BridgeViewModel: ObservableObject {
         }
         self.geminiSystemPrompt = d.string(forKey: "bw1300.ios.geminiSystemPrompt")
             ?? BWGeminiConfiguration.defaultSystemInstruction
+        self.useHotspotAutoJoin = d.object(forKey: "bw1300.ios.useHotspotAutoJoin") as? Bool ?? false
+        self.autoDownloadOnWiFiDetected = d.object(forKey: "bw1300.ios.autoDownloadOnWiFi") as? Bool ?? true
         self.autoLeaveWiFiAfterSync = d.object(forKey: "bw1300.ios.autoLeaveWiFi") as? Bool ?? true
         self.autoSpeakAnswers = d.object(forKey: "bw1300.ios.autoSpeak") as? Bool ?? true
         self.attachOCRToGemini = d.object(forKey: "bw1300.ios.attachOCR") as? Bool ?? true
@@ -103,7 +132,28 @@ final class BridgeViewModel: ObservableObject {
         refreshKeychainFlags()
     }
 
-    // MARK: - BLE & Wi-Fi Actions
+    // MARK: - App Foreground Auto-Detection
+
+    /// Called whenever user switches back from iOS Wi-Fi Settings (or opens the app).
+    func handleAppBecameActive() async {
+        // Silently probe 192.168.1.254 with short timeout to detect glasses Wi-Fi automatically.
+        let quickProbeClient = makeQuickProbeClient()
+        if let items = try? await quickProbeClient.fetchMediaList() {
+            isOnGlassesWiFi = true
+            glassesItems = items.reversed()
+            if case .waitingForWiFi = syncStage {
+                wifiPollTask?.cancel()
+                wifiPollTask = nil
+                await completeAutoSyncFromGlasses(items: glassesItems)
+            } else if autoDownloadOnWiFiDetected, !isPipelineBusy, !uncachedGlassesPhotos.isEmpty {
+                await completeAutoSyncFromGlasses(items: glassesItems)
+            }
+        } else {
+            isOnGlassesWiFi = false
+        }
+    }
+
+    // MARK: - Smart Unified Sync Flow
 
     func checkBattery() async {
         lastErrorMessage = nil
@@ -114,131 +164,227 @@ final class BridgeViewModel: ObservableObject {
         }
     }
 
-    /// Wakes glasses Wi-Fi via BLE 0x39 without calling NEHotspotConfigurationManager.
-    /// Ideal for Personal Team signing: wake AP -> join in iOS Settings -> read media list.
-    func wakeGlassesWiFiOnly() async {
+    func cancelWaitingForWiFi() {
+        wifiPollTask?.cancel()
+        wifiPollTask = nil
+        syncStage = .idle
+        isPipelineBusy = false
+        pipelineStatus = "已取消等待眼鏡 Wi-Fi"
+    }
+
+    /// Single smart button that adapts automatically to current state & Apple signing tier:
+    /// 1. If already on glasses Wi-Fi -> immediately syncs new photos.
+    /// 2. Otherwise wakes glasses Wi-Fi via BLE 0x39 (< 1.5s).
+    /// 3. If paid Hotspot mode is on -> auto-joins, downloads, leaves Wi-Fi, and runs Gemini.
+    /// 4. If standard mode (Personal Team) -> polls 192.168.1.254 automatically so the moment
+    ///    iPhone auto-joins (outdoors) or user taps DH-wI-b294 in Settings, photos download automatically!
+    func startSmartSync() async {
         guard !isPipelineBusy else { return }
-        isPipelineBusy = true
         lastErrorMessage = nil
-        pipelineStatus = "正在透過 BLE 喚醒眼鏡 Wi-Fi..."
-        defer { isPipelineBusy = false }
+        wifiPollTask?.cancel()
+        wifiPollTask = nil
+
+        // Fast path: already connected to glasses Wi-Fi!
+        let quickProbe = makeQuickProbeClient()
+        if let items = try? await quickProbe.fetchMediaList() {
+            isOnGlassesWiFi = true
+            glassesItems = items.reversed()
+            await completeAutoSyncFromGlasses(items: glassesItems)
+            return
+        }
+
+        isPipelineBusy = true
+        syncStage = .wakingWiFi
+        pipelineStatus = "正在喚醒眼鏡 Wi-Fi..."
 
         do {
             let ssid = try await ble.wakeWiFiAP(devicePrefix: bleDevicePrefix, fallbackSSID: fallbackSSID)
-            pipelineStatus = "眼鏡 Wi-Fi 已開啟（SSID：\(ssid)）！請到 iOS 設定連上後再按「直接讀取眼鏡清單」。"
+
+            if useHotspotAutoJoin {
+                syncStage = .syncing(detail: "正在自動加入 \(ssid)...")
+                pipelineStatus = "正在加入眼鏡 Wi-Fi（\(ssid)）..."
+                try await wifi.requestJoinGlasses(ssid: ssid)
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+
+                let items = try await novatek.fetchMediaList()
+                isOnGlassesWiFi = true
+                glassesItems = items.reversed()
+                isPipelineBusy = false
+                await completeAutoSyncFromGlasses(items: glassesItems, joinedSSIDToLeave: ssid)
+            } else {
+                // Standard mode: glasses Wi-Fi is now broadcasting! Start automatic polling so
+                // either iOS Auto-Join (outdoors) or returning from Settings triggers instant sync.
+                isPipelineBusy = false
+                syncStage = .waitingForWiFi(ssid: ssid)
+                pipelineStatus = "眼鏡 Wi-Fi（\(ssid)）已開啟！等待手機連線中..."
+                startWiFiAutoPolling(ssid: ssid)
+            }
         } catch {
+            isPipelineBusy = false
+            syncStage = .idle
             lastErrorMessage = error.localizedDescription
-            pipelineStatus = "喚醒眼鏡 Wi-Fi 失敗：\(error.localizedDescription)"
+            pipelineStatus = error.localizedDescription
         }
     }
 
-    func wakeAndJoinGlassesWiFi() async throws -> String {
-        pipelineStatus = "步驟 1/4：透過 BLE 喚醒眼鏡 Wi-Fi..."
-        let ssid = try await ble.wakeWiFiAP(devicePrefix: bleDevicePrefix, fallbackSSID: fallbackSSID)
-        pipelineStatus = "步驟 2/4：加入眼鏡 Wi-Fi（\(ssid)）..."
-        try await wifi.requestJoinGlasses(ssid: ssid)
-        // Brief pause for DHCP lease on 192.168.1.x
-        try? await Task.sleep(nanoseconds: 1_500_000_000)
-        return ssid
+    private func startWiFiAutoPolling(ssid: String) {
+        wifiPollTask?.cancel()
+        wifiPollTask = Task { @MainActor [weak self] in
+            guard let self = self else { return }
+            let quickProbe = self.makeQuickProbeClient()
+            for _ in 0..<45 {
+                if Task.isCancelled { return }
+                if let items = try? await quickProbe.fetchMediaList() {
+                    self.isOnGlassesWiFi = true
+                    self.glassesItems = items.reversed()
+                    await self.completeAutoSyncFromGlasses(items: self.glassesItems)
+                    return
+                }
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+            }
+            if case .waitingForWiFi = self.syncStage {
+                self.syncStage = .idle
+                self.pipelineStatus = "等待連上 \(ssid) 逾時；連上後回到 App 會自動同步。"
+            }
+        }
+    }
+
+    private func completeAutoSyncFromGlasses(
+        items: [BWMediaItem],
+        joinedSSIDToLeave: String? = nil
+    ) async {
+        guard !isPipelineBusy else { return }
+        isPipelineBusy = true
+        lastErrorMessage = nil
+        defer { isPipelineBusy = false }
+
+        let allPhotos = items.filter { $0.kind == .photo }
+        let newPhotos = allPhotos.filter { mediaStore.existingRecord(matching: $0) == nil }
+
+        // Download up to 5 newest uncached photos automatically (or open latest cached photo).
+        let targets = Array(newPhotos.prefix(5))
+        var downloadedCount = 0
+        var latestRecord: StoredMediaRecord?
+
+        if targets.isEmpty {
+            if let newest = allPhotos.first, let existing = mediaStore.existingRecord(matching: newest) {
+                latestRecord = existing
+            }
+            syncStage = .completed(downloadedCount: 0, latestRecordID: latestRecord?.id)
+            pipelineStatus = allPhotos.isEmpty
+                ? "眼鏡目前沒有 JPG 照片。"
+                : "眼鏡照片皆已同步完成（最新：\(allPhotos.first?.name ?? "")）。"
+        } else {
+            for (index, item) in targets.enumerated() {
+                syncStage = .syncing(detail: "正在下載新照片 \(index + 1) / \(targets.count)：\(item.name)")
+                pipelineStatus = "正在下載 \(item.name)（\(index + 1)/\(targets.count)）..."
+                do {
+                    let (data, evidence) = try await novatek.downloadMedia(item)
+                    let saved = try mediaStore.saveDownloadedPhoto(item: item, data: data, evidence: evidence)
+                    if latestRecord == nil { latestRecord = saved }
+                    downloadedCount += 1
+                } catch {
+                    lastErrorMessage = "下載 \(item.name) 失敗：\(error.localizedDescription)"
+                    break
+                }
+            }
+            syncStage = .completed(downloadedCount: downloadedCount, latestRecordID: latestRecord?.id)
+            if downloadedCount > 0 {
+                pipelineStatus = "已自動同步 \(downloadedCount) 張新照片！點下方直接問 Gemini。"
+            }
+        }
+
+        if let ssid = joinedSSIDToLeave, autoLeaveWiFiAfterSync {
+            try? await wifi.requestLeaveGlasses(ssid: ssid)
+            isOnGlassesWiFi = false
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            if let id = latestRecord?.id, hasGeminiAPIKey {
+                openRecordInGemini(id)
+                await analyzeRecordWithGemini(id, speakResult: autoSpeakAnswers)
+            }
+        }
     }
 
     func fetchGlassesMediaList() async {
         guard !isPipelineBusy else { return }
         isPipelineBusy = true
         lastErrorMessage = nil
-        pipelineStatus = "正在讀取眼鏡媒體清單（192.168.1.254）..."
+        pipelineStatus = "正在讀取眼鏡相簿..."
         defer { isPipelineBusy = false }
 
         do {
             let items = try await novatek.fetchMediaList()
+            isOnGlassesWiFi = true
             glassesItems = items.reversed()
-            let photoCount = items.filter { $0.kind == .photo }.count
-            pipelineStatus = "已讀取 \(items.count) 個媒體（其中 \(photoCount) 張照片）"
+            let newCount = uncachedGlassesPhotos.count
+            pipelineStatus = newCount > 0
+                ? "眼鏡上有 \(newCount) 張未下載的新照片"
+                : "已讀取 \(items.count) 個媒體（照片皆已同步）"
         } catch {
-            lastErrorMessage = error.localizedDescription
-            pipelineStatus = "讀取清單失敗（請確認 iPhone 已連上眼鏡 Wi-Fi）"
+            isOnGlassesWiFi = false
+            lastErrorMessage = "目前尚未連上眼鏡 Wi-Fi（\(targetSSIDDisplay)）。"
+            pipelineStatus = "尚未連上眼鏡 Wi-Fi"
         }
     }
 
-    /// Headline workflow: Wake Wi-Fi -> Join -> Download latest verified JPG -> Leave Wi-Fi -> Gemini Analyze.
-    func syncLatestPhotoAndAnalyzeWithGemini() async {
+    func downloadAllNewPhotos() async {
         guard !isPipelineBusy else { return }
+        let pending = uncachedGlassesPhotos
+        guard !pending.isEmpty else { return }
+
         isPipelineBusy = true
         lastErrorMessage = nil
         defer { isPipelineBusy = false }
 
-        var joinedSSID: String?
-        do {
-            let ssid = try await wakeAndJoinGlassesWiFi()
-            joinedSSID = ssid
-
-            pipelineStatus = "步驟 3/4：讀取清單並下載最新照片..."
-            let items = try await novatek.fetchMediaList()
-            glassesItems = items.reversed()
-
-            let photos = items.filter { $0.kind == .photo }
-            guard let latest = photos.last else {
-                pipelineStatus = "眼鏡目前沒有 JPG 照片。"
-                return
-            }
-
-            let record: StoredMediaRecord
-            if let existing = mediaStore.existingRecord(matching: latest) {
-                record = existing
-                pipelineStatus = "最新照片 \(latest.name) 已存在本機快取。"
-            } else {
-                let (data, evidence) = try await novatek.downloadMedia(latest)
-                record = try mediaStore.saveDownloadedPhoto(item: latest, data: data, evidence: evidence)
-                pipelineStatus = "已安全下載並驗證 \(latest.name)（\(evidence.bytes) bytes）。"
-            }
-
-            if autoLeaveWiFiAfterSync, let activeSSID = joinedSSID {
-                pipelineStatus = "步驟 4/4：中斷眼鏡 Wi-Fi 以恢復網路並呼叫 Gemini..."
-                try? await wifi.requestLeaveGlasses(ssid: activeSSID)
-                joinedSSID = nil
-                try? await Task.sleep(nanoseconds: 1_500_000_000)
-            }
-
-            activeRecordID = record.id
-            selectedTab = .gallery
-
-            if hasGeminiAPIKey {
-                await analyzeRecordWithGemini(record.id, speakResult: autoSpeakAnswers)
-                pipelineStatus = "完成：已同步 \(record.name) 並完成 Gemini 分析。"
-            } else {
-                pipelineStatus = "已同步 \(record.name)！請先到「設定」填入 Gemini API Key 即可分析。"
-            }
-        } catch {
-            lastErrorMessage = error.localizedDescription
-            pipelineStatus = "同步流程中斷：\(error.localizedDescription)"
-            if autoLeaveWiFiAfterSync, let activeSSID = joinedSSID {
-                try? await wifi.requestLeaveGlasses(ssid: activeSSID)
+        var done = 0
+        var latestID: UUID?
+        for (idx, item) in pending.enumerated() {
+            syncStage = .syncing(detail: "下載中 \(idx + 1) / \(pending.count)：\(item.name)")
+            pipelineStatus = "正在下載 \(item.name)（\(idx + 1)/\(pending.count)）..."
+            do {
+                let (data, evidence) = try await novatek.downloadMedia(item)
+                let saved = try mediaStore.saveDownloadedPhoto(item: item, data: data, evidence: evidence)
+                if latestID == nil { latestID = saved.id }
+                done += 1
+            } catch {
+                lastErrorMessage = "下載 \(item.name) 失敗：\(error.localizedDescription)"
+                break
             }
         }
+        syncStage = .completed(downloadedCount: done, latestRecordID: latestID)
+        pipelineStatus = "已完成下載 \(done) 張照片！"
     }
 
     func downloadSingleGlassesPhoto(_ item: BWMediaItem) async {
         guard !isPipelineBusy else { return }
         isPipelineBusy = true
         lastErrorMessage = nil
+        syncStage = .syncing(detail: "正在下載 \(item.name)...")
         pipelineStatus = "正在下載 \(item.name)..."
         defer { isPipelineBusy = false }
 
         do {
             let (data, evidence) = try await novatek.downloadMedia(item)
             let record = try mediaStore.saveDownloadedPhoto(item: item, data: data, evidence: evidence)
-            pipelineStatus = "已下載 \(record.name) 至本機快取。"
-            activeRecordID = record.id
+            syncStage = .completed(downloadedCount: 1, latestRecordID: record.id)
+            pipelineStatus = "已下載 \(record.name)，點擊即可問 Gemini！"
         } catch {
+            syncStage = .idle
             lastErrorMessage = error.localizedDescription
             pipelineStatus = "下載失敗：\(error.localizedDescription)"
         }
     }
 
     func leaveActiveGlassesWiFi() async {
-        let target = wifi.activeGlassesSSID ?? ble.discoveredSSID ?? fallbackSSID
+        let target = wifi.activeGlassesSSID ?? targetSSIDDisplay
         try? await wifi.requestLeaveGlasses(ssid: target)
-        pipelineStatus = "已請求離開眼鏡 Wi-Fi（\(target)）。"
+        isOnGlassesWiFi = false
+        pipelineStatus = "已請求中斷眼鏡 Wi-Fi（\(target)）。"
+    }
+
+    func openRecordInGemini(_ id: UUID) {
+        activeRecordID = id
+        selectedTab = .gallery
     }
 
     // MARK: - Local Import, OCR & Gemini Actions
@@ -247,8 +393,7 @@ final class BridgeViewModel: ObservableObject {
         lastErrorMessage = nil
         do {
             let record = try mediaStore.saveImportedPhoto(name: suggestedName, data: data)
-            activeRecordID = record.id
-            selectedTab = .gallery
+            openRecordInGemini(record.id)
         } catch {
             lastErrorMessage = error.localizedDescription
         }
@@ -289,7 +434,7 @@ final class BridgeViewModel: ObservableObject {
                 voice.speak(analysis.observedDescription)
             }
         } catch {
-            lastErrorMessage = error.localizedDescription
+            lastErrorMessage = friendlyGeminiError(error)
         }
     }
 
@@ -323,7 +468,7 @@ final class BridgeViewModel: ObservableObject {
                 voice.speak(reply)
             }
         } catch {
-            lastErrorMessage = error.localizedDescription
+            lastErrorMessage = friendlyGeminiError(error)
         }
     }
 
@@ -340,5 +485,21 @@ final class BridgeViewModel: ObservableObject {
             systemInstruction: geminiSystemPrompt
         )
         return BWGeminiClient(configuration: config)
+    }
+
+    private func makeQuickProbeClient() -> BWNovatekClient {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 1.8
+        cfg.timeoutIntervalForResource = 3.0
+        cfg.waitsForConnectivity = false
+        return BWNovatekClient(session: URLSession(configuration: cfg))
+    }
+
+    private func friendlyGeminiError(_ error: Error) -> String {
+        let ns = error as NSError
+        if ns.domain == NSURLErrorDomain {
+            return "目前沒有網際網路連線（如果手機還連著眼鏡 Wi-Fi，請先切回 4G/5G 或家中 Wi-Fi 再重試）。"
+        }
+        return error.localizedDescription
     }
 }

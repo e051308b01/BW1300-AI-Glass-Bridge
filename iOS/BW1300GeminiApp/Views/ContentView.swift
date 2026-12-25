@@ -2,18 +2,19 @@ import SwiftUI
 
 struct ContentView: View {
     @EnvironmentObject private var vm: BridgeViewModel
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         TabView(selection: $vm.selectedTab) {
             GlassesSyncView()
                 .tabItem {
-                    Label("眼鏡同步", systemImage: "eyeglasses")
+                    Label("眼鏡", systemImage: "eyeglasses")
                 }
                 .tag(AppTab.sync)
 
             GeminiGalleryView()
                 .tabItem {
-                    Label("Gemini 照片", systemImage: "sparkles")
+                    Label("Gemini", systemImage: "sparkles")
                 }
                 .tag(AppTab.gallery)
 
@@ -22,6 +23,14 @@ struct ContentView: View {
                     Label("設定", systemImage: "gearshape")
                 }
                 .tag(AppTab.settings)
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                Task { await vm.handleAppBecameActive() }
+            }
+        }
+        .task {
+            await vm.handleAppBecameActive()
         }
     }
 }

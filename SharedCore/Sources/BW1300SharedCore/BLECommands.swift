@@ -22,9 +22,9 @@ public struct BWBatteryReading: Codable, Equatable, Sendable {
 public enum BWBLEEvent: Equatable, Sendable {
     case battery(BWBatteryReading)
     case batteryPush(BWBatteryReading)
-    case wifiWakeAck(Data)
+    case wifiWakeAck(accepted: Bool, rawPayload: Data)
     case wifiSSID(String)
-    case wifiStatus45(Data)
+    case wifiStatus45(apActive: Bool, rawPayload: Data)
     case privateEvent53(Data)
     case deviceInfo(Data)
     case unknown(command: UInt8, payload: Data)
@@ -75,10 +75,14 @@ public extension BWBLECodec {
                 : .wifiSSID(ssid)
 
         case 0x39:
-            return .wifiWakeAck(frame.payload)
+            // Verified on hardware: 0x01 = Wi-Fi wake accepted; 0x00 = refused (low battery / charging).
+            let accepted = bytes.first == 0x01
+            return .wifiWakeAck(accepted: accepted, rawPayload: frame.payload)
 
         case 0x45:
-            return .wifiStatus45(frame.payload)
+            // Verified on hardware: 10-byte status where last byte 0x01 = AP active, 0x00 = AP inactive.
+            let active = bytes.last == 0x01
+            return .wifiStatus45(apActive: active, rawPayload: frame.payload)
 
         case 0x53:
             // Verified on hardware: [chargingFlag (0/1), batteryPercent (UInt8 0..100)]

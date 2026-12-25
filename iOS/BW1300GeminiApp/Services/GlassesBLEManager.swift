@@ -14,6 +14,7 @@ enum GlassesBLEError: Error, LocalizedError {
     case bluetoothUnavailable(String)
     case notConnected
     case characteristicsUnavailable
+    case wifiRefusedLowBatteryOrCharging
     case timeout(String)
 
     var errorDescription: String? {
@@ -24,6 +25,8 @@ enum GlassesBLEError: Error, LocalizedError {
             return "尚未連線至 BW1300 眼鏡。"
         case .characteristicsUnavailable:
             return "找不到眼鏡控制通道（AA12 / AA13 / AA14）。"
+        case .wifiRefusedLowBatteryOrCharging:
+            return "眼鏡目前拒絕開啟 Wi-Fi（請確認電量高於 15% 且已拔除充電線）。"
         case .timeout(let step):
             return "BLE 等待逾時：\(step)"
         }
@@ -35,6 +38,7 @@ enum GlassesBLEError: Error, LocalizedError {
 final class GlassesBLEManager: NSObject, ObservableObject {
     @Published var isConnected = false
     @Published var isScanning = false
+    @Published var isGlassesWiFiActive = false
     @Published var connectedName: String?
     @Published var statusText = "尚未連線"
     @Published var battery: BWBatteryReading?
@@ -49,6 +53,7 @@ final class GlassesBLEManager: NSObject, ObservableObject {
     private var peripheral: CBPeripheral?
     private var writeChar: CBCharacteristic?
     private var targetPrefix = BW1300BLEConstants.defaultDevicePrefix
+    private var pendingFallbackSSID = "DH-wI-b294"
 
     private var readyContinuation: CheckedContinuation<Void, Error>?
     private var ssidContinuation: CheckedContinuation<String, Error>?
@@ -66,7 +71,7 @@ final class GlassesBLEManager: NSObject, ObservableObject {
             return
         }
 
-        statusText = "正在初始化藍牙並搜尋 \(self.targetPrefix)..."
+        statusText = "正在搜尋 \(self.targetPrefix)..."
         isScanning = true
 
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
@@ -80,11 +85,11 @@ final class GlassesBLEManager: NSObject, ObservableObject {
             }
 
             Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: 25_000_000_000)
+                try? await Task.sleep(nanoseconds: 20_000_000_000)
                 guard let self = self, self.readyContinuation != nil else { return }
                 self.isScanning = false
                 self.central?.stopScan()
-                self.statusText = "搜尋眼鏡逾時，請確認眼鏡已開機"
+                self.statusText = "找不到眼鏡，請確認已開機並靠近手機"
                 self.readyContinuation?.resume(throwing: GlassesBLEError.timeout("連線眼鏡"))
                 self.readyContinuation = nil
             }
@@ -96,11 +101,15 @@ final class GlassesBLEManager: NSObject, ObservableObject {
         try writeCommand(BWBLECodec.batteryQueryCommand(), label: "查詢電量 0x17")
     }
 
-    /// Sends BLE 0x39 to wake the glasses Wi-Fi AP and waits for 0x25 SSID callback.
+    /// Sends BLE 0x39 to wake the glasses Wi-Fi AP.
+    /// Resolves immediately on 0x25 SSID, or after 1.5s once 0x39 ACK=0x01 / 0x45 AP=active is received,
+    /// and fails immediately if 0x39 returns 0x00 (low battery / charging).
     func wakeWiFiAP(devicePrefix: String, fallbackSSID: String? = nil) async throws -> String {
         try await connectIfNeeded(devicePrefix: devicePrefix)
         discoveredSSID = nil
-        statusText = "正在透過 BLE 0x39 喚醒眼鏡 Wi-Fi..."
+        let cleanFallback = fallbackSSID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        pendingFallbackSSID = cleanFallback.isEmpty ? "DH-wI-b294" : cleanFallback
+        statusText = "正在喚醒眼鏡 Wi-Fi..."
 
         return try await withCheckedThrowingContinuation { (cont: CheckedContinuation<String, Error>) in
             self.ssidContinuation?.resume(throwing: GlassesBLEError.timeout("被新的 Wi-Fi 喚醒取代"))
@@ -115,17 +124,11 @@ final class GlassesBLEManager: NSObject, ObservableObject {
             }
 
             Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: 18_000_000_000)
+                try? await Task.sleep(nanoseconds: 10_000_000_000)
                 guard let self = self, let pending = self.ssidContinuation else { return }
                 self.ssidContinuation = nil
-                if let fallback = fallbackSSID?.trimmingCharacters(in: .whitespacesAndNewlines),
-                   !fallback.isEmpty {
-                    self.statusText = "未收到 0x25 SSID，改用備用 SSID：\(fallback)"
-                    pending.resume(returning: fallback)
-                } else {
-                    self.statusText = "等待眼鏡回報 Wi-Fi SSID 逾時"
-                    pending.resume(throwing: GlassesBLEError.timeout("等待 0x25 SSID"))
-                }
+                self.statusText = "眼鏡 Wi-Fi 熱點應已開啟：\(self.pendingFallbackSSID)"
+                pending.resume(returning: self.pendingFallbackSSID)
             }
         }
     }
@@ -140,7 +143,7 @@ final class GlassesBLEManager: NSObject, ObservableObject {
         writeChar = nil
         isConnected = false
         connectedName = nil
-        statusText = "已中斷 BLE 連線"
+        statusText = "未連線"
     }
 
     private func writeCommand(_ data: Data, label: String) throws {
@@ -164,7 +167,7 @@ final class GlassesBLEManager: NSObject, ObservableObject {
             }) {
                 peripheral = match
                 isScanning = false
-                statusText = "找到已連線眼鏡 \(match.name ?? "")，正在接管通道..."
+                statusText = "已連線 \(match.name ?? "")"
                 manager.connect(match, options: nil)
                 return
             }
@@ -218,22 +221,23 @@ final class GlassesBLEManager: NSObject, ObservableObject {
         peripheral = device
         isScanning = false
         manager.stopScan()
-        statusText = "找到 \(localName)，正在連線..."
+        statusText = "正在連線 \(localName)..."
         manager.connect(device, options: nil)
     }
 
     private func handleConnected(_ device: CBPeripheral) {
         connectedName = device.name ?? targetPrefix
-        statusText = "BLE 已連線，探索 AA12 服務..."
+        statusText = "已連線，初始化通道..."
         device.delegate = self
         device.discoverServices([serviceUUID])
     }
 
     private func handleDisconnected(_ error: Error?) {
         isConnected = false
+        isGlassesWiFiActive = false
         writeChar = nil
         peripheral = nil
-        statusText = error == nil ? "BLE 已中斷" : "BLE 中斷：\(error!.localizedDescription)"
+        statusText = "已離線（點擊同步時將自動重連）"
         if let pending = readyContinuation {
             readyContinuation = nil
             pending.resume(throwing: error ?? GlassesBLEError.notConnected)
@@ -251,36 +255,55 @@ final class GlassesBLEManager: NSObject, ObservableObject {
         switch event {
         case .battery(let reading):
             battery = reading
-            let chargeLabel = reading.isChargingCandidate ? "充電中" : "未充電"
-            statusText = "眼鏡電量 \(reading.percent)%（\(chargeLabel)）"
+            let chargeLabel = reading.isChargingCandidate ? "充電中" : "使用中"
+            statusText = "電量 \(reading.percent)%（\(chargeLabel)）"
             appendLog(direction: "RX", summary: "電量 0x17: \(reading.percent)% (\(chargeLabel))", rawHex: rawHex)
 
         case .batteryPush(let reading):
             battery = reading
-            let chargeLabel = reading.isChargingCandidate ? "充電中" : "未充電"
-            statusText = "眼鏡即時電量 \(reading.percent)%（\(chargeLabel)）"
-            appendLog(direction: "RX", summary: "電量自動推播 0x53: \(reading.percent)% (\(chargeLabel))", rawHex: rawHex)
+            let chargeLabel = reading.isChargingCandidate ? "充電中" : "使用中"
+            statusText = "電量 \(reading.percent)%（\(chargeLabel)）"
+            appendLog(direction: "RX", summary: "電量推播 0x53: \(reading.percent)% (\(chargeLabel))", rawHex: rawHex)
 
-        case .wifiWakeAck:
-            statusText = "眼鏡已確認開啟 Wi-Fi，等待回報 SSID..."
-            appendLog(direction: "RX", summary: "Wi-Fi 喚醒 ACK (0x39)", rawHex: rawHex)
+        case .wifiWakeAck(let accepted, _):
+            if accepted {
+                isGlassesWiFiActive = true
+                statusText = "眼鏡 Wi-Fi 已啟動（\(pendingFallbackSSID)）"
+                appendLog(direction: "RX", summary: "Wi-Fi 喚醒成功 0x39 (0x01)", rawHex: rawHex)
+                // Give 0x25 1.2s to report a custom SSID; otherwise return immediately!
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: 1_200_000_000)
+                    guard let self = self, let pending = self.ssidContinuation else { return }
+                    self.ssidContinuation = nil
+                    pending.resume(returning: self.pendingFallbackSSID)
+                }
+            } else {
+                isGlassesWiFiActive = false
+                statusText = "眼鏡拒絕開啟 Wi-Fi（請確認電量 > 15% 且未充電）"
+                appendLog(direction: "RX", summary: "Wi-Fi 喚醒被拒 0x39 (0x00)", rawHex: rawHex)
+                if let pending = ssidContinuation {
+                    ssidContinuation = nil
+                    pending.resume(throwing: GlassesBLEError.wifiRefusedLowBatteryOrCharging)
+                }
+            }
 
         case .wifiSSID(let ssid):
             discoveredSSID = ssid
-            statusText = "收到眼鏡 Wi-Fi SSID：\(ssid)"
+            isGlassesWiFiActive = true
+            statusText = "眼鏡 Wi-Fi 已開啟：\(ssid)"
             appendLog(direction: "RX", summary: "眼鏡 SSID (0x25): \(ssid)", rawHex: rawHex)
             if let pending = ssidContinuation {
                 ssidContinuation = nil
                 pending.resume(returning: ssid)
             }
 
-        case .wifiStatus45(let payload):
-            let allZero = !payload.isEmpty && payload.allSatisfy { $0 == 0 }
-            if allZero {
-                statusText = "眼鏡回傳 0x45 全零（電量過低或充電中時通常無法開啟 Wi-Fi）"
-                appendLog(direction: "RX", summary: "Wi-Fi 狀態 0x45（全零：可能電量過低或充電中）", rawHex: rawHex)
+        case .wifiStatus45(let apActive, _):
+            isGlassesWiFiActive = apActive
+            if apActive {
+                statusText = "眼鏡 Wi-Fi 熱點運作中（\(discoveredSSID ?? pendingFallbackSSID)）"
+                appendLog(direction: "RX", summary: "Wi-Fi 狀態 0x45：熱點開啟 (0x01)", rawHex: rawHex)
             } else {
-                appendLog(direction: "RX", summary: "Wi-Fi 狀態 0x45 (\(payload.count) bytes)", rawHex: rawHex)
+                appendLog(direction: "RX", summary: "Wi-Fi 狀態 0x45：熱點關閉 (0x00)", rawHex: rawHex)
             }
 
         case .privateEvent53:

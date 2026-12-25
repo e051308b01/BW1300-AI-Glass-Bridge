@@ -4,232 +4,442 @@ import BW1300SharedCore
 
 struct GlassesSyncView: View {
     @EnvironmentObject private var vm: BridgeViewModel
-    @State private var showBLELog = false
 
     var body: some View {
-        GlassesSyncContent(
+        GlassesSyncDashboard(
             vm: vm,
             ble: vm.ble,
-            wifi: vm.wifi,
-            mediaStore: vm.mediaStore,
-            showBLELog: $showBLELog
+            mediaStore: vm.mediaStore
         )
     }
 }
 
-private struct GlassesSyncContent: View {
+private struct GlassesSyncDashboard: View {
     @ObservedObject var vm: BridgeViewModel
     @ObservedObject var ble: GlassesBLEManager
-    @ObservedObject var wifi: GlassesWiFiManager
     @ObservedObject var mediaStore: LocalMediaStore
-    @Binding var showBLELog: Bool
 
     var body: some View {
         NavigationStack {
-            List {
-                // Setup readiness banner
-                if !vm.hasGeminiAPIKey || !vm.hasWiFiPassword {
-                    Section {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Label("尚未完成初始金鑰設定", systemImage: "exclamationmark.triangle.fill")
-                                .font(.headline)
-                                .foregroundStyle(.orange)
-                            if !vm.hasGeminiAPIKey {
-                                Text("• 尚未輸入 Gemini API Key（將安全儲存於 iOS Keychain）")
-                                    .font(.caption)
-                            }
-                            if !vm.hasWiFiPassword {
-                                Text("• 尚未輸入眼鏡 Wi-Fi 密碼（自動連眼鏡 AP 需要）")
-                                    .font(.caption)
-                            }
-                            Button("前往設定") {
-                                vm.selectedTab = .settings
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.small)
-                        }
-                        .padding(.vertical, 4)
+            ScrollView {
+                VStack(spacing: 16) {
+                    statusHeaderCard
+
+                    if !vm.hasGeminiAPIKey {
+                        geminiKeyPromptCard
                     }
+
+                    heroSyncCard
+
+                    if !mediaStore.records.isEmpty {
+                        recentPhotosStrip
+                    }
+
+                    if vm.isOnGlassesWiFi || !vm.glassesItems.isEmpty {
+                        glassesAlbumCard
+                    }
+
+                    Spacer(minLength: 96)
                 }
-
-                // Primary One-Tap Action
-                Section("一鍵同步並呼叫 Gemini") {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Button {
-                            Task { await vm.syncLatestPhotoAndAnalyzeWithGemini() }
-                        } label: {
-                            HStack {
-                                Spacer()
-                                if vm.isPipelineBusy {
-                                    ProgressView()
-                                        .tint(.white)
-                                } else {
-                                    Image(systemName: "sparkles")
-                                }
-                                Text(vm.isPipelineBusy ? "同步與分析中..." : "同步最新照片並問 Gemini")
-                                    .fontWeight(.semibold)
-                                Spacer()
-                            }
-                            .padding(.vertical, 6)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(vm.isPipelineBusy)
-
-                        Text(vm.pipelineStatus)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-
-                        if let err = vm.lastErrorMessage {
-                            Text(err)
-                                .font(.caption)
-                                .foregroundStyle(.red)
-                                .textSelection(.enabled)
-                        }
-                    }
-                    .padding(.vertical, 4)
-                }
-
-                // Glasses Status & Manual Controls
-                Section("BW1300 狀態與手動操作") {
-                    HStack {
-                        Label("眼鏡電量", systemImage: batterySymbol)
-                        Spacer()
-                        if let reading = ble.battery {
-                            Text("\(reading.percent)%")
-                                .fontWeight(.semibold)
-                        } else {
-                            Text("未知")
-                                .foregroundStyle(.secondary)
-                        }
-                        Button("查詢") {
-                            Task { await vm.checkBattery() }
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .disabled(ble.isScanning)
-                    }
-
-                    HStack {
-                        Label("BLE 狀態", systemImage: "dot.radiowaves.left.and.right")
-                        Spacer()
-                        Text(ble.statusText)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.trailing)
-                    }
-
-                    HStack {
-                        Label("Wi-Fi 狀態", systemImage: "wifi")
-                        Spacer()
-                        Text(wifi.statusText)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.trailing)
-                    }
-
-                    Button {
-                        Task { await vm.wakeGlassesWiFiOnly() }
-                    } label: {
-                        Label("只透過 BLE 喚醒眼鏡 Wi-Fi（免費帳號推薦）", systemImage: "antenna.radiowaves.left.and.right")
-                    }
-                    .disabled(vm.isPipelineBusy)
-
-                    Button {
-                        Task { await vm.fetchGlassesMediaList() }
-                    } label: {
-                        Label("直接讀取眼鏡清單（192.168.1.254）", systemImage: "photo.on.rectangle.angled")
-                    }
-                    .disabled(vm.isPipelineBusy)
-
-                    Button {
-                        Task { await vm.leaveActiveGlassesWiFi() }
-                    } label: {
-                        Label("中斷眼鏡 Wi-Fi（恢復 5G / 家中網路）", systemImage: "wifi.slash")
-                    }
-
-                    if let settingsURL = URL(string: UIApplication.openSettingsURLString) {
-                        Button {
-                            UIApplication.shared.open(settingsURL)
-                        } label: {
-                            Label("開啟 iOS 設定（手動切 Wi-Fi / 權限）", systemImage: "gear")
-                        }
-                    }
-                }
-
-                // Glasses Media List (read-only)
-                if !vm.glassesItems.isEmpty {
-                    Section("眼鏡上的媒體（唯讀，不刪原檔）") {
-                        ForEach(vm.glassesItems) { item in
-                            HStack {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(item.name)
-                                        .font(.subheadline.weight(.medium))
-                                    Text("\(item.recordedTime) • \(ByteCountFormatter.string(fromByteCount: item.bytes, countStyle: .file))")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                if item.kind == .photo {
-                                    if let cached = mediaStore.existingRecord(matching: item) {
-                                        Button("問 Gemini") {
-                                            vm.activeRecordID = cached.id
-                                            vm.selectedTab = .gallery
-                                        }
-                                        .buttonStyle(.borderedProminent)
-                                        .controlSize(.small)
-                                    } else {
-                                        Button("下載") {
-                                            Task { await vm.downloadSingleGlassesPhoto(item) }
-                                        }
-                                        .buttonStyle(.bordered)
-                                        .controlSize(.small)
-                                        .disabled(vm.isPipelineBusy)
-                                    }
-                                } else {
-                                    Text(item.kind.rawValue.uppercased())
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Live BLE Packet Log (great for observing unknown button events!)
-                Section {
-                    DisclosureGroup("BLE 即時封包紀錄（\(ble.eventLog.count)）", isExpanded: $showBLELog) {
-                        if ble.eventLog.isEmpty {
-                            Text("尚未收到任何 BLE 封包。連線後按下眼鏡按鍵若有通知會顯示在這裡。")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        } else {
-                            ForEach(ble.eventLog) { entry in
-                                VStack(alignment: .leading, spacing: 2) {
-                                    HStack {
-                                        Text("[\(entry.direction)] \(entry.summary)")
-                                            .font(.caption.weight(.semibold))
-                                        Spacer()
-                                        Text(entry.timestamp, style: .time)
-                                            .font(.caption2)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    Text(entry.rawHex)
-                                        .font(.caption2.monospaced())
-                                        .foregroundStyle(.secondary)
-                                        .textSelection(.enabled)
-                                }
-                                .padding(.vertical, 2)
-                            }
-                        }
-                    }
-                }
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
             }
-            .navigationTitle("BW1300 Bridge")
+            .background(Color(.systemGroupedBackground))
+            .navigationTitle("BW1300")
+            .refreshable {
+                await vm.handleAppBecameActive()
+            }
         }
     }
 
+    // MARK: - Compact Glasses Status Header
+
+    private var statusHeaderCard: some View {
+        HStack(spacing: 12) {
+            ZStack {
+                Circle()
+                    .fill(statusTint.opacity(0.15))
+                    .frame(width: 44, height: 44)
+                Image(systemName: vm.isOnGlassesWiFi ? "wifi" : "eyeglasses")
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(statusTint)
+            }
+
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(statusTint)
+                        .frame(width: 8, height: 8)
+                    Text(statusHeadline)
+                        .font(.headline)
+                }
+                Text(statusSubline)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            Spacer()
+
+            Button {
+                Task { await vm.checkBattery() }
+            } label: {
+                HStack(spacing: 5) {
+                    if ble.isScanning {
+                        ProgressView()
+                            .controlSize(.mini)
+                    } else {
+                        Image(systemName: batterySymbol)
+                            .foregroundStyle(batteryColor)
+                    }
+                    if let b = ble.battery {
+                        Text("\(b.percent)%")
+                            .font(.subheadline.weight(.semibold))
+                        if b.isChargingCandidate {
+                            Image(systemName: "bolt.fill")
+                                .font(.caption2)
+                                .foregroundStyle(.yellow)
+                        }
+                    } else {
+                        Text("查電量")
+                            .font(.caption.weight(.medium))
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(Color(.secondarySystemGroupedBackground), in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .disabled(ble.isScanning)
+        }
+        .padding(14)
+        .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+
+    // MARK: - Setup Prompt (only when Gemini API key is missing)
+
+    private var geminiKeyPromptCard: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "key.fill")
+                .font(.title3)
+                .foregroundStyle(.orange)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("尚未設定 Gemini API Key")
+                    .font(.subheadline.weight(.semibold))
+                Text("設定完成後即可分析照片與語音問答")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button("去設定") {
+                vm.selectedTab = .settings
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+        }
+        .padding(14)
+        .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
+    // MARK: - Hero Context-Aware Sync Card
+
+    private var heroSyncCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            switch vm.syncStage {
+            case .waitingForWiFi(let ssid):
+                HStack(spacing: 10) {
+                    ProgressView()
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("眼鏡熱點「\(ssid)」已開啟")
+                            .font(.headline)
+                        Text("連上後回到 App 會自動下載新照片")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Text("小技巧：在 iPhone Wi-Fi 對「\(ssid)」開啟『自動加入』，外出時眼鏡一喚醒就會自動連上，不必每次切設定。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+
+                HStack(spacing: 10) {
+                    if let url = URL(string: UIApplication.openSettingsURLString) {
+                        Button {
+                            UIApplication.shared.open(url)
+                        } label: {
+                            Label("開啟 Wi-Fi 設定", systemImage: "wifi")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 6)
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+
+                    Button("取消") {
+                        vm.cancelWaitingForWiFi()
+                    }
+                    .buttonStyle(.bordered)
+                }
+
+            case .wakingWiFi:
+                HStack(spacing: 12) {
+                    ProgressView()
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("正在喚醒眼鏡 Wi-Fi...")
+                            .font(.headline)
+                        Text("請確保眼鏡電量 > 15% 且未插充電線")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.vertical, 8)
+
+            case .syncing(let detail):
+                HStack(spacing: 12) {
+                    ProgressView()
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("正在自動同步照片")
+                            .font(.headline)
+                        Text(detail)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.vertical, 8)
+
+            case .completed(let count, let latestID):
+                HStack(spacing: 10) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.title2)
+                        .foregroundStyle(.green)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(count > 0 ? "已同步 \(count) 張新照片" : "眼鏡照片皆已同步")
+                            .font(.headline)
+                        Text(vm.isOnGlassesWiFi ? "若無 4G/5G 網路，請先切回原本 Wi-Fi 再問 Gemini" : "已就緒，可直接提問或語音播報")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                HStack(spacing: 10) {
+                    if let id = latestID {
+                        Button {
+                            vm.openRecordInGemini(id)
+                        } label: {
+                            Label("用 Gemini 看最新照片", systemImage: "sparkles")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 6)
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+
+                    Button("再同步") {
+                        Task { await vm.startSmartSync() }
+                    }
+                    .buttonStyle(.bordered)
+                }
+
+            case .idle:
+                Button {
+                    Task { await vm.startSmartSync() }
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: vm.isOnGlassesWiFi ? "arrow.down.circle.fill" : "sparkles")
+                            .font(.title3)
+                        Text(idlePrimaryButtonTitle)
+                            .font(.headline)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+                }
+                .buttonStyle(.borderedProminent)
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .disabled(vm.isPipelineBusy)
+
+                Text(vm.pipelineStatus)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            if let err = vm.lastErrorMessage {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "exclamationmark.circle.fill")
+                        .foregroundStyle(.red)
+                    Text(err)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+            }
+        }
+        .padding(16)
+        .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+
+    // MARK: - Recent Synced Photos Horizontal Strip
+
+    private var recentPhotosStrip: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("最近照片")
+                    .font(.headline)
+                Spacer()
+                Button("查看全部") {
+                    vm.selectedTab = .gallery
+                }
+                .font(.caption.weight(.medium))
+            }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 12) {
+                    ForEach(mediaStore.records.prefix(8)) { rec in
+                        Button {
+                            vm.openRecordInGemini(rec.id)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 6) {
+                                ZStack(alignment: .topTrailing) {
+                                    thumbnail(for: rec)
+                                        .frame(width: 112, height: 112)
+                                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+                                    if rec.analysis != nil {
+                                        Image(systemName: "sparkles")
+                                            .font(.caption2.bold())
+                                            .foregroundStyle(.white)
+                                            .padding(5)
+                                            .background(.blue, in: Circle())
+                                            .padding(6)
+                                    }
+                                }
+                                Text(shortDate(rec.recordedTime))
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            .frame(width: 112)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+
+    // MARK: - Glasses Album Card (only when connected / loaded)
+
+    private var glassesAlbumCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("眼鏡相簿（唯讀）")
+                        .font(.headline)
+                    Text("共 \(vm.glassesItems.count) 個檔案，未下載 \(vm.uncachedGlassesPhotos.count) 張照片")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                if !vm.uncachedGlassesPhotos.isEmpty {
+                    Button("全部下載") {
+                        Task { await vm.downloadAllNewPhotos() }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(vm.isPipelineBusy)
+                } else {
+                    Button {
+                        Task { await vm.fetchGlassesMediaList() }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(vm.isPipelineBusy)
+                }
+            }
+
+            Divider()
+
+            ForEach(vm.glassesItems.prefix(15)) { item in
+                HStack(spacing: 10) {
+                    Image(systemName: item.kind == .photo ? "photo" : "video")
+                        .foregroundStyle(item.kind == .photo ? Color.accentColor : Color.secondary)
+                        .frame(width: 24)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(item.name)
+                            .font(.subheadline.weight(.medium))
+                        Text("\(shortDate(item.recordedTime)) • \(ByteCountFormatter.string(fromByteCount: item.bytes, countStyle: .file))")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Spacer()
+
+                    if item.kind == .photo {
+                        if let cached = mediaStore.existingRecord(matching: item) {
+                            Button("問 Gemini") {
+                                vm.openRecordInGemini(cached.id)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                        } else {
+                            Button("下載") {
+                                Task { await vm.downloadSingleGlassesPhoto(item) }
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(vm.isPipelineBusy)
+                        }
+                    } else {
+                        Text("影片")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+        }
+        .padding(16)
+        .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+
+    // MARK: - Helpers
+
+    private var idlePrimaryButtonTitle: String {
+        if vm.isOnGlassesWiFi {
+            let n = vm.uncachedGlassesPhotos.count
+            return n > 0 ? "一鍵下載 \(n) 張新照片" : "重新整理眼鏡照片"
+        }
+        return "同步眼鏡新照片"
+    }
+
+    private var statusTint: Color {
+        if vm.isOnGlassesWiFi { return .green }
+        if ble.isConnected { return .blue }
+        return .secondary
+    }
+
+    private var statusHeadline: String {
+        if vm.isOnGlassesWiFi { return "眼鏡 Wi-Fi 已連線" }
+        if ble.isConnected { return ble.connectedName ?? "BW1300 已連線" }
+        return "BW1300 待命"
+    }
+
+    private var statusSubline: String {
+        if vm.isOnGlassesWiFi { return "可立即下載照片至手機" }
+        return ble.statusText
+    }
+
     private var batterySymbol: String {
-        guard let pct = ble.battery?.percent else { return "battery.0" }
+        guard let pct = ble.battery?.percent else { return "battery.50" }
         switch pct {
         case 88...: return "battery.100"
         case 63...: return "battery.75"
@@ -237,5 +447,40 @@ private struct GlassesSyncContent: View {
         case 13...: return "battery.25"
         default: return "battery.0"
         }
+    }
+
+    private var batteryColor: Color {
+        guard let pct = ble.battery?.percent else { return .secondary }
+        if pct <= 15 { return .red }
+        if pct <= 30 { return .orange }
+        return .green
+    }
+
+    @ViewBuilder
+    private func thumbnail(for record: StoredMediaRecord) -> some View {
+        if let data = mediaStore.imageData(for: record),
+           let uiImage = UIImage(data: data) {
+            Image(uiImage: uiImage)
+                .resizable()
+                .scaledToFill()
+        } else {
+            Color(.secondarySystemGroupedBackground)
+                .overlay {
+                    Image(systemName: "photo")
+                        .foregroundStyle(.secondary)
+                }
+        }
+    }
+
+    private func shortDate(_ raw: String) -> String {
+        // Converts "2026/11/01 18:23:52" -> "11/01 18:23"
+        let parts = raw.split(separator: " ")
+        guard parts.count == 2 else { return raw }
+        let datePart = parts[0].split(separator: "/")
+        let timePart = parts[1].split(separator: ":")
+        if datePart.count == 3, timePart.count >= 2 {
+            return "\(datePart[1])/\(datePart[2]) \(timePart[0]):\(timePart[1])"
+        }
+        return raw
     }
 }

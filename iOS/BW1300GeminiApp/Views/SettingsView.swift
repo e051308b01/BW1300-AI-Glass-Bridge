@@ -4,9 +4,19 @@ import BW1300SharedCore
 struct SettingsView: View {
     @EnvironmentObject private var vm: BridgeViewModel
 
+    var body: some View {
+        SettingsContent(vm: vm, ble: vm.ble)
+    }
+}
+
+private struct SettingsContent: View {
+    @ObservedObject var vm: BridgeViewModel
+    @ObservedObject var ble: GlassesBLEManager
+
     @State private var geminiKeyInput = ""
     @State private var wifiPasswordInput = ""
     @State private var feedbackMessage = ""
+    @State private var showBLELog = false
 
     private let presetModels = [
         "gemini-3.5-flash-lite",
@@ -19,22 +29,22 @@ struct SettingsView: View {
             Form {
                 Section {
                     HStack {
-                        Text("API Key 狀態")
+                        Text("API Key")
                         Spacer()
                         Label(
-                            vm.hasGeminiAPIKey ? "已存於 Keychain" : "未設定",
+                            vm.hasGeminiAPIKey ? "已儲存" : "未設定",
                             systemImage: vm.hasGeminiAPIKey ? "checkmark.seal.fill" : "exclamationmark.circle"
                         )
                         .foregroundStyle(vm.hasGeminiAPIKey ? .green : .orange)
                         .font(.caption)
                     }
 
-                    SecureField("貼上新的 Gemini API Key", text: $geminiKeyInput)
+                    SecureField("貼上 Gemini API Key", text: $geminiKeyInput)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
 
                     HStack {
-                        Button("儲存至 Keychain") {
+                        Button("儲存金鑰") {
                             do {
                                 try vm.saveGeminiAPIKey(geminiKeyInput)
                                 geminiKeyInput = ""
@@ -55,7 +65,7 @@ struct SettingsView: View {
                         }
                     }
 
-                    Picker("常用模型", selection: $vm.geminiModel) {
+                    Picker("Gemini 模型", selection: $vm.geminiModel) {
                         ForEach(presetModels, id: \.self) { m in
                             Text(m).tag(m)
                         }
@@ -68,14 +78,14 @@ struct SettingsView: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                 } header: {
-                    Text("Gemini AI 設定")
+                    Text("Gemini AI")
                 } footer: {
-                    Text("金鑰僅儲存在 iPhone 本機 Keychain，透過 HTTP Header 傳送，絕不寫入日誌或程式碼。")
+                    Text("金鑰僅儲存在 iPhone 本機 Keychain，透過 HTTP Header 傳送。")
                 }
 
-                Section("自訂 Gemini 系統提示詞（System Prompt）") {
+                Section("自訂助理風格（System Prompt）") {
                     TextEditor(text: $vm.geminiSystemPrompt)
-                        .frame(minHeight: 100)
+                        .frame(minHeight: 90)
                         .font(.subheadline)
 
                     Button("重設為預設提示詞") {
@@ -85,58 +95,100 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    Toggle("回到 App 自動下載眼鏡新照片", isOn: $vm.autoDownloadOnWiFiDetected)
+                    Toggle("Gemini 回覆自動從眼鏡朗讀", isOn: $vm.autoSpeakAnswers)
+                    Toggle("提問時附帶本機 OCR 文字", isOn: $vm.attachOCRToGemini)
+                } header: {
+                    Text("體驗與語音")
+                }
+
+                Section {
+                    Toggle("啟用全自動 Wi-Fi 切換（需付費開發者帳號）", isOn: $vm.useHotspotAutoJoin)
+
+                    if vm.useHotspotAutoJoin {
+                        HStack {
+                            Text("眼鏡 Wi-Fi 密碼")
+                            Spacer()
+                            Label(
+                                vm.hasWiFiPassword ? "已儲存" : "未設定",
+                                systemImage: vm.hasWiFiPassword ? "checkmark.seal.fill" : "exclamationmark.circle"
+                            )
+                            .foregroundStyle(vm.hasWiFiPassword ? .green : .orange)
+                            .font(.caption)
+                        }
+
+                        SecureField("輸入眼鏡 Wi-Fi 密碼", text: $wifiPasswordInput)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+
+                        HStack {
+                            Button("儲存密碼") {
+                                do {
+                                    try vm.saveWiFiPassword(wifiPasswordInput)
+                                    wifiPasswordInput = ""
+                                    feedbackMessage = "已安全儲存眼鏡 Wi-Fi 密碼。"
+                                } catch {
+                                    feedbackMessage = error.localizedDescription
+                                }
+                            }
+                            .disabled(wifiPasswordInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                            Spacer()
+
+                            if vm.hasWiFiPassword {
+                                Button("清除", role: .destructive) {
+                                    vm.clearWiFiPassword()
+                                    feedbackMessage = "已清除眼鏡 Wi-Fi 密碼。"
+                                }
+                            }
+                        }
+
+                        Toggle("同步完自動中斷眼鏡 Wi-Fi", isOn: $vm.autoLeaveWiFiAfterSync)
+                    }
+
                     TextField("BLE 裝置名稱前綴", text: $vm.bleDevicePrefix)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
 
-                    TextField("備用眼鏡 Wi-Fi SSID", text: $vm.fallbackSSID)
+                    TextField("眼鏡 Wi-Fi 名稱（SSID）", text: $vm.fallbackSSID)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-
-                    HStack {
-                        Text("眼鏡 Wi-Fi 密碼")
-                        Spacer()
-                        Label(
-                            vm.hasWiFiPassword ? "已存於 Keychain" : "未設定",
-                            systemImage: vm.hasWiFiPassword ? "checkmark.seal.fill" : "exclamationmark.circle"
-                        )
-                        .foregroundStyle(vm.hasWiFiPassword ? .green : .orange)
-                        .font(.caption)
-                    }
-
-                    SecureField("輸入眼鏡 Wi-Fi 密碼", text: $wifiPasswordInput)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-
-                    HStack {
-                        Button("儲存密碼") {
-                            do {
-                                try vm.saveWiFiPassword(wifiPasswordInput)
-                                wifiPasswordInput = ""
-                                feedbackMessage = "已安全儲存眼鏡 Wi-Fi 密碼。"
-                            } catch {
-                                feedbackMessage = error.localizedDescription
-                            }
-                        }
-                        .disabled(wifiPasswordInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-
-                        Spacer()
-
-                        if vm.hasWiFiPassword {
-                            Button("清除", role: .destructive) {
-                                vm.clearWiFiPassword()
-                                feedbackMessage = "已清除眼鏡 Wi-Fi 密碼。"
-                            }
-                        }
-                    }
                 } header: {
-                    Text("BW1300 眼鏡連線設定")
+                    Text("BW1300 連線設定")
+                } footer: {
+                    Text(
+                        vm.useHotspotAutoJoin
+                            ? "付費開發者帳號啟用 Hotspot Configuration 後，可免進系統設定自動進出眼鏡 Wi-Fi。"
+                            : "免費 Apple ID 請保持關閉；在 iPhone Wi-Fi 對眼鏡熱點開啟「自動加入」，外出時喚醒眼鏡即會自動連上並下載照片。"
+                    )
                 }
 
-                Section("自動化與語音偏好") {
-                    Toggle("同步完照片自動中斷眼鏡 Wi-Fi", isOn: $vm.autoLeaveWiFiAfterSync)
-                    Toggle("Gemini 回覆自動透過藍牙朗讀", isOn: $vm.autoSpeakAnswers)
-                    Toggle("提問時附帶本機 Vision OCR 文字", isOn: $vm.attachOCRToGemini)
+                Section("開發者診斷") {
+                    DisclosureGroup("BLE 即時封包紀錄（\(ble.eventLog.count)）", isExpanded: $showBLELog) {
+                        if ble.eventLog.isEmpty {
+                            Text("尚無 BLE 封包紀錄。")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            ForEach(ble.eventLog) { entry in
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack {
+                                        Text("[\(entry.direction)] \(entry.summary)")
+                                            .font(.caption.weight(.semibold))
+                                        Spacer()
+                                        Text(entry.timestamp, style: .time)
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Text(entry.rawHex)
+                                        .font(.caption2.monospaced())
+                                        .foregroundStyle(.secondary)
+                                        .textSelection(.enabled)
+                                }
+                                .padding(.vertical, 2)
+                            }
+                        }
+                    }
                 }
 
                 if !feedbackMessage.isEmpty {

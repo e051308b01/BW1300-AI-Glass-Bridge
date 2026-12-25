@@ -39,6 +39,20 @@ final class BridgeClientTests: XCTestCase {
             BWBLECodec.parseEvent(from: pushFrame),
             .batteryPush(BWBatteryReading(percent: 5, isChargingCandidate: true, rawPayload: Data([0x01, 0x05])))
         )
+
+        // Hardware-observed 0x39 Wi-Fi wake accepted (0x01) vs refused (0x00)
+        let ackOK = try BWBLECodec.decode(Data([0xAC, 0x55, 0x00, 0x03, 0x39, 0x01, 0x3A]))
+        XCTAssertEqual(BWBLECodec.parseEvent(from: ackOK), .wifiWakeAck(accepted: true, rawPayload: Data([0x01])))
+        let ackRefused = try BWBLECodec.decode(Data([0xAC, 0x55, 0x00, 0x03, 0x39, 0x00, 0x39]))
+        XCTAssertEqual(BWBLECodec.parseEvent(from: ackRefused), .wifiWakeAck(accepted: false, rawPayload: Data([0x00])))
+
+        // Hardware-observed 0x45 Wi-Fi AP active (tail 0x01) vs inactive (all zero)
+        let apActive = try BWBLECodec.decode(Data([0xAC, 0x55, 0x00, 0x0C, 0x45, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0x46]))
+        if case .wifiStatus45(let active, _) = BWBLECodec.parseEvent(from: apActive) {
+            XCTAssertTrue(active)
+        } else {
+            XCTFail("Expected wifiStatus45 active")
+        }
     }
 
     func testNovatekMediaURLMapping() throws {
