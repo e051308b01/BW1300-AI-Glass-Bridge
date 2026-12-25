@@ -96,6 +96,8 @@ final class GlassesBLEManager: NSObject, ObservableObject {
     private var lastAppTriggeredPhotoAt: Date?
     private var lastPhysicalShutterAt: Date?
     private var lastKnownThumbnailCount: Int?
+    private var waitingForPhysicalShutterFinish = false
+    private var physicalShutterFallbackTask: Task<Void, Never>?
 
     override init() {
         super.init()
@@ -312,6 +314,15 @@ final class GlassesBLEManager: NSObject, ObservableObject {
                 isScanning = false
                 statusText = "正在自動連線 \(saved.name ?? targetPrefix)..."
                 manager.connect(saved, options: nil)
+                // If direct reconnect hasn't finished within 4s (e.g. glasses just woke up), also scan!
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: 4_000_000_000)
+                    guard let self = self, !self.isConnected,
+                          let c = self.central, c.state == .poweredOn, !self.isScanning else { return }
+                    self.isScanning = true
+                    self.statusText = "正在掃描 \(self.targetPrefix)..."
+                    c.scanForPeripherals(withServices: nil, options: nil)
+                }
                 return
             }
 
@@ -387,7 +398,7 @@ final class GlassesBLEManager: NSObject, ObservableObject {
     }
 
     private func handleDiscovered(_ manager: CBCentralManager, device: CBPeripheral, localName: String) {
-        guard peripheral == nil else { return }
+        guard peripheral == nil || peripheral?.state != .connected else { return }
         guard localName.lowercased().contains(targetPrefix.lowercased()) else { return }
         peripheral = device
         isScanning = false
@@ -611,8 +622,17 @@ final class GlassesBLEManager: NSObject, ObservableObject {
             let previous = lastKnownThumbnailCount
             lastKnownThumbnailCount = count
             appendLog(direction: "RX", summary: "媒體計數 0x42：\(count)", rawHex: rawHex)
-            if let prev = previous, count > prev {
-                triggerPhysicalShutterIfAllowed(reason: "實體拍照計數 0x42 (\(prev)→\(count))")
+            if waitingForPhysicalShutterFinish {
+                // Camera just saved the photo; schedule a 1.6s fallback in case 0x45 idle doesn't follow.
+                physicalShutterFallbackTask?.cancel()
+                physicalShutterFallbackTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: 1_600_000_000)
+                    guard let self = self, self.waitingForPhysicalShutterFinish else { return }
+                    self.waitingForPhysicalShutterFinish = false
+                    self.triggerPhysicalShutterIfAllowed(reason: "實體拍照完成 0x42 (\(count))")
+                }
+            } else if let prev = previous, count > prev {
+                triggerPhysicalShutterIfAllowed(reason: "實體拍照完成 0x42 (\(prev)→\(count))")
             }
 
         case .wakeWordStart:
@@ -659,7 +679,23 @@ final class GlassesBLEManager: NSObject, ObservableObject {
                 statusText = "眼鏡 Wi-Fi 熱點運作中（\(discoveredSSID ?? pendingFallbackSSID)）"
             }
             if flags.isTakePhoto {
-                triggerPhysicalShutterIfAllowed(reason: "實體拍照鍵 0x45 (isTakePhoto)")
+                let recentAppShot = lastAppTriggeredPhotoAt.map { Date().timeIntervalSince($0) < 10.0 } ?? false
+                if !isCapturingPhoto, !isReceivingUnsolicitedPhoto, !recentAppShot {
+                    waitingForPhysicalShutterFinish = true
+                    appendLog(direction: "RX", summary: "偵測到眼鏡實體拍照中，等待快門完成...", rawHex: "")
+                    physicalShutterFallbackTask?.cancel()
+                    physicalShutterFallbackTask = Task { @MainActor [weak self] in
+                        try? await Task.sleep(nanoseconds: 6_000_000_000)
+                        guard let self = self else { return }
+                        self.waitingForPhysicalShutterFinish = false
+                    }
+                }
+            } else if waitingForPhysicalShutterFinish {
+                // Camera just transitioned back from isTakePhoto=1 to isTakePhoto=0 — now idle and ready for BLE 0x22!
+                waitingForPhysicalShutterFinish = false
+                physicalShutterFallbackTask?.cancel()
+                physicalShutterFallbackTask = nil
+                triggerPhysicalShutterIfAllowed(reason: "實體快門完成 0x45 (isTakePhoto→0)")
             }
 
         case .privateEvent53:

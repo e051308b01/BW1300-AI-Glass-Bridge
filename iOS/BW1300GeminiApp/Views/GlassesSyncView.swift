@@ -569,15 +569,14 @@ private struct GlassesSyncDashboard: View {
     }
 
     private var statusTint: Color {
-        if vm.isOnGlassesWiFi { return .green }
-        if ble.isConnected { return .blue }
+        if vm.isOnGlassesWiFi || ble.isConnected { return .green }
         return .secondary
     }
 
     private var statusHeadline: String {
         if vm.isOnGlassesWiFi { return "眼鏡 Wi-Fi 已連線" }
-        if ble.isConnected { return ble.connectedName ?? "BW1300 已連線" }
-        return "BW1300 待命"
+        if ble.isConnected { return "眼鏡藍牙已連線" }
+        return "正在尋找眼鏡..."
     }
 
     private var statusSubline: String {
