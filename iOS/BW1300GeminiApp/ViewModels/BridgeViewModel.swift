@@ -39,8 +39,9 @@ final class BridgeViewModel: ObservableObject {
     @Published var isSavingToPhotos = false
     @Published var photoSaveFeedback: String?
 
-    // Pure voice/text Gemini assistant (no photo required, persisted in LocalMediaStore)
+    // Pure voice/text Gemini assistant & quick phone camera-to-Gemini
     @Published var showVoiceAssistant = false
+    @Published var showQuickCamera = false
     @Published var activeVoiceSessionID: UUID?
     @Published var voiceChatHistory: [BWGeminiChatTurn] = []
     @Published var isVoiceAsking = false
@@ -602,6 +603,21 @@ final class BridgeViewModel: ObservableObject {
         do {
             let record = try mediaStore.saveImportedPhoto(name: suggestedName, data: data)
             openRecordInGemini(record.id)
+        } catch {
+            lastErrorMessage = error.localizedDescription
+        }
+    }
+
+    func handleQuickCameraPhoto(_ data: Data) async {
+        lastErrorMessage = nil
+        do {
+            let stamp = Int(Date().timeIntervalSince1970)
+            let record = try mediaStore.saveImportedPhoto(name: "QuickLook_\(stamp).jpg", data: data)
+            showVoiceAssistant = false
+            openRecordInGemini(record.id)
+            if hasGeminiAPIKey {
+                await analyzeRecordWithGemini(record.id, speakResult: autoSpeakAnswers)
+            }
         } catch {
             lastErrorMessage = error.localizedDescription
         }

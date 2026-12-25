@@ -276,29 +276,6 @@ private struct GlassesSyncDashboard: View {
                     .foregroundStyle(.secondary)
             }
 
-            if vm.isOnGlassesWiFi {
-                Button {
-                    Task { await vm.lookThroughGlassesAndAskGemini() }
-                } label: {
-                    HStack(spacing: 8) {
-                        if vm.isLiveLooking {
-                            ProgressView()
-                                .controlSize(.small)
-                        } else {
-                            Image(systemName: "eye.fill")
-                        }
-                        Text(vm.isLiveLooking ? "正在透過眼鏡鏡頭看眼前..." : "透過眼鏡鏡頭看眼前（實驗）")
-                            .font(.subheadline.weight(.semibold))
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 8)
-                }
-                .buttonStyle(.bordered)
-                .tint(.indigo)
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .disabled(vm.isLiveLooking || vm.isPipelineBusy)
-            }
-
             if let err = vm.lastErrorMessage {
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: "exclamationmark.circle.fill")
@@ -316,44 +293,60 @@ private struct GlassesSyncDashboard: View {
         .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
 
-    // MARK: - Permanent Pure-Voice Gemini Card (Always Visible!)
+    // MARK: - Permanent Pure-Voice & Quick Camera Gemini Card (Always Visible!)
 
     private var voiceAssistantCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                Button {
-                    vm.openVoiceAssistant(startFresh: false)
-                } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: "mic.circle.fill")
-                            .font(.title2)
+        VStack(alignment: .leading, spacing: 10) {
+            Button {
+                vm.openVoiceAssistant(startFresh: false)
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "mic.circle.fill")
+                        .font(.title2)
+                        .foregroundStyle(.white)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("語音隨時問 Gemini")
+                            .font(.headline)
                             .foregroundStyle(.white)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("語音隨時問 Gemini")
-                                .font(.headline)
-                                .foregroundStyle(.white)
-                            Text("免拍照・直接用眼鏡麥克風與耳機對話")
-                                .font(.caption2)
-                                .foregroundStyle(.white.opacity(0.85))
-                        }
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                            .font(.caption.bold())
-                            .foregroundStyle(.white.opacity(0.8))
+                        Text("免拍照・直接用眼鏡麥克風與耳機對話")
+                            .font(.caption2)
+                            .foregroundStyle(.white.opacity(0.85))
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 12)
-                    .background(
-                        LinearGradient(
-                            colors: [Color.indigo, Color.blue],
-                            startPoint: .leading,
-                            endPoint: .trailing
-                        ),
-                        in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    )
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption.bold())
+                        .foregroundStyle(.white.opacity(0.8))
                 }
-                .buttonStyle(.plain)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .background(
+                    LinearGradient(
+                        colors: [Color.indigo, Color.blue],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    ),
+                    in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                )
             }
+            .buttonStyle(.plain)
+
+            Button {
+                vm.showQuickCamera = true
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "camera.viewfinder")
+                        .font(.body.weight(.semibold))
+                    Text("拍眼前秒問 Gemini（免切 Wi-Fi・耳機播報）")
+                        .font(.subheadline.weight(.medium))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                    Spacer()
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+            }
+            .buttonStyle(.plain)
 
             if let latestSession = mediaStore.voiceSessions.first {
                 Button {

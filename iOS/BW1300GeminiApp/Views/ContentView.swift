@@ -36,5 +36,11 @@ struct ContentView: View {
             VoiceGeminiSheetView()
                 .environmentObject(vm)
         }
+        .fullScreenCover(isPresented: $vm.showQuickCamera) {
+            QuickCameraPicker { jpegData in
+                Task { await vm.handleQuickCameraPhoto(jpegData) }
+            }
+            .ignoresSafeArea()
+        }
     }
 }

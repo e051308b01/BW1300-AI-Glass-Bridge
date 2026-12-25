@@ -26,7 +26,7 @@ enum GlassesBLEError: Error, LocalizedError {
         case .characteristicsUnavailable:
             return "找不到眼鏡控制通道（AA12 / AA13 / AA14）。"
         case .wifiRefusedLowBatteryOrCharging:
-            return "眼鏡目前拒絕開啟 Wi-Fi（請確認電量高於 15% 且已拔除充電線）。"
+            return "眼鏡回傳 Wi-Fi 未開啟（若電量低於 15% 請先充電；若剛剛已開啟過，請再按一次「同步眼鏡新照片」重新喚醒）。"
         case .timeout(let step):
             return "BLE 等待逾時：\(step)"
         }
