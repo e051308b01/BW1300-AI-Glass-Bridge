@@ -128,6 +128,13 @@ private struct GlassesSyncContent: View {
                     }
 
                     Button {
+                        Task { await vm.wakeGlassesWiFiOnly() }
+                    } label: {
+                        Label("只透過 BLE 喚醒眼鏡 Wi-Fi（免費帳號推薦）", systemImage: "antenna.radiowaves.left.and.right")
+                    }
+                    .disabled(vm.isPipelineBusy)
+
+                    Button {
                         Task { await vm.fetchGlassesMediaList() }
                     } label: {
                         Label("直接讀取眼鏡清單（192.168.1.254）", systemImage: "photo.on.rectangle.angled")

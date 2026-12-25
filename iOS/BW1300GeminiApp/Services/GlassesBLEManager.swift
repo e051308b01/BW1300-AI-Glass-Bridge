@@ -173,11 +173,11 @@ final class GlassesBLEManager: NSObject, ObservableObject {
             manager.scanForPeripherals(withServices: nil, options: nil)
 
         case .unauthorized:
-            failReady(.bluetoothUnavailable("請至 iOS「設定」開啟本 App 的藍牙權限"))
+            failReady(GlassesBLEError.bluetoothUnavailable("請至 iOS「設定」開啟本 App 的藍牙權限"))
         case .poweredOff:
-            failReady(.bluetoothUnavailable("請先開啟 iPhone 藍牙"))
+            failReady(GlassesBLEError.bluetoothUnavailable("請先開啟 iPhone 藍牙"))
         case .unsupported:
-            failReady(.bluetoothUnavailable("此裝置不支援 BLE"))
+            failReady(GlassesBLEError.bluetoothUnavailable("此裝置不支援 BLE"))
         default:
             statusText = "等待藍牙系統就緒..."
         }

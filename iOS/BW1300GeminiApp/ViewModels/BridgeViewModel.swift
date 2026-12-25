@@ -109,6 +109,24 @@ final class BridgeViewModel: ObservableObject {
         }
     }
 
+    /// Wakes glasses Wi-Fi via BLE 0x39 without calling NEHotspotConfigurationManager.
+    /// Ideal for Personal Team signing: wake AP -> join in iOS Settings -> read media list.
+    func wakeGlassesWiFiOnly() async {
+        guard !isPipelineBusy else { return }
+        isPipelineBusy = true
+        lastErrorMessage = nil
+        pipelineStatus = "正在透過 BLE 喚醒眼鏡 Wi-Fi..."
+        defer { isPipelineBusy = false }
+
+        do {
+            let ssid = try await ble.wakeWiFiAP(devicePrefix: bleDevicePrefix, fallbackSSID: fallbackSSID)
+            pipelineStatus = "眼鏡 Wi-Fi 已開啟（SSID：\(ssid)）！請到 iOS 設定連上後再按「直接讀取眼鏡清單」。"
+        } catch {
+            lastErrorMessage = error.localizedDescription
+            pipelineStatus = "喚醒眼鏡 Wi-Fi 失敗：\(error.localizedDescription)"
+        }
+    }
+
     func wakeAndJoinGlassesWiFi() async throws -> String {
         pipelineStatus = "步驟 1/4：透過 BLE 喚醒眼鏡 Wi-Fi..."
         let ssid = try await ble.wakeWiFiAP(devicePrefix: bleDevicePrefix, fallbackSSID: fallbackSSID)
