@@ -31,6 +31,8 @@ private struct GlassesSyncDashboard: View {
 
                     heroSyncCard
 
+                    voiceAssistantCard
+
                     if !mediaStore.records.isEmpty {
                         recentPhotosStrip
                     }
@@ -269,24 +271,32 @@ private struct GlassesSyncDashboard: View {
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .disabled(vm.isPipelineBusy)
 
-                Button {
-                    vm.showVoiceAssistant = true
-                } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: "mic.fill")
-                            .font(.body)
-                        Text("語音隨時問 Gemini（免拍照）")
-                            .font(.subheadline.weight(.semibold))
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 10)
-                }
-                .buttonStyle(.bordered)
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-
                 Text(vm.pipelineStatus)
                     .font(.caption)
                     .foregroundStyle(.secondary)
+            }
+
+            if vm.isOnGlassesWiFi {
+                Button {
+                    Task { await vm.lookThroughGlassesAndAskGemini() }
+                } label: {
+                    HStack(spacing: 8) {
+                        if vm.isLiveLooking {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else {
+                            Image(systemName: "eye.fill")
+                        }
+                        Text(vm.isLiveLooking ? "正在透過眼鏡鏡頭看眼前..." : "透過眼鏡鏡頭看眼前（實驗）")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                }
+                .buttonStyle(.bordered)
+                .tint(.indigo)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .disabled(vm.isLiveLooking || vm.isPipelineBusy)
             }
 
             if let err = vm.lastErrorMessage {
@@ -303,6 +313,80 @@ private struct GlassesSyncDashboard: View {
             }
         }
         .padding(16)
+        .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+
+    // MARK: - Permanent Pure-Voice Gemini Card (Always Visible!)
+
+    private var voiceAssistantCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 10) {
+                Button {
+                    vm.openVoiceAssistant(startFresh: false)
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "mic.circle.fill")
+                            .font(.title2)
+                            .foregroundStyle(.white)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("語音隨時問 Gemini")
+                                .font(.headline)
+                                .foregroundStyle(.white)
+                            Text("免拍照・直接用眼鏡麥克風與耳機對話")
+                                .font(.caption2)
+                                .foregroundStyle(.white.opacity(0.85))
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.caption.bold())
+                            .foregroundStyle(.white.opacity(0.8))
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                    .background(
+                        LinearGradient(
+                            colors: [Color.indigo, Color.blue],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        ),
+                        in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+
+            if let latestSession = mediaStore.voiceSessions.first {
+                Button {
+                    vm.openVoiceSession(latestSession.id)
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "clock.arrow.circlepath")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("上次對話：\(latestSession.title)")
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            if let lastReply = latestSession.turns.last?.text {
+                                Text(lastReply)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                        Spacer()
+                        Text("共 \(mediaStore.voiceSessions.count) 筆")
+                            .font(.caption2)
+                            .foregroundStyle(.tint)
+                    }
+                    .padding(10)
+                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(14)
         .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
 

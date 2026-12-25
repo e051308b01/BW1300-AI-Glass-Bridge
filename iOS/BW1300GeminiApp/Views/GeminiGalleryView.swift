@@ -2,6 +2,12 @@ import SwiftUI
 import PhotosUI
 import UIKit
 
+private enum GeminiLibrarySegment: String, CaseIterable, Identifiable {
+    case photos = "照片對話"
+    case voiceHistory = "語音紀錄"
+    var id: String { rawValue }
+}
+
 struct GeminiGalleryView: View {
     @EnvironmentObject private var vm: BridgeViewModel
 
@@ -13,6 +19,7 @@ struct GeminiGalleryView: View {
 private struct GeminiGalleryContent: View {
     @ObservedObject var vm: BridgeViewModel
     @ObservedObject var mediaStore: LocalMediaStore
+    @State private var segment: GeminiLibrarySegment = .photos
     @State private var pickerItem: PhotosPickerItem?
     @State private var path: [UUID] = []
 
@@ -23,53 +30,31 @@ private struct GeminiGalleryContent: View {
 
     var body: some View {
         NavigationStack(path: $path) {
-            Group {
-                if mediaStore.records.isEmpty {
-                    ContentUnavailableView {
-                        Label("尚無照片", systemImage: "photo.on.rectangle.angled")
-                    } description: {
-                        Text("從「眼鏡」頁同步 BW1300 照片，或直接從相簿匯入照片與 Gemini 對話。")
-                    } actions: {
-                        PhotosPicker(selection: $pickerItem, matching: .images) {
-                            Label("從相簿匯入照片", systemImage: "plus")
-                        }
-                        .buttonStyle(.borderedProminent)
+            VStack(spacing: 0) {
+                Picker("檢視模式", selection: $segment) {
+                    ForEach(GeminiLibrarySegment.allCases) { mode in
+                        Text(mode.rawValue).tag(mode)
                     }
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .background(Color(.systemGroupedBackground))
+
+                if segment == .photos {
+                    photosGridBody
                 } else {
-                    ScrollView {
-                        LazyVGrid(columns: columns, spacing: 12) {
-                            ForEach(mediaStore.records) { record in
-                                NavigationLink(value: record.id) {
-                                    photoGridCard(for: record)
-                                }
-                                .buttonStyle(.plain)
-                                .contextMenu {
-                                    Button {
-                                        Task { await vm.saveRecordToPhotosLibrary(record.id) }
-                                    } label: {
-                                        Label("存入 iPhone 相簿", systemImage: "square.and.arrow.down")
-                                    }
-                                    Button(role: .destructive) {
-                                        mediaStore.delete(id: record.id)
-                                    } label: {
-                                        Label("刪除本機快取", systemImage: "trash")
-                                    }
-                                }
-                            }
-                        }
-                        .padding(16)
-                        Spacer(minLength: 96)
-                    }
-                    .background(Color(.systemGroupedBackground))
+                    voiceHistoryBody
                 }
             }
-            .navigationTitle("Gemini 照片")
+            .background(Color(.systemGroupedBackground))
+            .navigationTitle("Gemini")
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button {
-                        vm.showVoiceAssistant = true
+                        vm.openVoiceAssistant(startFresh: true)
                     } label: {
-                        Label("純語音問", systemImage: "mic.fill")
+                        Label("新語音對話", systemImage: "mic.fill")
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -100,9 +85,108 @@ private struct GeminiGalleryContent: View {
         }
     }
 
+    @ViewBuilder
+    private var photosGridBody: some View {
+        if mediaStore.records.isEmpty {
+            ContentUnavailableView {
+                Label("尚無照片", systemImage: "photo.on.rectangle.angled")
+            } description: {
+                Text("從「眼鏡」頁同步 BW1300 照片，或直接從相簿匯入照片與 Gemini 對話。")
+            } actions: {
+                PhotosPicker(selection: $pickerItem, matching: .images) {
+                    Label("從相簿匯入照片", systemImage: "plus")
+                }
+                .buttonStyle(.borderedProminent)
+            }
+        } else {
+            ScrollView {
+                LazyVGrid(columns: columns, spacing: 12) {
+                    ForEach(mediaStore.records) { record in
+                        NavigationLink(value: record.id) {
+                            photoGridCard(for: record)
+                        }
+                        .buttonStyle(.plain)
+                        .contextMenu {
+                            Button {
+                                Task { await vm.saveRecordToPhotosLibrary(record.id) }
+                            } label: {
+                                Label("存入 iPhone 相簿", systemImage: "square.and.arrow.down")
+                            }
+                            Button(role: .destructive) {
+                                mediaStore.delete(id: record.id)
+                            } label: {
+                                Label("刪除本機快取", systemImage: "trash")
+                            }
+                        }
+                    }
+                }
+                .padding(16)
+                Spacer(minLength: 96)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var voiceHistoryBody: some View {
+        if mediaStore.voiceSessions.isEmpty {
+            ContentUnavailableView {
+                Label("尚無語音對話紀錄", systemImage: "waveform.and.mic")
+            } description: {
+                Text("每次免拍照的語音問答都會自動儲存在這裡，方便隨時回看或繼續聊。")
+            } actions: {
+                Button {
+                    vm.openVoiceAssistant(startFresh: true)
+                } label: {
+                    Label("開始語音對話", systemImage: "mic.fill")
+                }
+                .buttonStyle(.borderedProminent)
+            }
+        } else {
+            List {
+                ForEach(mediaStore.voiceSessions) { session in
+                    Button {
+                        vm.openVoiceSession(session.id)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 5) {
+                            HStack {
+                                Text(session.title)
+                                    .font(.headline)
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                Spacer()
+                                Text(session.updatedAt, style: .relative)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            if let lastReply = session.turns.last?.text {
+                                Text(lastReply)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(2)
+                            }
+                            Text("共 \(max(1, session.turns.count / 2)) 輪對話")
+                                .font(.caption2)
+                                .foregroundStyle(.tint)
+                        }
+                        .padding(.vertical, 4)
+                    }
+                    .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                        Button(role: .destructive) {
+                            mediaStore.deleteVoiceSession(id: session.id)
+                        } label: {
+                            Label("刪除", systemImage: "trash")
+                        }
+                    }
+                }
+            }
+            .listStyle(.insetGrouped)
+        }
+    }
+
     private func openActiveRecordIfNeeded() {
         guard let id = vm.activeRecordID,
               mediaStore.records.contains(where: { $0.id == id }) else { return }
+        segment = .photos
         if path.last != id {
             path = [id]
         }

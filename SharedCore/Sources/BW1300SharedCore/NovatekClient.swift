@@ -151,4 +151,118 @@ public final class BWNovatekClient: @unchecked Sendable {
         let evidence = try BWDownloadValidator.verify(data, for: item)
         return (data, evidence)
     }
+
+    /// Read-only probe of Novatek live-view & status endpoints on 192.168.1.254.
+    public func probeLiveCameraCapabilities() async -> BWLiveCameraProbeResult {
+        async let fw = queryRawCGI(cmd: 3012)
+        async let mjpegOK = checkMJPEGEndpoint()
+        let (fwResult, hasMJPEG) = await (fw, mjpegOK)
+        return BWLiveCameraProbeResult(
+            firmwareResponse: fwResult,
+            mjpegPort8192Reachable: hasMJPEG
+        )
+    }
+
+    /// Opt-in single remote shutter trigger (`GET /?custom=1&cmd=1001`).
+    public func triggerRemoteShutter() async throws -> String {
+        var components = URLComponents()
+        components.scheme = "http"
+        components.host = host
+        components.port = port == 80 ? nil : port
+        components.path = "/"
+        components.queryItems = [
+            URLQueryItem(name: "custom", value: "1"),
+            URLQueryItem(name: "cmd", value: "1001")
+        ]
+        guard let url = components.url else {
+            throw BWNovatekError.invalidGatewayHost
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.setValue("close", forHTTPHeaderField: "Connection")
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+            let code = (response as? HTTPURLResponse)?.statusCode ?? -1
+            throw BWNovatekError.httpStatus(code)
+        }
+        return String(data: data.prefix(1024), encoding: .utf8) ?? ""
+    }
+
+    /// Attempts to grab a single JPEG frame directly from Novatek MJPEG live view (`http://host:8192/`).
+    public func grabMJPEGFrame(maxBytes: Int = 2 * 1024 * 1024) async throws -> Data {
+        guard let url = URL(string: "http://\(host):8192/") else {
+            throw BWNovatekError.invalidGatewayHost
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 4
+
+        let (bytes, response) = try await session.bytes(for: request)
+        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+            let code = (response as? HTTPURLResponse)?.statusCode ?? -1
+            throw BWNovatekError.httpStatus(code)
+        }
+
+        var buffer = Data()
+        buffer.reserveCapacity(65536)
+        var soiIndex: Int?
+
+        for try await byte in bytes {
+            buffer.append(byte)
+            let count = buffer.count
+            if soiIndex == nil, count >= 2, buffer[count - 2] == 0xFF, buffer[count - 1] == 0xD8 {
+                soiIndex = count - 2
+            } else if let start = soiIndex, count - start >= 4, buffer[count - 2] == 0xFF, buffer[count - 1] == 0xD9 {
+                return buffer.subdata(in: start..<count)
+            }
+            if count >= maxBytes {
+                break
+            }
+        }
+        throw BWDownloadError.invalidJPEG
+    }
+
+    private func queryRawCGI(cmd: Int) async -> String? {
+        var components = URLComponents()
+        components.scheme = "http"
+        components.host = host
+        components.port = port == 80 ? nil : port
+        components.path = "/"
+        components.queryItems = [
+            URLQueryItem(name: "custom", value: "1"),
+            URLQueryItem(name: "cmd", value: String(cmd))
+        ]
+        guard let url = components.url else { return nil }
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 3
+        guard let (data, resp) = try? await session.data(for: request),
+              let http = resp as? HTTPURLResponse,
+              http.statusCode == 200 else {
+            return nil
+        }
+        return String(data: data.prefix(512), encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func checkMJPEGEndpoint() async -> Bool {
+        guard let url = URL(string: "http://\(host):8192/") else { return false }
+        var request = URLRequest(url: url)
+        request.httpMethod = "HEAD"
+        request.timeoutInterval = 2.5
+        guard let (_, resp) = try? await session.data(for: request),
+              let http = resp as? HTTPURLResponse else {
+            return false
+        }
+        return (200...399).contains(http.statusCode)
+    }
+}
+
+public struct BWLiveCameraProbeResult: Equatable, Sendable {
+    public let firmwareResponse: String?
+    public let mjpegPort8192Reachable: Bool
+
+    public init(firmwareResponse: String?, mjpegPort8192Reachable: Bool) {
+        self.firmwareResponse = firmwareResponse
+        self.mjpegPort8192Reachable = mjpegPort8192Reachable
+    }
 }

@@ -47,22 +47,34 @@ struct StoredMediaRecord: Codable, Equatable, Identifiable {
     }
 }
 
-/// Persists downloaded glasses photos (and PhotosPicker imports) inside the app's
-/// Application Support directory so they stay accessible after disconnecting glasses Wi-Fi.
+struct VoiceConversationSession: Codable, Equatable, Identifiable {
+    let id: UUID
+    var title: String
+    let createdAt: Date
+    var updatedAt: Date
+    var turns: [BWGeminiChatTurn]
+}
+
+/// Persists downloaded glasses photos (and PhotosPicker imports) AND pure-voice Gemini
+/// conversation sessions inside the app's Application Support directory.
 @MainActor
 final class LocalMediaStore: ObservableObject {
     @Published private(set) var records: [StoredMediaRecord] = []
+    @Published private(set) var voiceSessions: [VoiceConversationSession] = []
 
     private let baseDirectory: URL
     private let indexURL: URL
+    private let voiceSessionsURL: URL
 
     init() {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         self.baseDirectory = appSupport.appendingPathComponent("BW1300MediaCache", isDirectory: true)
         self.indexURL = baseDirectory.appendingPathComponent("index.json")
+        self.voiceSessionsURL = baseDirectory.appendingPathComponent("voice_sessions.json")
         try? FileManager.default.createDirectory(at: baseDirectory, withIntermediateDirectories: true)
         loadIndex()
+        loadVoiceSessions()
     }
 
     func fileURL(for record: StoredMediaRecord) -> URL {
@@ -182,6 +194,39 @@ final class LocalMediaStore: ObservableObject {
         persistIndex()
     }
 
+    // MARK: - Voice Conversation Session Persistence
+
+    @discardableResult
+    func appendVoiceTurns(_ turns: [BWGeminiChatTurn], sessionID: UUID?) -> UUID {
+        let now = Date()
+        if let sid = sessionID, let idx = voiceSessions.firstIndex(where: { $0.id == sid }) {
+            voiceSessions[idx].turns.append(contentsOf: turns)
+            voiceSessions[idx].updatedAt = now
+            let updated = voiceSessions.remove(at: idx)
+            voiceSessions.insert(updated, at: 0)
+            persistVoiceSessions()
+            return sid
+        }
+
+        let firstUserText = turns.first(where: { $0.role == .user })?.text ?? "語音對話"
+        let title = String(firstUserText.prefix(24))
+        let newSession = VoiceConversationSession(
+            id: UUID(),
+            title: title,
+            createdAt: now,
+            updatedAt: now,
+            turns: turns
+        )
+        voiceSessions.insert(newSession, at: 0)
+        persistVoiceSessions()
+        return newSession.id
+    }
+
+    func deleteVoiceSession(id: UUID) {
+        voiceSessions.removeAll { $0.id == id }
+        persistVoiceSessions()
+    }
+
     private func loadIndex() {
         guard let data = try? Data(contentsOf: indexURL),
               let decoded = try? JSONDecoder().decode([StoredMediaRecord].self, from: data) else {
@@ -193,5 +238,18 @@ final class LocalMediaStore: ObservableObject {
     private func persistIndex() {
         guard let data = try? JSONEncoder().encode(records) else { return }
         try? data.write(to: indexURL, options: .atomic)
+    }
+
+    private func loadVoiceSessions() {
+        guard let data = try? Data(contentsOf: voiceSessionsURL),
+              let decoded = try? JSONDecoder().decode([VoiceConversationSession].self, from: data) else {
+            return
+        }
+        voiceSessions = decoded
+    }
+
+    private func persistVoiceSessions() {
+        guard let data = try? JSONEncoder().encode(voiceSessions) else { return }
+        try? data.write(to: voiceSessionsURL, options: .atomic)
     }
 }

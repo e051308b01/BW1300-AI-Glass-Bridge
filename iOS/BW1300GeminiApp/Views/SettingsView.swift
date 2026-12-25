@@ -165,6 +165,27 @@ private struct SettingsContent: View {
                 }
 
                 Section("開發者診斷") {
+                    Button {
+                        Task { await vm.runLiveCameraProbe() }
+                    } label: {
+                        HStack {
+                            Label("偵測眼鏡即時鏡頭能力（Live View）", systemImage: "eye")
+                            Spacer()
+                            if vm.isLiveLooking {
+                                ProgressView()
+                                    .controlSize(.small)
+                            }
+                        }
+                    }
+                    .disabled(vm.isLiveLooking)
+
+                    if let report = vm.liveCameraProbeReport {
+                        Text(report)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                    }
+
                     DisclosureGroup("BLE 即時封包紀錄（\(ble.eventLog.count)）", isExpanded: $showBLELog) {
                         if ble.eventLog.isEmpty {
                             Text("尚無 BLE 封包紀錄。")

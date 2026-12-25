@@ -39,10 +39,15 @@ final class BridgeViewModel: ObservableObject {
     @Published var isSavingToPhotos = false
     @Published var photoSaveFeedback: String?
 
-    // Pure voice/text Gemini assistant (no photo required)
+    // Pure voice/text Gemini assistant (no photo required, persisted in LocalMediaStore)
     @Published var showVoiceAssistant = false
+    @Published var activeVoiceSessionID: UUID?
     @Published var voiceChatHistory: [BWGeminiChatTurn] = []
     @Published var isVoiceAsking = false
+
+    // Experimental direct glasses live-view / remote shutter
+    @Published var isLiveLooking = false
+    @Published var liveCameraProbeReport: String?
 
     private var wifiPollTask: Task<Void, Never>?
 
@@ -436,7 +441,27 @@ final class BridgeViewModel: ObservableObject {
         }
     }
 
-    // MARK: - Pure Voice / Text Gemini Assistant (No Photo Required)
+    // MARK: - Pure Voice / Text Gemini Assistant (No Photo Required, Persisted)
+
+    func openVoiceSession(_ id: UUID) {
+        guard let session = mediaStore.voiceSessions.first(where: { $0.id == id }) else { return }
+        activeVoiceSessionID = session.id
+        voiceChatHistory = session.turns
+        lastErrorMessage = nil
+        showVoiceAssistant = true
+    }
+
+    func openVoiceAssistant(startFresh: Bool = false) {
+        lastErrorMessage = nil
+        if startFresh {
+            activeVoiceSessionID = nil
+            voiceChatHistory = []
+        } else if activeVoiceSessionID == nil, let latest = mediaStore.voiceSessions.first {
+            activeVoiceSessionID = latest.id
+            voiceChatHistory = latest.turns
+        }
+        showVoiceAssistant = true
+    }
 
     func askGeminiVoiceOnly(_ question: String) async {
         let trimmed = question.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -452,8 +477,13 @@ final class BridgeViewModel: ObservableObject {
                 question: trimmed,
                 history: voiceChatHistory
             )
-            voiceChatHistory.append(BWGeminiChatTurn(role: .user, text: trimmed))
-            voiceChatHistory.append(BWGeminiChatTurn(role: .model, text: reply))
+            let newTurns = [
+                BWGeminiChatTurn(role: .user, text: trimmed),
+                BWGeminiChatTurn(role: .model, text: reply)
+            ]
+            let sid = mediaStore.appendVoiceTurns(newTurns, sessionID: activeVoiceSessionID)
+            activeVoiceSessionID = sid
+            voiceChatHistory.append(contentsOf: newTurns)
             if autoSpeakAnswers {
                 voice.speak(reply)
             }
@@ -464,8 +494,82 @@ final class BridgeViewModel: ObservableObject {
 
     func clearVoiceChat() {
         voice.stopSpeaking()
+        activeVoiceSessionID = nil
         voiceChatHistory.removeAll()
         lastErrorMessage = nil
+    }
+
+    // MARK: - Experimental Direct Glasses Lens ("Look What's In Front Of Me")
+
+    func runLiveCameraProbe() async {
+        guard !isLiveLooking else { return }
+        isLiveLooking = true
+        defer { isLiveLooking = false }
+
+        let result = await novatek.probeLiveCameraCapabilities()
+        let fwText = result.firmwareResponse ?? "無回應（請確認已連上眼鏡 Wi-Fi）"
+        liveCameraProbeReport = """
+        MJPEG 即時串流 (:8192)：\(result.mjpegPort8192Reachable ? "可用 ✅" : "未開放 ❌")
+        韌體查詢 (cmd=3012)：\(fwText)
+        """
+    }
+
+    /// Tries to capture what is currently in front of the glasses without touching the glasses button:
+    /// 1) Grab a live MJPEG frame from :8192 if firmware supports live preview;
+    /// 2) Otherwise try Novatek remote shutter (cmd=1001) and pull the newly taken photo;
+    /// 3) Immediately send the frame + question to Gemini and read the answer into the glasses.
+    func lookThroughGlassesAndAskGemini(question: String = "請直接告訴我眼前看到什麼？用簡短口語說明。") async {
+        guard !isLiveLooking else { return }
+        isLiveLooking = true
+        lastErrorMessage = nil
+        pipelineStatus = "正在嘗試透過眼鏡鏡頭看眼前..."
+        defer { isLiveLooking = false }
+
+        do {
+            var capturedData: Data?
+            var captureSourceLabel = ""
+
+            // Strategy 1: Live MJPEG stream frame (zero SD card write!)
+            if let liveFrame = try? await novatek.grabMJPEGFrame(), liveFrame.count > 1024 {
+                capturedData = liveFrame
+                captureSourceLabel = "Live_\(Int(Date().timeIntervalSince1970)).jpg"
+            } else {
+                // Strategy 2: Novatek remote shutter (cmd=1001)
+                let beforeItems = try await novatek.fetchMediaList()
+                let beforePhotos = Set(beforeItems.filter { $0.kind == .photo }.map(\.remotePath))
+                let shutterXML = try await novatek.triggerRemoteShutter()
+                liveCameraProbeReport = "遠端快門 (cmd=1001) 回應：\(shutterXML)"
+
+                try? await Task.sleep(nanoseconds: 2_200_000_000)
+                let afterItems = try await novatek.fetchMediaList()
+                glassesItems = afterItems.reversed()
+                if let newest = afterItems.reversed().first(where: {
+                    $0.kind == .photo && !beforePhotos.contains($0.remotePath)
+                }) {
+                    let (data, evidence) = try await novatek.downloadMedia(newest)
+                    let record = try mediaStore.saveDownloadedPhoto(item: newest, data: data, evidence: evidence)
+                    await autoSaveToPhotosIfEnabled(record: record, data: data)
+                    openRecordInGemini(record.id)
+                    await askGemini(for: record.id, question: question)
+                    pipelineStatus = "已透過眼鏡遠端快門看到眼前並由 Gemini 回答！"
+                    return
+                } else {
+                    lastErrorMessage = "已送出遠端快門指令，但眼鏡未產生新照片（此版韌體可能不支援 Wi-Fi 遠端拍照或即時串流）。\n回應：\(shutterXML)"
+                    pipelineStatus = "此眼鏡韌體未開放遠端快門／即時串流"
+                    return
+                }
+            }
+
+            if let data = capturedData {
+                let record = try mediaStore.saveImportedPhoto(name: captureSourceLabel, data: data)
+                openRecordInGemini(record.id)
+                await askGemini(for: record.id, question: question)
+                pipelineStatus = "已從眼鏡即時畫面取得影像並由 Gemini 回答！"
+            }
+        } catch {
+            lastErrorMessage = "無法連上眼鏡鏡頭（請先連上眼鏡 Wi-Fi \(targetSSIDDisplay)）：\(error.localizedDescription)"
+            pipelineStatus = "無法透過眼鏡鏡頭取畫面"
+        }
     }
 
     // MARK: - Local Import, OCR & Gemini Actions
