@@ -39,6 +39,10 @@
 	<string>用於將從 BW1300 眼鏡下載的照片儲存至你的 iPhone 系統相簿。</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>用於將你的語音提問轉換為文字並送交 Gemini 回答。</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>audio</string>
+	</array>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>UISupportedInterfaceOrientations</key>

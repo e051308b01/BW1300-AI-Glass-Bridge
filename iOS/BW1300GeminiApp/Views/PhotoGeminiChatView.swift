@@ -458,6 +458,7 @@ private struct VoiceGeminiSheetContent: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var inputText = ""
+    @State private var continuousPocketMode = false
 
     private let starterPrompts = [
         "今天台灣天氣或穿搭建議？",
@@ -472,6 +473,8 @@ private struct VoiceGeminiSheetContent: View {
                 ScrollViewReader { proxy in
                     ScrollView {
                         VStack(spacing: 14) {
+                            siriTipBanner
+
                             if vm.voiceChatHistory.isEmpty {
                                 emptyStateHeader
                             } else {
@@ -544,6 +547,15 @@ private struct VoiceGeminiSheetContent: View {
             .background(Color(.systemGroupedBackground))
             .navigationTitle("語音問 Gemini")
             .navigationBarTitleDisplayMode(.inline)
+            .onAppear {
+                wireVoiceCallbacks()
+            }
+            .onDisappear {
+                continuousPocketMode = false
+                voice.onAutoCommitTranscript = nil
+                voice.onFinishSpeaking = nil
+                voice.stopListening()
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     if !vm.voiceChatHistory.isEmpty {
@@ -554,12 +566,27 @@ private struct VoiceGeminiSheetContent: View {
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("完成") {
+                        continuousPocketMode = false
                         voice.stopListening()
                         dismiss()
                     }
                 }
             }
         }
+    }
+
+    private var siriTipBanner: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "waveform.badge.mic")
+                .foregroundStyle(.indigo)
+            Text("鎖螢幕免開 App 也能直接喊：「嘿 Siri，問 BW1300 Gemini」")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 12))
     }
 
     private var emptyStateHeader: some View {
@@ -572,16 +599,16 @@ private struct VoiceGeminiSheetContent: View {
                     .font(.system(size: 30, weight: .semibold))
                     .foregroundStyle(Color.accentColor)
             }
-            .padding(.top, 12)
+            .padding(.top, 8)
 
             Text("免拍照，直接用語音問 Gemini")
                 .font(.headline)
 
-            Text("戴著 BW1300 眼鏡按下方大麥克風即可提問，回答會自動從眼鏡耳機念給你聽。")
+            Text("開啟下方「口袋免手持連聊」後，說完停頓 2 秒會自動送出、念完自動再聽下一句，手機鎖螢幕放口袋也能一路聊。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-                .padding(.horizontal, 16)
+                .padding(.horizontal, 12)
 
             VStack(spacing: 8) {
                 ForEach(starterPrompts, id: \.self) { prompt in
@@ -611,18 +638,46 @@ private struct VoiceGeminiSheetContent: View {
 
     private var voiceControlDeck: some View {
         VStack(spacing: 10) {
+            Toggle(isOn: $continuousPocketMode) {
+                HStack(spacing: 6) {
+                    Image(systemName: "infinity")
+                        .foregroundStyle(continuousPocketMode ? .green : .secondary)
+                    Text("口袋免手持連聊（停頓 2 秒自動送出＋播完自動再聽）")
+                        .font(.caption.weight(.medium))
+                }
+            }
+            .tint(.green)
+            .padding(.horizontal, 16)
+            .padding(.top, 10)
+            .onChange(of: continuousPocketMode) { _, enabled in
+                if enabled {
+                    wireVoiceCallbacks()
+                    if !voice.isListening && !voice.isSpeaking && !vm.isVoiceAsking {
+                        Task {
+                            do {
+                                try await voice.startListening(autoSendOnSilence: true)
+                            } catch {
+                                continuousPocketMode = false
+                                vm.lastErrorMessage = error.localizedDescription
+                            }
+                        }
+                    }
+                } else {
+                    voice.stopListening()
+                }
+            }
+
             if voice.isListening {
                 HStack(spacing: 8) {
                     Circle()
                         .fill(.red)
                         .frame(width: 8, height: 8)
-                    Text(voice.liveTranscript.isEmpty ? "正在透過麥克風聆聽..." : voice.liveTranscript)
+                    Text(voice.liveTranscript.isEmpty ? voice.statusText : voice.liveTranscript)
                         .font(.subheadline)
                         .lineLimit(3)
                     Spacer()
                 }
                 .padding(.horizontal, 16)
-                .padding(.top, 10)
             }
 
             HStack(spacing: 14) {
@@ -659,7 +714,6 @@ private struct VoiceGeminiSheetContent: View {
                 .disabled(vm.isVoiceAsking)
             }
             .padding(.horizontal, 16)
-            .padding(.top, voice.isListening ? 2 : 12)
 
             HStack(spacing: 8) {
                 TextField("也可以直接打字問 Gemini...", text: $inputText)
@@ -684,6 +738,22 @@ private struct VoiceGeminiSheetContent: View {
         .background(.ultraThinMaterial)
     }
 
+    private func wireVoiceCallbacks() {
+        voice.onAutoCommitTranscript = { spoken in
+            Task {
+                await vm.askGeminiVoiceOnly(spoken)
+            }
+        }
+        voice.onFinishSpeaking = {
+            guard continuousPocketMode, !vm.isVoiceAsking else { return }
+            Task {
+                try? await Task.sleep(nanoseconds: 650_000_000)
+                guard continuousPocketMode, !voice.isListening, !voice.isSpeaking, !vm.isVoiceAsking else { return }
+                try? await voice.startListening(autoSendOnSilence: true)
+            }
+        }
+    }
+
     private func toggleVoiceAsk() {
         if voice.isListening {
             let spoken = voice.stopListening()
@@ -691,9 +761,10 @@ private struct VoiceGeminiSheetContent: View {
                 Task { await vm.askGeminiVoiceOnly(spoken) }
             }
         } else {
+            wireVoiceCallbacks()
             Task {
                 do {
-                    try await voice.startListening()
+                    try await voice.startListening(autoSendOnSilence: continuousPocketMode)
                 } catch {
                     vm.lastErrorMessage = error.localizedDescription
                 }

@@ -227,6 +227,41 @@ final class LocalMediaStore: ObservableObject {
         persistVoiceSessions()
     }
 
+    func reloadVoiceSessions() {
+        loadVoiceSessions()
+    }
+
+    /// Thread-safe helper used by background Siri AppIntents (`AskGeminiIntent`) so voice Q&A
+    /// performed while the screen is locked appears inside the app's Voice History tab.
+    nonisolated static func appendVoiceTurnsToDisk(_ turns: [BWGeminiChatTurn]) {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let dir = appSupport.appendingPathComponent("BW1300MediaCache", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent("voice_sessions.json")
+
+        var existing: [VoiceConversationSession] = []
+        if let data = try? Data(contentsOf: url),
+           let decoded = try? JSONDecoder().decode([VoiceConversationSession].self, from: data) {
+            existing = decoded
+        }
+
+        let now = Date()
+        let firstUserText = turns.first(where: { $0.role == .user })?.text ?? "Siri 語音提問"
+        let title = "Siri：" + String(firstUserText.prefix(20))
+        let session = VoiceConversationSession(
+            id: UUID(),
+            title: title,
+            createdAt: now,
+            updatedAt: now,
+            turns: turns
+        )
+        existing.insert(session, at: 0)
+        if let encoded = try? JSONEncoder().encode(existing) {
+            try? encoded.write(to: url, options: .atomic)
+        }
+    }
+
     private func loadIndex() {
         guard let data = try? Data(contentsOf: indexURL),
               let decoded = try? JSONDecoder().decode([StoredMediaRecord].self, from: data) else {

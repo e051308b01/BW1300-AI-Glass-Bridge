@@ -104,6 +104,22 @@ private struct SettingsContent: View {
                 }
 
                 Section {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("鎖螢幕免開 App 直接說：")
+                            .font(.subheadline.weight(.semibold))
+                        Text("「嘿 Siri，問 BW1300 Gemini」")
+                            .font(.subheadline.monospaced())
+                            .foregroundStyle(.tint)
+                        Text("想要更短的口令？打開 iPhone「捷徑」App → 右上角 + → 搜尋並加入「問 Gemini」→ 將捷徑名稱改成「問問」或「問 Gemini」，之後直接喊「嘿 Siri，問 Gemini」就能免碰手機對話！")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 4)
+                } header: {
+                    Text("Siri 免開畫面語音（鎖螢幕可用）")
+                }
+
+                Section {
                     Toggle("啟用全自動 Wi-Fi 切換（需付費開發者帳號）", isOn: $vm.useHotspotAutoJoin)
 
                     if vm.useHotspotAutoJoin {

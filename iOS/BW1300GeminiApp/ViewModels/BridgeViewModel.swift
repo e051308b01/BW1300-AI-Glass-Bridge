@@ -153,6 +153,7 @@ final class BridgeViewModel: ObservableObject {
 
     /// Called whenever user switches back from iOS Wi-Fi Settings (or opens the app).
     func handleAppBecameActive() async {
+        mediaStore.reloadVoiceSessions()
         // Silently probe 192.168.1.254 with short timeout to detect glasses Wi-Fi automatically.
         let quickProbeClient = makeQuickProbeClient()
         if let items = try? await quickProbeClient.fetchMediaList() {

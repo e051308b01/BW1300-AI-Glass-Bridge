@@ -20,7 +20,8 @@ enum VoiceAssistantError: Error, LocalizedError {
 }
 
 /// Bluetooth-aware voice input (SFSpeechRecognizer) and TTS playback (AVSpeechSynthesizer).
-/// Routes audio through standard iOS HFP/A2DP so BW1300 glasses mic & speakers work automatically.
+/// Routes audio through standard iOS HFP/A2DP so BW1300 glasses mic & speakers work automatically,
+/// including hands-free silence auto-send and continuous pocket conversation mode.
 @MainActor
 final class VoiceAssistantService: NSObject, ObservableObject {
     @Published var isListening = false
@@ -28,18 +29,25 @@ final class VoiceAssistantService: NSObject, ObservableObject {
     @Published var liveTranscript = ""
     @Published var statusText = ""
 
+    /// Called automatically after ~2.2s of silence when `startListening(autoSendOnSilence: true)` is active.
+    var onAutoCommitTranscript: (@MainActor (String) -> Void)?
+    /// Called when TTS finishes reading a reply aloud (used for continuous hands-free loop).
+    var onFinishSpeaking: (@MainActor () -> Void)?
+
     private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "zh-TW"))
     private let synthesizer = AVSpeechSynthesizer()
     private let audioEngine = AVAudioEngine()
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recognitionTask: SFSpeechRecognitionTask?
+    private var silenceTimerTask: Task<Void, Never>?
+    private var autoSendEnabled = false
 
     override init() {
         super.init()
         synthesizer.delegate = self
     }
 
-    func startListening() async throws {
+    func startListening(autoSendOnSilence: Bool = false) async throws {
         stopSpeaking()
         stopListening()
 
@@ -64,9 +72,12 @@ final class VoiceAssistantService: NSObject, ObservableObject {
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
         recognitionRequest = request
+        autoSendEnabled = autoSendOnSilence
         liveTranscript = ""
         isListening = true
-        statusText = "正在聆聽（支援眼鏡藍牙麥克風）..."
+        statusText = autoSendOnSilence
+            ? "口袋連聊聆聽中（說完停頓 2 秒自動送出）..."
+            : "正在聆聽（支援眼鏡藍牙麥克風）..."
 
         let inputNode = audioEngine.inputNode
         let format = inputNode.outputFormat(forBus: 0)
@@ -82,20 +93,44 @@ final class VoiceAssistantService: NSObject, ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self = self else { return }
                 if let result = result {
-                    self.liveTranscript = result.bestTranscription.formattedString
+                    let text = result.bestTranscription.formattedString
+                    self.liveTranscript = text
+                    if self.autoSendEnabled, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        self.scheduleSilenceAutoCommit()
+                    }
                     if result.isFinal {
-                        self.stopListening()
+                        let committed = self.stopListening()
+                        if self.autoSendEnabled, !committed.isEmpty {
+                            self.onAutoCommitTranscript?(committed)
+                        }
                     }
                 }
-                if error != nil {
-                    self.stopListening()
+                if error != nil, self.isListening {
+                    let committed = self.stopListening()
+                    if self.autoSendEnabled, !committed.isEmpty {
+                        self.onAutoCommitTranscript?(committed)
+                    }
                 }
+            }
+        }
+    }
+
+    private func scheduleSilenceAutoCommit() {
+        silenceTimerTask?.cancel()
+        silenceTimerTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 2_200_000_000)
+            guard let self = self, !Task.isCancelled, self.isListening, self.autoSendEnabled else { return }
+            let committed = self.stopListening()
+            if !committed.isEmpty {
+                self.onAutoCommitTranscript?(committed)
             }
         }
     }
 
     @discardableResult
     func stopListening() -> String {
+        silenceTimerTask?.cancel()
+        silenceTimerTask = nil
         if audioEngine.isRunning {
             audioEngine.stop()
             audioEngine.inputNode.removeTap(onBus: 0)
@@ -149,6 +184,7 @@ extension VoiceAssistantService: AVSpeechSynthesizerDelegate {
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
         Task { @MainActor in
             self.isSpeaking = false
+            self.onFinishSpeaking?()
         }
     }
 
