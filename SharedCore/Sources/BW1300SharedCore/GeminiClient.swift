@@ -4,7 +4,7 @@ import FoundationNetworking
 #endif
 
 public struct BWGeminiConfiguration: Equatable, Sendable {
-    public static let defaultModel = "gemini-2.5-flash"
+    public static let defaultModel = "gemini-3.5-flash-lite"
     public static let defaultBaseURL = URL(string: "https://generativelanguage.googleapis.com/v1beta")!
     public static let defaultSystemInstruction = """
     你是使用者的智慧眼鏡（BW1300）隨身 AI 助理。請使用繁體中文回答，語氣自然簡潔，適合手機閱讀或語音播報。

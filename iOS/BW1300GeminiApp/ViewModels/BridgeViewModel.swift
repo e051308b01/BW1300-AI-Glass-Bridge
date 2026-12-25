@@ -58,7 +58,12 @@ final class BridgeViewModel: ObservableObject {
         let d = UserDefaults.standard
         self.bleDevicePrefix = d.string(forKey: "bw1300.ios.blePrefix") ?? BW1300BLEConstants.defaultDevicePrefix
         self.fallbackSSID = d.string(forKey: "bw1300.ios.fallbackSSID") ?? "DH-wI-b294"
-        self.geminiModel = d.string(forKey: "bw1300.ios.geminiModel") ?? BWGeminiConfiguration.defaultModel
+        let savedModel = d.string(forKey: "bw1300.ios.geminiModel")
+        if let savedModel, !["gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.5-pro"].contains(savedModel) {
+            self.geminiModel = savedModel
+        } else {
+            self.geminiModel = BWGeminiConfiguration.defaultModel
+        }
         self.geminiSystemPrompt = d.string(forKey: "bw1300.ios.geminiSystemPrompt")
             ?? BWGeminiConfiguration.defaultSystemInstruction
         self.autoLeaveWiFiAfterSync = d.object(forKey: "bw1300.ios.autoLeaveWiFi") as? Bool ?? true

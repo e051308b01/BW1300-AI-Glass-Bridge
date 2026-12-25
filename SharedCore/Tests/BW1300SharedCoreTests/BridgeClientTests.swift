@@ -47,12 +47,12 @@ final class BridgeClientTests: XCTestCase {
 
     func testGeminiEndpointAndResponseParsing() throws {
         let client = BWGeminiClient(
-            configuration: BWGeminiConfiguration(apiKey: "test-key", model: "gemini-2.5-flash")
+            configuration: BWGeminiConfiguration(apiKey: "test-key", model: "gemini-3.5-flash-lite")
         )
         let url = try client.endpointURL()
         XCTAssertEqual(
             url.absoluteString,
-            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent"
         )
 
         let badClient = BWGeminiClient(
