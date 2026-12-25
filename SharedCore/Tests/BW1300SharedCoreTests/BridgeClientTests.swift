@@ -31,6 +31,14 @@ final class BridgeClientTests: XCTestCase {
         ssidPacket.append(checksum)
         let ssidFrame = try BWBLECodec.decode(Data(ssidPacket))
         XCTAssertEqual(BWBLECodec.parseEvent(from: ssidFrame), .wifiSSID("DH-wI-b294"))
+
+        // Hardware-observed 0x53 battery push: charging=1, percent=5%
+        let pushPacket = Data([0xAC, 0x55, 0x00, 0x04, 0x53, 0x01, 0x05, 0x59])
+        let pushFrame = try BWBLECodec.decode(pushPacket)
+        XCTAssertEqual(
+            BWBLECodec.parseEvent(from: pushFrame),
+            .batteryPush(BWBatteryReading(percent: 5, isChargingCandidate: true, rawPayload: Data([0x01, 0x05])))
+        )
     }
 
     func testNovatekMediaURLMapping() throws {

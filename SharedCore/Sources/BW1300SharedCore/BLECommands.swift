@@ -21,8 +21,10 @@ public struct BWBatteryReading: Codable, Equatable, Sendable {
 
 public enum BWBLEEvent: Equatable, Sendable {
     case battery(BWBatteryReading)
+    case batteryPush(BWBatteryReading)
     case wifiWakeAck(Data)
     case wifiSSID(String)
+    case wifiStatus45(Data)
     case privateEvent53(Data)
     case deviceInfo(Data)
     case unknown(command: UInt8, payload: Data)
@@ -75,7 +77,20 @@ public extension BWBLECodec {
         case 0x39:
             return .wifiWakeAck(frame.payload)
 
+        case 0x45:
+            return .wifiStatus45(frame.payload)
+
         case 0x53:
+            // Verified on hardware: [chargingFlag (0/1), batteryPercent (UInt8 0..100)]
+            if bytes.count == 2, bytes[0] <= 1, bytes[1] <= 100 {
+                return .batteryPush(
+                    BWBatteryReading(
+                        percent: Int(bytes[1]),
+                        isChargingCandidate: bytes[0] == 1,
+                        rawPayload: frame.payload
+                    )
+                )
+            }
             return .privateEvent53(frame.payload)
 
         case 0x55:

@@ -251,9 +251,15 @@ final class GlassesBLEManager: NSObject, ObservableObject {
         switch event {
         case .battery(let reading):
             battery = reading
-            let chargeLabel = reading.isChargingCandidate ? "充電中(候選)" : "未充電"
+            let chargeLabel = reading.isChargingCandidate ? "充電中" : "未充電"
             statusText = "眼鏡電量 \(reading.percent)%（\(chargeLabel)）"
             appendLog(direction: "RX", summary: "電量 0x17: \(reading.percent)% (\(chargeLabel))", rawHex: rawHex)
+
+        case .batteryPush(let reading):
+            battery = reading
+            let chargeLabel = reading.isChargingCandidate ? "充電中" : "未充電"
+            statusText = "眼鏡即時電量 \(reading.percent)%（\(chargeLabel)）"
+            appendLog(direction: "RX", summary: "電量自動推播 0x53: \(reading.percent)% (\(chargeLabel))", rawHex: rawHex)
 
         case .wifiWakeAck:
             statusText = "眼鏡已確認開啟 Wi-Fi，等待回報 SSID..."
@@ -266,6 +272,15 @@ final class GlassesBLEManager: NSObject, ObservableObject {
             if let pending = ssidContinuation {
                 ssidContinuation = nil
                 pending.resume(returning: ssid)
+            }
+
+        case .wifiStatus45(let payload):
+            let allZero = !payload.isEmpty && payload.allSatisfy { $0 == 0 }
+            if allZero {
+                statusText = "眼鏡回傳 0x45 全零（電量過低或充電中時通常無法開啟 Wi-Fi）"
+                appendLog(direction: "RX", summary: "Wi-Fi 狀態 0x45（全零：可能電量過低或充電中）", rawHex: rawHex)
+            } else {
+                appendLog(direction: "RX", summary: "Wi-Fi 狀態 0x45 (\(payload.count) bytes)", rawHex: rawHex)
             }
 
         case .privateEvent53:
