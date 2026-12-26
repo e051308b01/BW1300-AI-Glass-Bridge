@@ -519,8 +519,8 @@ private struct GlassesSyncDashboard: View {
                         }
                         Text(
                             explorer.totalExploredCells > 0
-                                ? String(format: "已解鎖 %d 格 · 累計 %.2f km", explorer.totalExploredCells, explorer.combinedDistanceKm)
-                                : "記錄足跡、解鎖區域與 AI 探索任務"
+                                ? "與\(vm.viveeState.displayName)解鎖 \(explorer.totalExploredCells) 格 · \(String(format: "%.2f", explorer.combinedDistanceKm)) km"
+                                : "帶\(vm.viveeState.displayName)一起探索解鎖區域"
                         )
                         .font(.footnote)
                         .foregroundStyle(.secondary)

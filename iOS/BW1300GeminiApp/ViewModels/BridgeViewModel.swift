@@ -11,6 +11,13 @@ enum AppTab: Hashable {
     case settings
 }
 
+enum PetTabMode: String, CaseIterable, Identifiable {
+    case companion
+    case explorer
+
+    var id: String { rawValue }
+}
+
 enum SyncStage: Equatable {
     case idle
     case wakingWiFi
@@ -111,6 +118,7 @@ final class BridgeViewModel: ObservableObject {
     @Published var livePreviewUsePhoneCamera = false
 
     // R9 MapKit Explorer UI state
+    @Published var petSubMode: PetTabMode = .companion
     @Published var showExplorerMap = false
     @Published var explorerAIMission: String?
     @Published var isExplorerAIThinking = false
@@ -253,6 +261,16 @@ final class BridgeViewModel: ObservableObject {
         ble.onUnsolicitedBLEPhoto = { [weak self] jpegData in
             Task { @MainActor [weak self] in
                 await self?.handleUnsolicitedGlassesBLEPhoto(jpegData)
+            }
+        }
+
+        explorer.onNewCellUnlocked = { [weak self] totalCells in
+            guard let self else { return }
+            self.viveeState.affinity += 1
+            if totalCells == 1 || totalCells % 5 == 0 {
+                self.viveeHeartBurstID += 1
+                self.viveeBubble = "我們一起解鎖了第 \(totalCells) 個新區域！繼續走走看吧。"
+                self.setVIVEETemporaryMood(.happy, durationSeconds: 3.0)
             }
         }
 
@@ -2109,62 +2127,88 @@ final class BridgeViewModel: ObservableObject {
         }
     }
 
-    // MARK: - R9 MapKit Explorer Integration
+    // MARK: - R9 MapKit Explorer Integration (Linked with Pocket Companion)
 
-    func openExplorerMap() {
-        showExplorerMap = true
+    func openExplorerMap(fullScreen: Bool = false) {
+        if fullScreen {
+            showExplorerMap = true
+        } else {
+            selectedTab = .pet
+            petSubMode = .explorer
+        }
         explorer.requestLocationAccess()
     }
 
-    /// Asks Gemini for a fun, safe public-route exploration mini-mission or local trivia
+    func startExploringWithCompanion() {
+        explorer.startExploring()
+        if explorer.trackingState == .recording {
+            let line = "出發囉！我會跟著你一起記錄今天的足跡，看到有趣的東西隨時拍給我看。"
+            viveeBubble = line
+            setVIVEETemporaryMood(.happy, durationSeconds: 3.5)
+        }
+    }
+
+    /// Asks the active Pocket Companion for a fun, safe public-route exploration mini-mission or local trivia
     /// using ONLY the reverse-geocoded neighborhood label (never uploading raw GPS track history).
     func askGeminiExplorerMission() async {
         guard !isExplorerAIThinking else { return }
         isExplorerAIThinking = true
+        viveeMood = .think
         defer { isExplorerAIThinking = false }
 
         let place = await explorer.resolveCurrentPlaceName()
         guard let place, !place.isEmpty else {
-            explorerAIMission = "尚未取得目前位置，請先確認已開啟定位權限並等待定位完成。"
+            let msg = "還沒抓到現在的位置，確認定位有開後再叫我出任務喔！"
+            explorerAIMission = msg
+            viveeBubble = msg
+            viveeMood = .normal
             return
         }
 
         do {
-            let client = try makeGeminiClient(preferCellular: false, visionMode: nil, forceDisableGoogleSearch: false)
-            let prompt = "我現在在「\(place)」附近散步探索。請用輕鬆有趣的繁體中文（2～3 句話），給一個安全且在公開街道／公園就能完成的小觀察任務或在地小知識，讓我邊走邊用眼鏡或手機拍下有趣畫面。"
+            let client = try makeVIVEEClient(includeMemories: false)
+            let prompt = "我們現在一起在「\(place)」附近散步探索。請用你目前的角色語氣與自然繁體中文（2～3 句話，不要稱呼主人），提出一個安全且在公開街道或公園就能完成的小觀察任務，或分享一個在地小趣聞，陪我邊走邊看風景。"
             let reply = try await client.ask(imageData: nil, question: prompt, history: [])
             explorerAIMission = reply
+            viveeBubble = reply
             if autoSpeakAnswers {
+                viveeMood = .speak
                 voice.speak(reply, pitchMultiplier: viveeState.persona.pitch)
+            } else {
+                setVIVEETemporaryMood(.happy, durationSeconds: 3.5)
             }
         } catch {
-            explorerAIMission = friendlyGeminiError(error)
+            let errText = friendlyGeminiError(error)
+            explorerAIMission = errText
+            viveeMood = .normal
         }
     }
 
-    /// Snaps a photo from Explorer Map, saves it to local media store, generates a brief travel-journal caption,
-    /// and pins it onto the MapKit Explorer map at the user's current GPS position.
-    func captureExplorerPhotoPin(_ jpegData: Data) async {
+    /// Snaps a photo from Explorer Map (iPhone camera or BW1300 glasses), saves it locally,
+    /// generates a brief companion travel-journal reaction in persona voice, and pins it at current GPS.
+    func captureExplorerPhotoPin(_ jpegData: Data, sourceLabel: String = "手機") async {
         guard jpegData.count > 1024 else { return }
         isExplorerAIThinking = true
+        viveeMood = .think
         defer { isExplorerAIThinking = false }
 
         let stamp = Int(Date().timeIntervalSince1970)
         guard let record = try? mediaStore.saveImportedPhoto(name: "Explorer_\(stamp).jpg", data: jpegData) else {
             explorer.statusMessage = "照片儲存失敗，請重試。"
+            viveeMood = .normal
             return
         }
         await autoSaveToPhotosIfEnabled(record: record, data: jpegData)
 
         let place = await explorer.resolveCurrentPlaceName() ?? "探索足跡"
-        var caption = "在此處拍下的探索畫面"
-        if let client = try? makeGeminiClient(preferCellular: false, visionMode: nil, forceDisableGoogleSearch: true) {
-            let prompt = "我在「\(place)」探索時拍下這張照片，請用 1～2 句溫暖精煉的繁體中文旅遊日記口吻記錄眼前畫面。"
+        var caption = "我們在這裡留下的探索畫面！"
+        if let client = try? makeVIVEEClient(includeMemories: false) {
+            let prompt = "我們正在「\(place)」一起探索，我剛用\(sourceLabel)拍下眼前的畫面。請用你目前的角色語氣（1～2 句自然繁體中文，不要稱呼主人），記錄我們一起看到的風景或小發現。"
             if let reply = try? await client.ask(imageData: jpegData, question: prompt, history: []) {
                 caption = reply
                 mediaStore.appendChatTurns(
                     [
-                        BWGeminiChatTurn(role: .user, text: "（探索足跡・\(place)）"),
+                        BWGeminiChatTurn(role: .user, text: "（和\(viveeState.displayName)探索・\(place)）"),
                         BWGeminiChatTurn(role: .model, text: reply)
                     ],
                     for: record.id
@@ -2176,12 +2220,37 @@ final class BridgeViewModel: ObservableObject {
             title: place,
             note: caption,
             photoRecordID: record.id,
-            symbolName: "camera.circle.fill"
+            symbolName: sourceLabel == "眼鏡" ? "eyeglasses" : "camera.circle.fill"
         )
         explorerAIMission = caption
-        viveeState.affinity += 2
+        viveeBubble = caption
+        viveeState.affinity += 3
+        viveeHeartBurstID += 1
         if autoSpeakAnswers {
+            viveeMood = .speak
             voice.speak(caption, pitchMultiplier: viveeState.persona.pitch)
+        } else {
+            setVIVEETemporaryMood(.happy, durationSeconds: 3.5)
+        }
+    }
+
+    /// Captures a photo directly through BW1300 BLE glasses while exploring and pins it on the map.
+    func captureExplorerGlassesPhotoPin() async {
+        guard !isCapturingBLEPhoto, !isExplorerAIThinking else { return }
+        isCapturingBLEPhoto = true
+        viveeMood = .think
+        explorer.statusMessage = "正在透過眼鏡拍下眼前足跡…"
+        defer { isCapturingBLEPhoto = false }
+
+        do {
+            if !ble.isConnected {
+                try await ble.connectAndWait(namePrefix: bleDevicePrefix, timeout: 10)
+            }
+            let jpegData = try await ble.capturePhotoViaBLE(timeout: 22)
+            await captureExplorerPhotoPin(jpegData, sourceLabel: "眼鏡")
+        } catch {
+            explorer.statusMessage = error.localizedDescription
+            viveeMood = .normal
         }
     }
 

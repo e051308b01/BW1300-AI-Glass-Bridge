@@ -781,6 +781,9 @@ final class ExplorerLocationManager: NSObject, ObservableObject, CLLocationManag
     @Published private(set) var totalDistanceMeters: Double = 0
     @Published var statusMessage: String?
 
+    /// Fired whenever the user unlocks a brand-new ~100 m geographic cell (passes new total cell count).
+    var onNewCellUnlocked: ((Int) -> Void)?
+
     private let locationManager = CLLocationManager()
     private var exploredCellSet: Set<ExplorerCellID> = []
     private var activeStartDate: Date?
@@ -1039,6 +1042,7 @@ final class ExplorerLocationManager: NSObject, ObservableObject, CLLocationManag
             if trackingState == .recording {
                 activeUnlockedCells += 1
             }
+            onNewCellUnlocked?(exploredCellSet.count)
         }
     }
 
