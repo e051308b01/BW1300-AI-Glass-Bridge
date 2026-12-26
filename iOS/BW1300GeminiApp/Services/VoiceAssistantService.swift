@@ -1000,8 +1000,37 @@ private final class LiveAudioResampler {
     }
 }
 
+private final class LiveURLSessionDelegate: NSObject, URLSessionWebSocketDelegate {
+    var onOpen: (() -> Void)?
+    var onClose: ((URLSessionWebSocketTask.CloseCode, Data?) -> Void)?
+    var onCompleteWithError: ((Error) -> Void)?
+
+    func urlSession(
+        _ session: URLSession,
+        webSocketTask: URLSessionWebSocketTask,
+        didOpenWithProtocol protocol: String?
+    ) {
+        onOpen?()
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        webSocketTask: URLSessionWebSocketTask,
+        didCloseWith closeCode: URLSessionWebSocketTask.CloseCode,
+        reason: Data?
+    ) {
+        onClose?(closeCode, reason)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if let error {
+            onCompleteWithError?(error)
+        }
+    }
+}
+
 /// Real-time full-duplex audio conversation engine backed by Google Gemini Live API (`BidiGenerateContent` WebSocket).
-/// Uses `NWConnection` + `NWProtocolWebSocket` so it can pin to 4G/5G cellular while iPhone stays on glasses Wi-Fi.
+/// Uses standard `URLSessionWebSocketTask` on normal Wi-Fi/5G and `NWConnection` (.cellular) when on glasses Wi-Fi.
 @MainActor
 final class GeminiLiveVoiceEngine: ObservableObject {
     static let defaultModel = "gemini-live-1"
@@ -1035,7 +1064,10 @@ final class GeminiLiveVoiceEngine: ObservableObject {
         interleaved: false
     )!
 
-    private var connection: NWConnection?
+    private var urlSession: URLSession?
+    private var urlSessionDelegate: LiveURLSessionDelegate?
+    private var wsTask: URLSessionWebSocketTask?
+    private var nwConnection: NWConnection?
     private var sessionID: Int = 0
     private var setupCompleted = false
     private var audioGraphAttached = false
@@ -1110,7 +1142,7 @@ final class GeminiLiveVoiceEngine: ObservableObject {
         activePreferCellular = preferCellular
         reconnectAttempts = 0
 
-        await openConnection(resumingWith: resumptionHandle)
+        await openConnection(resumingWith: resumptionHandle, forceStandardSession: false)
     }
 
     func disconnect(userInitiated: Bool = true, clearHistoryHandle: Bool = true) {
@@ -1124,11 +1156,7 @@ final class GeminiLiveVoiceEngine: ObservableObject {
 
         resampler.reset()
         teardownAudioEngine(deactivateSession: true)
-
-        if let conn = connection {
-            connection = nil
-            sendCloseAndCancel(conn)
-        }
+        closeActiveTransport()
 
         setupCompleted = false
         isConnecting = false
@@ -1171,7 +1199,7 @@ final class GeminiLiveVoiceEngine: ObservableObject {
 
     func sendText(_ text: String) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard isConnected, setupCompleted, !trimmed.isEmpty, let conn = connection else { return }
+        guard isConnected, setupCompleted, !trimmed.isEmpty else { return }
         interruptModelPlayback()
         if !liveUserTranscript.isEmpty {
             liveUserTranscript += " "
@@ -1182,7 +1210,7 @@ final class GeminiLiveVoiceEngine: ObservableObject {
                 "text": trimmed
             ]
         ]
-        sendJSON(payload, on: conn)
+        sendJSON(payload)
     }
 
     func resetSessionMemory() {
@@ -1193,7 +1221,7 @@ final class GeminiLiveVoiceEngine: ObservableObject {
 
     // MARK: - WebSocket Connection Lifecycle
 
-    private func openConnection(resumingWith handle: String?) async {
+    private func openConnection(resumingWith handle: String?, forceStandardSession: Bool) async {
         sessionID += 1
         let sid = sessionID
         setupCompleted = false
@@ -1224,19 +1252,6 @@ final class GeminiLiveVoiceEngine: ObservableObject {
             return
         }
 
-        let wsOptions = NWProtocolWebSocket.Options()
-        wsOptions.autoReplyPing = true
-        wsOptions.maximumMessageSize = 16 * 1024 * 1024
-
-        let params = NWParameters.tls
-        params.defaultProtocolStack.applicationProtocols.insert(wsOptions, at: 0)
-        if activePreferCellular {
-            params.requiredInterfaceType = .cellular
-        }
-
-        let conn = NWConnection(to: .url(url), using: params)
-        self.connection = conn
-
         setupTimeoutTask?.cancel()
         setupTimeoutTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 14_000_000_000)
@@ -1248,23 +1263,137 @@ final class GeminiLiveVoiceEngine: ObservableObject {
             )
         }
 
+        if activePreferCellular && !forceStandardSession {
+            openCellularNWWebSocket(url: url, sid: sid, handle: handle)
+        } else {
+            openStandardURLSessionWebSocket(url: url, sid: sid, handle: handle)
+        }
+    }
+
+    private func openStandardURLSessionWebSocket(url: URL, sid: Int, handle: String?) {
+        closeActiveTransport()
+
+        let delegate = LiveURLSessionDelegate()
+        delegate.onOpen = { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.sessionID == sid else { return }
+                self.statusText = "已建立通道，正在初始化語音模型..."
+                self.sendSetupMessage(resumptionHandle: handle)
+            }
+        }
+        delegate.onClose = { [weak self] closeCode, reasonData in
+            let reason = Self.decodeCloseReason(reasonData)
+            Task { @MainActor [weak self] in
+                guard let self, self.sessionID == sid else { return }
+                self.handleServerClose(sid: sid, codeDesc: "\(closeCode.rawValue)", reason: reason)
+            }
+        }
+        delegate.onCompleteWithError = { [weak self] error in
+            Task { @MainActor [weak self] in
+                guard let self, self.sessionID == sid else { return }
+                let nsErr = error as NSError
+                if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled { return }
+                self.handleConnectionFailure(
+                    sid: sid,
+                    message: "網路連線失敗：\(error.localizedDescription)",
+                    allowAutoResume: self.setupCompleted
+                )
+            }
+        }
+
+        let config = URLSessionConfiguration.default
+        config.waitsForConnectivity = false
+        config.timeoutIntervalForRequest = 14
+        let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+        let task = session.webSocketTask(with: url)
+        task.maximumMessageSize = 16 * 1024 * 1024
+
+        self.urlSessionDelegate = delegate
+        self.urlSession = session
+        self.wsTask = task
+
+        task.resume()
+        receiveNextURLSessionMessage(on: task, sid: sid)
+    }
+
+    private func receiveNextURLSessionMessage(on task: URLSessionWebSocketTask, sid: Int) {
+        task.receive { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .success(let message):
+                let payloadData: Data?
+                switch message {
+                case .string(let text):
+                    payloadData = text.data(using: .utf8)
+                case .data(let data):
+                    payloadData = data
+                @unknown default:
+                    payloadData = nil
+                }
+                Task { @MainActor [weak self] in
+                    guard let self, self.sessionID == sid, self.wsTask === task else { return }
+                    if let payloadData, !payloadData.isEmpty {
+                        self.handleServerJSON(payloadData, sid: sid)
+                    }
+                    if self.sessionID == sid, self.wsTask === task {
+                        self.receiveNextURLSessionMessage(on: task, sid: sid)
+                    }
+                }
+            case .failure(let error):
+                Task { @MainActor [weak self] in
+                    guard let self, self.sessionID == sid, self.wsTask === task else { return }
+                    let nsErr = error as NSError
+                    if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled { return }
+                    // Give delegate's didCloseWith a tiny moment to surface the exact server close reason if present.
+                    try? await Task.sleep(nanoseconds: 120_000_000)
+                    guard self.sessionID == sid, self.wsTask === task else { return }
+                    self.handleConnectionFailure(
+                        sid: sid,
+                        message: "即時語音連線中斷：\(error.localizedDescription)",
+                        allowAutoResume: self.setupCompleted
+                    )
+                }
+            }
+        }
+    }
+
+    private func openCellularNWWebSocket(url: URL, sid: Int, handle: String?) {
+        closeActiveTransport()
+
+        let wsOptions = NWProtocolWebSocket.Options()
+        wsOptions.autoReplyPing = true
+        wsOptions.maximumMessageSize = 16 * 1024 * 1024
+
+        let params = NWParameters.tls
+        params.defaultProtocolStack.applicationProtocols.insert(wsOptions, at: 0)
+        params.requiredInterfaceType = .cellular
+
+        let conn = NWConnection(to: .url(url), using: params)
+        self.nwConnection = conn
+
         conn.stateUpdateHandler = { [weak self] state in
             Task { @MainActor [weak self] in
                 guard let self, self.sessionID == sid else { return }
                 switch state {
                 case .ready:
-                    self.statusText = "已建立通道，正在初始化語音模型..."
-                    self.sendSetupMessage(on: conn, resumptionHandle: handle)
-                    self.receiveNextMessage(on: conn, sid: sid)
-                case .waiting(let err):
-                    self.statusText = "等待網路連線中..."
-                    _ = err
-                case .failed(let err):
-                    self.handleConnectionFailure(
-                        sid: sid,
-                        message: "網路連線失敗：\(err.localizedDescription)",
-                        allowAutoResume: self.setupCompleted
-                    )
+                    self.statusText = "已建立行動通道，正在初始化語音模型..."
+                    self.sendSetupMessage(resumptionHandle: handle)
+                    self.receiveNextNWMessage(on: conn, sid: sid)
+                case .waiting:
+                    // Cellular unavailable or blocked -> fall back immediately to standard URLSession WebSocket!
+                    self.statusText = "行動通道不可用，自動改用系統網路連線..."
+                    self.openStandardURLSessionWebSocket(url: url, sid: sid, handle: handle)
+                case .failed:
+                    if !self.setupCompleted {
+                        self.statusText = "改用系統網路連線..."
+                        self.openStandardURLSessionWebSocket(url: url, sid: sid, handle: handle)
+                    } else {
+                        self.handleConnectionFailure(
+                            sid: sid,
+                            message: "行動網路即時語音連線中斷。",
+                            allowAutoResume: true
+                        )
+                    }
                 case .cancelled:
                     break
                 default:
@@ -1276,7 +1405,7 @@ final class GeminiLiveVoiceEngine: ObservableObject {
         conn.start(queue: wsQueue)
     }
 
-    private func sendSetupMessage(on conn: NWConnection, resumptionHandle: String?) {
+    private func sendSetupMessage(resumptionHandle: String?) {
         let modelPath = activeModel.hasPrefix("models/") ? activeModel : "models/\(activeModel)"
         var resumptionDict: [String: Any] = [:]
         if let handle = resumptionHandle, !handle.isEmpty {
@@ -1309,10 +1438,10 @@ final class GeminiLiveVoiceEngine: ObservableObject {
                 ]
             ]
         ]
-        sendJSON(setup, on: conn)
+        sendJSON(setup)
     }
 
-    private func receiveNextMessage(on conn: NWConnection, sid: Int) {
+    private func receiveNextNWMessage(on conn: NWConnection, sid: Int) {
         conn.receiveMessage { [weak self] data, context, _, error in
             guard let self else { return }
             if let error {
@@ -1330,16 +1459,7 @@ final class GeminiLiveVoiceEngine: ObservableObject {
             let wsMeta = context?.protocolMetadata(definition: NWProtocolWebSocket.definition) as? NWProtocolWebSocket.Metadata
             if wsMeta?.opcode == .close {
                 let codeDesc = wsMeta.map { Self.describeCloseCode($0.closeCode) } ?? "closed"
-                let reason: String = {
-                    guard let data, !data.isEmpty else { return "" }
-                    if let s = String(data: data, encoding: .utf8) {
-                        return s.trimmingCharacters(in: .whitespacesAndNewlines)
-                    }
-                    if data.count > 2, let s = String(data: data.dropFirst(2), encoding: .utf8) {
-                        return s.trimmingCharacters(in: .whitespacesAndNewlines)
-                    }
-                    return ""
-                }()
+                let reason = Self.decodeCloseReason(data)
                 Task { @MainActor in
                     guard self.sessionID == sid else { return }
                     self.handleServerClose(sid: sid, codeDesc: codeDesc, reason: reason)
@@ -1356,8 +1476,8 @@ final class GeminiLiveVoiceEngine: ObservableObject {
             }
 
             Task { @MainActor in
-                guard self.sessionID == sid, self.connection === conn else { return }
-                self.receiveNextMessage(on: conn, sid: sid)
+                guard self.sessionID == sid, self.nwConnection === conn else { return }
+                self.receiveNextNWMessage(on: conn, sid: sid)
             }
         }
     }
@@ -1489,10 +1609,7 @@ final class GeminiLiveVoiceEngine: ObservableObject {
         let attempt = reconnectAttempts
 
         resampler.setSendingEnabled(false)
-        if let conn = connection {
-            connection = nil
-            sendCloseAndCancel(conn)
-        }
+        closeActiveTransport()
         setupCompleted = false
         isConnected = false
         isConnecting = true
@@ -1501,7 +1618,7 @@ final class GeminiLiveVoiceEngine: ObservableObject {
         Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(attempt) * 800_000_000)
             guard let self, self.isConnecting else { return }
-            await self.openConnection(resumingWith: handle)
+            await self.openConnection(resumingWith: handle, forceStandardSession: false)
         }
     }
 
@@ -1516,7 +1633,7 @@ final class GeminiLiveVoiceEngine: ObservableObject {
     }
 
     private func sendAudioChunk(_ pcm16k: Data) {
-        guard let conn = connection, setupCompleted else { return }
+        guard setupCompleted else { return }
         let payload: [String: Any] = [
             "realtimeInput": [
                 "audio": [
@@ -1525,23 +1642,51 @@ final class GeminiLiveVoiceEngine: ObservableObject {
                 ]
             ]
         ]
-        sendJSON(payload, on: conn)
+        sendJSON(payload)
     }
 
-    private func sendJSON(_ object: [String: Any], on conn: NWConnection) {
+    private func sendJSON(_ object: [String: Any]) {
         guard let data = try? JSONSerialization.data(withJSONObject: object) else { return }
-        let meta = NWProtocolWebSocket.Metadata(opcode: .text)
-        let context = NWConnection.ContentContext(identifier: "liveJSON", metadata: [meta])
-        conn.send(content: data, contentContext: context, isComplete: true, completion: .contentProcessed { _ in })
+        if let task = wsTask, let jsonString = String(data: data, encoding: .utf8) {
+            task.send(.string(jsonString)) { _ in }
+        } else if let conn = nwConnection {
+            let meta = NWProtocolWebSocket.Metadata(opcode: .text)
+            let context = NWConnection.ContentContext(identifier: "liveJSON", metadata: [meta])
+            conn.send(content: data, contentContext: context, isComplete: true, completion: .contentProcessed { _ in })
+        }
     }
 
-    private func sendCloseAndCancel(_ conn: NWConnection) {
-        let meta = NWProtocolWebSocket.Metadata(opcode: .close)
-        meta.closeCode = .protocolCode(.normalClosure)
-        let context = NWConnection.ContentContext(identifier: "liveClose", metadata: [meta])
-        conn.send(content: nil, contentContext: context, isComplete: true, completion: .contentProcessed { _ in
-            conn.cancel()
-        })
+    private func closeActiveTransport() {
+        if let task = wsTask {
+            wsTask = nil
+            task.cancel(with: .normalClosure, reason: nil)
+        }
+        if let session = urlSession {
+            urlSession = nil
+            session.invalidateAndCancel()
+        }
+        urlSessionDelegate = nil
+
+        if let conn = nwConnection {
+            nwConnection = nil
+            let meta = NWProtocolWebSocket.Metadata(opcode: .close)
+            meta.closeCode = .protocolCode(.normalClosure)
+            let context = NWConnection.ContentContext(identifier: "liveClose", metadata: [meta])
+            conn.send(content: nil, contentContext: context, isComplete: true, completion: .contentProcessed { _ in
+                conn.cancel()
+            })
+        }
+    }
+
+    private nonisolated static func decodeCloseReason(_ data: Data?) -> String {
+        guard let data, !data.isEmpty else { return "" }
+        if let s = String(data: data, encoding: .utf8) {
+            return s.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if data.count > 2, let s = String(data: data.dropFirst(2), encoding: .utf8) {
+            return s.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return ""
     }
 
     private nonisolated static func describeCloseCode(_ code: NWProtocolWebSocket.CloseCode) -> String {

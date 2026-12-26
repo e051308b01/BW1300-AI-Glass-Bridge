@@ -672,7 +672,7 @@ final class BridgeViewModel: ObservableObject {
         }
         voice.resetAudioRoute()
 
-        let onGlassesSubnet = BWNovatekClient.localWiFiIPv4Address()?.hasPrefix("192.168.1.") == true
+        let onGlassesSubnet = isOnGlassesWiFi && (BWNovatekClient.localWiFiIPv4Address()?.hasPrefix("192.168.1.") == true)
         let systemPrompt = """
         你是一位透過智慧眼鏡或耳機與使用者即時對話的 AI 語音夥伴。
         請一律使用自然、口語、親切的台灣繁體中文回答（若使用者改講其他語言，則配合該語言回答）。
@@ -2005,7 +2005,7 @@ final class BridgeViewModel: ObservableObject {
         ) else {
             throw BWGeminiError.missingAPIKey
         }
-        let onGlassesSubnet = BWNovatekClient.localWiFiIPv4Address()?.hasPrefix("192.168.1.") == true
+        let onGlassesSubnet = isOnGlassesWiFi && (BWNovatekClient.localWiFiIPv4Address()?.hasPrefix("192.168.1.") == true)
         let config = BWGeminiConfiguration(
             apiKey: apiKey,
             model: "gemini-3.5-flash-lite",
