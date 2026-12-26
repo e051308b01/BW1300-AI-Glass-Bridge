@@ -1,0 +1,744 @@
+name: BW1300 R4 stability regression QA
+
+on:
+  push:
+    branches: ['fix/r4-stability']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bw1300-r4-qa
+  cancel-in-progress: true
+
+jobs:
+  qa:
+    runs-on: macos-15
+    timeout-minutes: 25
+    env:
+      BASE: 14173559fb79c2b3fa823ffbe3f1380ca20639bf
+    steps:
+      - name: Checkout R4 stability branch
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify isolated source and environment
+        id: prepare
+        shell: bash
+        run: |
+          set -euo pipefail
+          ROOT="$RUNNER_TEMP/BW1300_QA"
+          mkdir -p "$ROOT/source" "$ROOT/logs"
+          echo "QA_ROOT=$ROOT" >> "$GITHUB_ENV"
+          echo "SOURCE_BASE=$BASE"
+          echo "QA_HEAD=$(git rev-parse HEAD)"
+          git cat-file -e "$BASE^{commit}"
+          git merge-base --is-ancestor "$BASE" HEAD
+          test "$GITHUB_REF" = 'refs/heads/fix/r4-stability'
+          git diff --exit-code "$BASE" HEAD -- SharedCore macOS
+          git diff --name-only "$BASE" HEAD | while IFS= read -r path; do
+            case "$path" in
+              DEVELOPMENT_ROADMAP.md|iOS/BW1300GeminiApp/Services/GlassesBLEManager.swift|iOS/BW1300GeminiApp/ViewModels/BridgeViewModel.swift|.github/workflows/bw1300-r4-qa.yml) ;;
+              *) echo "Unexpected change: $path"; exit 1 ;;
+            esac
+          done
+          echo 'R4_SOURCE_SCOPE=PASS'
+          echo "SOURCE_UNDER_TEST=$(git rev-parse HEAD)"
+          git archive HEAD | tar -xf - -C "$ROOT/source"
+          xcodebuild -version
+          swift --version
+          echo 'SOURCE_EXPORT=PASS'
+
+      - name: SharedCore unit tests
+        id: core
+        if: steps.prepare.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          swift test --package-path "$QA_ROOT/source/SharedCore" --scratch-path "$QA_ROOT/shared-build" 2>&1 | tee "$QA_ROOT/logs/shared-core.log"
+
+      - name: R2 core fault injection and recovery tests
+        id: r2
+        if: steps.prepare.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$QA_ROOT/source/SharedCore/Tests/BW1300SharedCoreTests/R2RegressionTests.swift" <<'SWIFT'
+          import Foundation
+          import XCTest
+          @testable import BW1300SharedCore
+          
+          // Deterministic transport fixtures: no external endpoint or real API key.
+          private final class R2URLProtocol: URLProtocol {
+              enum Reply { case http(Int, Data), failure(URLError.Code) }
+              private static let lock = NSLock()
+              private static var replies: [Reply] = []
+              private static var seen: [URLRequest] = []
+              static func configure(_ value: [Reply]) {
+                  lock.lock(); defer { lock.unlock() }
+                  replies = value; seen = []
+              }
+              static func requests() -> [URLRequest] {
+                  lock.lock(); defer { lock.unlock() }; return seen
+              }
+              override class func canInit(with request: URLRequest) -> Bool { true }
+              override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+              override func startLoading() {
+                  Self.lock.lock()
+                  Self.seen.append(request)
+                  let reply = Self.replies.isEmpty ? .failure(URLError.Code.resourceUnavailable) : Self.replies.removeFirst()
+                  Self.lock.unlock()
+                  switch reply {
+                  case .failure(let code): client?.urlProtocol(self, didFailWithError: URLError(code))
+                  case .http(let status, let body):
+                      let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: ["Content-Length": String(body.count)])!
+                      client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                      client?.urlProtocol(self, didLoad: body)
+                      client?.urlProtocolDidFinishLoading(self)
+                  }
+              }
+              override func stopLoading() {}
+          }
+          
+          final class R2RegressionTests: XCTestCase {
+              private var session: URLSession!
+              override func setUpWithError() throws {
+                  let cfg = URLSessionConfiguration.ephemeral
+                  cfg.protocolClasses = [R2URLProtocol.self]
+                  cfg.timeoutIntervalForRequest = 3
+                  session = URLSession(configuration: cfg)
+                  R2URLProtocol.configure([])
+              }
+              override func tearDownWithError() throws { session.invalidateAndCancel(); session = nil }
+              private func data(_ string: String) -> Data { Data(string.utf8) }
+              private var success: Data { data(#"{"candidates":[{"content":{"parts":[{"text":"模擬成功"}]}}]}"#) }
+              private var apiError: Data { data(#"{"error":{"message":"fixture error"}}"#) }
+              private func gem(_ key: String = "qa-fixture-not-a-secret", search: Bool = false) -> BWGeminiClient {
+                  BWGeminiClient(configuration: BWGeminiConfiguration(apiKey: key, model: "qa-primary", baseURL: URL(string: "https://qa.invalid/v1beta")!, enableGoogleSearch: search), session: session)
+              }
+              private func nov() -> BWNovatekClient { BWNovatekClient(host: "qa.invalid", session: session) }
+              private func item(_ bytes: Int64 = 4, name: String = "TEST.JPG") throws -> BWMediaItem {
+                  try BWMediaItem(name: name, remotePath: "A:/DCIM/100HUNTI/\(name)", bytes: bytes, recordedTime: "")
+              }
+              private func expectError<E: Error & Equatable, T>(_ expected: E, _ run: () async throws -> T, file: StaticString = #filePath, line: UInt = #line) async {
+                  do { _ = try await run(); XCTFail("Expected \(expected), got success", file: file, line: line) }
+                  catch { XCTAssertEqual(error as? E, expected, file: file, line: line) }
+              }
+              private func expectTransport<T>(_ code: URLError.Code, _ run: () async throws -> T, file: StaticString = #filePath, line: UInt = #line) async {
+                  do { _ = try await run(); XCTFail("Expected transport error", file: file, line: line) }
+                  catch { XCTAssertEqual((error as NSError).domain, NSURLErrorDomain, file: file, line: line); XCTAssertEqual((error as NSError).code, code.rawValue, file: file, line: line) }
+              }
+              func testGeminiSuccessAndPOST() async throws {
+                  R2URLProtocol.configure([.http(200, success)])
+                  let text = try await gem().ask(imageData:nil, question:"測試")
+                  XCTAssertEqual(text, "模擬成功")
+                  let requests = R2URLProtocol.requests()
+                  XCTAssertEqual(requests.count, 1); XCTAssertEqual(requests.first?.httpMethod, "POST")
+                  XCTAssertEqual(requests.first?.value(forHTTPHeaderField: "x-goog-api-key"), "qa-fixture-not-a-secret")
+              }
+              func testGeminiRateLimitFailover() async throws {
+                  R2URLProtocol.configure([.http(429, apiError), .http(200, success)])
+                  let text = try await gem().ask(imageData:nil, question:"測試")
+                  XCTAssertEqual(text, "模擬成功")
+                  let paths = R2URLProtocol.requests().compactMap { $0.url?.path }
+                  XCTAssertEqual(paths.count, 2); XCTAssertTrue(paths.first?.contains("qa-primary") == true); XCTAssertTrue(paths.last?.contains("gemini-3.8-flash") == true)
+              }
+              func testGeminiServerErrorFailover() async throws {
+                  R2URLProtocol.configure([.http(503, apiError), .http(502, apiError), .http(200, success)])
+                  let text = try await gem().ask(imageData:nil, question:"測試")
+                  XCTAssertEqual(text, "模擬成功"); XCTAssertEqual(R2URLProtocol.requests().count, 3)
+              }
+              func testGeminiExhaustedFailover() async {
+                  R2URLProtocol.configure(Array(repeating: .http(503, apiError), count: 4))
+                  await expectError(BWGeminiError.httpError(statusCode:503,message:"fixture error")) { try await self.gem().ask(imageData:nil,question:"測試") }
+                  XCTAssertEqual(R2URLProtocol.requests().count, 4)
+              }
+              func testGeminiUnauthorizedNoRetry() async {
+                  R2URLProtocol.configure([.http(401, apiError)])
+                  await expectError(BWGeminiError.httpError(statusCode:401,message:"fixture error")) { try await self.gem().ask(imageData:nil,question:"測試") }
+                  XCTAssertEqual(R2URLProtocol.requests().count,1)
+              }
+              func testGeminiMissingKeyNoNetwork() async {
+                  await expectError(BWGeminiError.missingAPIKey) { try await self.gem(" ").ask(imageData:nil,question:"測試") }
+                  XCTAssertTrue(R2URLProtocol.requests().isEmpty)
+              }
+              func testGeminiEmptyResponse() async {
+                  R2URLProtocol.configure([.http(200,data(#"{"candidates":[]}"#))])
+                  await expectError(BWGeminiError.emptyResponse) { try await self.gem().ask(imageData:nil,question:"測試") }
+              }
+              func testGeminiMalformedResponse() async {
+                  R2URLProtocol.configure([.http(200,data("not json"))])
+                  do { _ = try await gem().ask(imageData:nil,question:"測試"); XCTFail("Malformed JSON accepted") }
+                  catch { XCTAssertTrue(error is DecodingError || error is BWGeminiError) }
+                  XCTAssertEqual(R2URLProtocol.requests().count,1)
+              }
+              func testGeminiTimeout() async {
+                  R2URLProtocol.configure([.failure(.timedOut)])
+                  await expectTransport(.timedOut) { try await self.gem().ask(imageData:nil,question:"測試") }
+                  XCTAssertEqual(R2URLProtocol.requests().count,1)
+              }
+              func testGeminiDisconnectThenNewRequest() async throws {
+                  R2URLProtocol.configure([.failure(.networkConnectionLost), .http(200,success)])
+                  let client = gem()
+                  await expectTransport(.networkConnectionLost) { try await client.ask(imageData:nil,question:"first") }
+                  let result = try await client.ask(imageData:nil,question:"retry")
+                  XCTAssertEqual(result,"模擬成功"); XCTAssertEqual(R2URLProtocol.requests().count,2)
+              }
+              func testGeminiSearch403RetrySameModel() async throws {
+                  R2URLProtocol.configure([.http(403,apiError),.http(200,success)])
+                  let result = try await gem(search:true).ask(imageData:nil,question:"測試")
+                  XCTAssertEqual(result,"模擬成功")
+                  let paths = R2URLProtocol.requests().compactMap { $0.url?.path }
+                  XCTAssertEqual(paths.count,2); XCTAssertEqual(paths.first,paths.last)
+              }
+              func testGeminiModel404DoesNotFailover_CurrentBehavior() async {
+                  // Characterization: a retired or unavailable model returns 404 without fallback.
+                  R2URLProtocol.configure([.http(404,apiError),.http(200,success)])
+                  await expectError(BWGeminiError.httpError(statusCode:404,message:"fixture error")) { try await self.gem().ask(imageData:nil,question:"測試") }
+                  XCTAssertEqual(R2URLProtocol.requests().count,1)
+                  print("R2_FINDING=GEMINI_MODEL_404_NO_FAILOVER")
+              }
+              func testMediaListSuccessGET() async throws {
+                  let xml = "<LIST><FILE><NAME>TEST.JPG</NAME><FPATH>A:/DCIM/100HUNTI/TEST.JPG</FPATH><SIZE>4</SIZE></FILE></LIST>"
+                  R2URLProtocol.configure([.http(200,data(xml))])
+                  let value = try await nov().fetchMediaList()
+                  XCTAssertEqual(value.count,1); XCTAssertEqual(value.first?.name,"TEST.JPG")
+                  let request = R2URLProtocol.requests().first
+                  XCTAssertEqual(request?.httpMethod,"GET"); XCTAssertTrue(request?.url?.query?.contains("cmd=3015") == true)
+              }
+              func testMediaListHTTP503() async {
+                  R2URLProtocol.configure([.http(503,data("offline"))])
+                  await expectError(BWNovatekError.httpStatus(503)) { try await self.nov().fetchMediaList() }
+              }
+              func testMediaListMalformedXML() async {
+                  R2URLProtocol.configure([.http(200,data("<LIST><FILE>"))])
+                  await expectError(BWMediaError.invalidXML) { try await self.nov().fetchMediaList() }
+              }
+              func testMediaListDTDBlocked() async {
+                  R2URLProtocol.configure([.http(200,data("<!DOCTYPE LIST [<!ENTITY x 'bad'>]><LIST/>"))])
+                  await expectError(BWMediaError.invalidXML) { try await self.nov().fetchMediaList() }
+              }
+              func testMediaListOversize() async {
+                  R2URLProtocol.configure([.http(200,Data(repeating:65,count:1_048_577))])
+                  await expectError(BWMediaError.oversizedList) { try await self.nov().fetchMediaList() }
+              }
+              func testMediaDisconnectThenRecovery() async throws {
+                  R2URLProtocol.configure([.failure(.networkConnectionLost),.http(200,data("<LIST/>"))])
+                  let client = nov()
+                  await expectTransport(.networkConnectionLost) { try await client.fetchMediaList() }
+                  let value = try await client.fetchMediaList(); XCTAssertTrue(value.isEmpty)
+              }
+              func testMediaDownloadCorruptJPEG() async throws {
+                  let media = try item()
+                  R2URLProtocol.configure([.http(200,Data([0xff,0xd8,0,0]))])
+                  await expectError(BWDownloadError.invalidJPEG) { try await self.nov().downloadMedia(media) }
+              }
+              func testMediaDownloadTruncated() async throws {
+                  let media = try item(8)
+                  R2URLProtocol.configure([.http(200,Data([0xff,0xd8,0xff,0xd9]))])
+                  await expectError(BWDownloadError.sizeMismatch) { try await self.nov().downloadMedia(media) }
+              }
+              func testMediaOverLimitBeforeRequest() async throws {
+                  let media = try item(5)
+                  await expectError(BWNovatekError.responseTooLarge(limit:4)) { try await self.nov().downloadMedia(media,maxPhotoBytes:4) }
+                  XCTAssertTrue(R2URLProtocol.requests().isEmpty)
+              }
+              func testMediaOversizedActualResponse() async throws {
+                  let media = try item(4)
+                  R2URLProtocol.configure([.http(200,Data(repeating:0,count:5))])
+                  await expectError(BWNovatekError.responseTooLarge(limit:4)) { try await self.nov().downloadMedia(media,maxPhotoBytes:4) }
+              }
+              func testMediaUnsafeMetadata() {
+                  XCTAssertThrowsError(try BWMediaItem(name:"TEST.JPG",remotePath:"A:/DCIM/../TEST.JPG",bytes:4,recordedTime:"")) { XCTAssertEqual($0 as? BWMediaError,.unsafePathOrMetadata) }
+              }
+              func testBLETruncatedAndBadHeader() {
+                  XCTAssertThrowsError(try BWBLECodec.decode(Data([0xab,0x55]))) { XCTAssertEqual($0 as? BWBLEError,.frameTooShort) }
+                  XCTAssertThrowsError(try BWBLECodec.decode(Data([0,0,0,2,1,1]))) { XCTAssertEqual($0 as? BWBLEError,.invalidHeader) }
+              }
+              func testBLELengthAndChecksumThenRecovery() throws {
+                  let valid = try BWBLECodec.makeCommand(0x67,payload:Data([1]))
+                  var badLength = valid; badLength[3] = 0
+                  XCTAssertThrowsError(try BWBLECodec.decode(badLength)) { XCTAssertEqual($0 as? BWBLEError,.lengthMismatch) }
+                  var badChecksum = valid; badChecksum[badChecksum.count-1] ^= 0xff
+                  XCTAssertThrowsError(try BWBLECodec.decode(badChecksum)) { XCTAssertEqual($0 as? BWBLEError,.checksumMismatch) }
+                  let frame = try BWBLECodec.decode(valid); XCTAssertEqual(frame.command,0x67); XCTAssertEqual(frame.payload,Data([1]))
+              }
+              func testBLEOversizedPayload() {
+                  XCTAssertThrowsError(try BWBLECodec.makeCommand(0x67,payload:Data(repeating:0,count:65_534))) { XCTAssertEqual($0 as? BWBLEError,.payloadTooLarge) }
+              }
+              func testRTSPUnreachableEndpointBounded() async {
+                  let client = BWNovatekClient(host:"127.0.0.1",port:1,session:session)
+                  let start = Date()
+                  let report = await client.probeRTSPDescribe(targetHost:"127.0.0.1",port:1,timeout:1.2)
+                  XCTAssertFalse(report.isEmpty); XCTAssertFalse(report.contains("200 OK")); XCTAssertLessThan(Date().timeIntervalSince(start),8)
+                  print("R2_RTSP_UNREACHABLE=\(report)")
+              }
+              func testRTSPPrepareWithoutGatewayBounded() async {
+                  let client = BWNovatekClient(host:"127.0.0.1",port:1,session:session)
+                  let start = Date()
+                  let result = await client.prepareLiveViewRTSP()
+                  XCTAssertFalse(result.httpReachable); XCTAssertEqual(result.host,"127.0.0.1"); XCTAssertEqual(result.port,554)
+                  XCTAssertLessThan(Date().timeIntervalSince(start),12)
+                  print("R2_RTSP_PREPARE=\(result.diagnostic)")
+              }
+          }
+          SWIFT
+          swift test --package-path "$QA_ROOT/source/SharedCore" --scratch-path "$QA_ROOT/shared-build" --filter R2RegressionTests 2>&1 | tee "$QA_ROOT/logs/r2-regression.log"
+          grep -q 'Executed 28 tests, with 0 failures' "$QA_ROOT/logs/r2-regression.log"
+
+      - name: R3 core stress and memory benchmarks
+        id: r3
+        if: steps.prepare.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$QA_ROOT/source/SharedCore/Tests/BW1300SharedCoreTests/R3StressTests.swift" <<'SWIFT'
+          import Foundation
+          import Darwin
+          import XCTest
+          @testable import BW1300SharedCore
+          
+          private final class R3MockURLProtocol: URLProtocol {
+              private static let lock = NSLock()
+              private static var count = 0
+              private static var fixture = Data()
+              static func reset(payload: Data = Data()) { lock.lock(); defer { lock.unlock() }; count = 0; fixture = payload }
+              static func requestCount() -> Int { lock.lock(); defer { lock.unlock() }; return count }
+              override class func canInit(with request: URLRequest) -> Bool { true }
+              override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+              override func startLoading() {
+                  Self.lock.lock(); Self.count += 1; let payload = Self.fixture; Self.lock.unlock()
+                  let body: Data
+                  if request.httpMethod == "POST" {
+                      body = Data(#"{"candidates":[{"content":{"parts":[{"text":"qa-response"}]}}]}"#.utf8)
+                  } else if request.url?.query?.contains("cmd=3015") == true {
+                      body = Data("<LIST><FILE><NAME>TEST.JPG</NAME><FPATH>A:/DCIM/100HUNTI/TEST.JPG</FPATH><SIZE>4</SIZE></FILE></LIST>".utf8)
+                  } else { body = payload }
+                  let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Length": String(body.count)])!
+                  client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                  client?.urlProtocol(self, didLoad: body)
+                  client?.urlProtocolDidFinishLoading(self)
+              }
+              override func stopLoading() {}
+          }
+          
+          final class R3StressTests: XCTestCase {
+              private var session: URLSession!
+              override func setUpWithError() throws {
+                  let cfg = URLSessionConfiguration.ephemeral
+                  cfg.protocolClasses = [R3MockURLProtocol.self]
+                  cfg.httpMaximumConnectionsPerHost = 20
+                  cfg.timeoutIntervalForRequest = 10
+                  session = URLSession(configuration: cfg)
+                  R3MockURLProtocol.reset()
+              }
+              override func tearDownWithError() throws { session.invalidateAndCancel(); session = nil; R3MockURLProtocol.reset() }
+              private func gem() -> BWGeminiClient {
+                  BWGeminiClient(configuration: BWGeminiConfiguration(apiKey: "qa-fixture-not-a-secret", model: "qa-primary", baseURL: URL(string:"https://qa.invalid/v1beta")!), session: session)
+              }
+              private func nov() -> BWNovatekClient { BWNovatekClient(host:"qa.invalid",session:session) }
+              private func now() -> Double { Double(DispatchTime.now().uptimeNanoseconds) / 1_000_000_000 }
+              private func rss() -> Int64 {
+                  var info = mach_task_basic_info()
+                  var count = mach_msg_type_number_t(MemoryLayout<mach_task_basic_info>.size / MemoryLayout<integer_t>.size)
+                  let status = withUnsafeMutablePointer(to: &info) { ptr in
+                      ptr.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(MACH_TASK_BASIC_INFO), $0, &count) }
+                  }
+                  return status == KERN_SUCCESS ? Int64(info.resident_size) : -1
+              }
+              private func maxRSS() -> Int64 {
+                  var usage = rusage()
+                  return getrusage(RUSAGE_SELF, &usage) == 0 ? Int64(usage.ru_maxrss) : -1
+              }
+              private func metric(_ name: String, _ elapsed: Double, _ n: Int, _ before: Int64, extra: String = "") {
+                  print("R3_METRIC name=\(name) ops=\(n) elapsed_s=\(String(format: "%.3f",elapsed)) rss_before_bytes=\(before) rss_after_bytes=\(rss()) process_hwm_bytes=\(maxRSS()) \(extra)")
+              }
+              func testGemini300Sequential() async throws {
+                  let client = gem(), before = rss(), start = now()
+                  var latencies: [Double] = []
+                  for _ in 0..<300 {
+                      let t = now(); let text = try await client.ask(imageData:nil,question:"QA")
+                      XCTAssertEqual(text,"qa-response"); latencies.append((now()-t)*1000)
+                  }
+                  let elapsed = now()-start, sorted = latencies.sorted()
+                  XCTAssertEqual(R3MockURLProtocol.requestCount(),300); XCTAssertLessThan(elapsed,60)
+                  metric("gemini_sequential",elapsed,300,before,extra:"p50_ms=\(String(format:"%.3f",sorted[149])) p95_ms=\(String(format:"%.3f",sorted[284])) max_ms=\(String(format:"%.3f",sorted[299]))")
+              }
+              func testMixed300ConcurrentRequests() async throws {
+                  let ai = gem(), media = nov(), before = rss(), start = now()
+                  // 15 batches, each with 20 concurrently scheduled tasks; 150 AI + 150 media.
+                  var passed = 0
+                  for _ in 0..<15 {
+                      passed += try await withThrowingTaskGroup(of: Bool.self) { group in
+                          for i in 0..<20 {
+                              group.addTask {
+                                  if i % 2 == 0 { return try await ai.ask(imageData:nil,question:"QA") == "qa-response" }
+                                  return try await media.fetchMediaList().first?.name == "TEST.JPG"
+                              }
+                          }
+                          var successes = 0
+                          for try await valid in group { if valid { successes += 1 } }
+                          return successes
+                      }
+                  }
+                  let elapsed = now()-start
+                  XCTAssertEqual(passed,300); XCTAssertEqual(R3MockURLProtocol.requestCount(),300); XCTAssertLessThan(elapsed,90)
+                  metric("mixed_concurrent",elapsed,300,before,extra:"batch_width=20 valid=\(passed)")
+              }
+              func testBLE10000RoundTripsAnd1000Corruptions() throws {
+                  let before = rss(), start = now()
+                  for i in 0..<10_000 {
+                      let payload = Data(repeating:UInt8(truncatingIfNeeded:i),count:1+i%128)
+                      let command = UInt8(truncatingIfNeeded:i)
+                      let packet = try BWBLECodec.makeCommand(command,payload:payload)
+                      let frame = try BWBLECodec.decode(packet)
+                      XCTAssertEqual(frame.command,command); XCTAssertEqual(frame.payload,payload)
+                      if i%10 == 0 { var broken = packet; broken[broken.count-1] ^= 1; XCTAssertThrowsError(try BWBLECodec.decode(broken)) { XCTAssertEqual($0 as? BWBLEError,.checksumMismatch) } }
+                  }
+                  let elapsed = now()-start; XCTAssertLessThan(elapsed,60)
+                  metric("ble_roundtrip",elapsed,10_000,before,extra:"corrupt_rejected=1000")
+              }
+              func testXML1000Lists20000Records() throws {
+                  let xml = "<LIST>" + (0..<20).map { i in "<FILE><NAME>IMG\(i).JPG</NAME><FPATH>A:/DCIM/IMG\(i).JPG</FPATH><SIZE>4</SIZE></FILE>" }.joined() + "</LIST>"
+                  let bytes = Data(xml.utf8), before = rss(), start = now()
+                  for _ in 0..<1000 { let items = try BWMediaListParser.parse(bytes); XCTAssertEqual(items.count,20); XCTAssertEqual(items.last?.name,"IMG19.JPG") }
+                  let elapsed = now()-start; XCTAssertLessThan(elapsed,60)
+                  metric("xml_parse",elapsed,1000,before,extra:"records=20000")
+              }
+              private func jpeg(_ size: Int) -> Data {
+                  var bytes = Data(repeating:0x11,count:size); bytes[0]=0xff; bytes[1]=0xd8; bytes[size-2]=0xff; bytes[size-1]=0xd9; return bytes
+              }
+              private func mp4(_ size: Int) -> Data {
+                  var bytes = Data(repeating:0,count:size)
+                  let mdatSize = UInt32(size-16)
+                  let header: [UInt8] = [0,0,0,8,102,116,121,112,0,0,0,8,109,111,111,118,UInt8(truncatingIfNeeded:mdatSize>>24),UInt8(truncatingIfNeeded:mdatSize>>16),UInt8(truncatingIfNeeded:mdatSize>>8),UInt8(truncatingIfNeeded:mdatSize),109,100,97,116]
+                  bytes.replaceSubrange(0..<header.count,with:header); return bytes
+              }
+              func testLargeJPEG24MiB() async throws {
+                  let before = rss(), size = 24*1024*1024, payload = jpeg(size)
+                  let item = try BWMediaItem(name:"TEST.JPG",remotePath:"A:/DCIM/TEST.JPG",bytes:Int64(size),recordedTime:"")
+                  R3MockURLProtocol.reset(payload:payload); let fixtureRSS = rss(), start = now()
+                  let result = try await nov().downloadMedia(item)
+                  XCTAssertEqual(result.data.count,size); XCTAssertTrue(result.evidence.signatureVerified); XCTAssertEqual(result.evidence.sha256?.count,64); XCTAssertEqual(R3MockURLProtocol.requestCount(),1)
+                  let elapsed = now()-start; XCTAssertLessThan(elapsed,60)
+                  metric("jpeg_24mib",elapsed,1,before,extra:"fixture_rss_bytes=\(fixtureRSS) payload_bytes=\(size)")
+              }
+              func testLargeMP4_64MiB() async throws {
+                  let before = rss(), size = 64*1024*1024, payload = mp4(size)
+                  let item = try BWMediaItem(name:"TEST.MP4",remotePath:"A:/DCIM/TEST.MP4",bytes:Int64(size),recordedTime:"")
+                  R3MockURLProtocol.reset(payload:payload); let fixtureRSS = rss(), start = now()
+                  let result = try await nov().downloadMedia(item)
+                  XCTAssertEqual(result.data.count,size); XCTAssertTrue(result.evidence.signatureVerified); XCTAssertEqual(result.evidence.sha256?.count,64); XCTAssertEqual(R3MockURLProtocol.requestCount(),1)
+                  let elapsed = now()-start; XCTAssertLessThan(elapsed,90)
+                  metric("mp4_64mib",elapsed,1,before,extra:"fixture_rss_bytes=\(fixtureRSS) payload_bytes=\(size)")
+              }
+              func testRepeatedMedia30Downloads() async throws {
+                  let size=1024*1024, payload=jpeg(size), client=nov()
+                  let item = try BWMediaItem(name:"TEST.JPG",remotePath:"A:/DCIM/TEST.JPG",bytes:Int64(size),recordedTime:"")
+                  R3MockURLProtocol.reset(payload:payload); let before=rss(), start=now()
+                  var sampled=[before]
+                  for i in 0..<30 {
+                      let result=try await client.downloadMedia(item); XCTAssertEqual(result.data.count,size); XCTAssertTrue(result.evidence.signatureVerified)
+                      if (i+1)%5 == 0 { sampled.append(rss()) }
+                  }
+                  let elapsed=now()-start; XCTAssertEqual(R3MockURLProtocol.requestCount(),30); XCTAssertLessThan(elapsed,60)
+                  metric("media_repeat",elapsed,30,before,extra:"payload_bytes=\(size) checkpoints_bytes=\(sampled.map(String.init).joined(separator:","))")
+              }
+          }
+          SWIFT
+          swift test --package-path "$QA_ROOT/source/SharedCore" --scratch-path "$QA_ROOT/shared-build" --filter R3StressTests 2>&1 | tee "$QA_ROOT/logs/r3-stress.log"
+          grep -q 'Executed 7 tests, with 0 failures' "$QA_ROOT/logs/r3-stress.log"
+          grep '^R3_METRIC ' "$QA_ROOT/logs/r3-stress.log" > "$QA_ROOT/logs/R3_CORE_METRICS.txt"
+          test "$(wc -l < "$QA_ROOT/logs/R3_CORE_METRICS.txt" | tr -d ' ')" = 7
+
+      - name: Generate isolated XCUITest project
+        id: generate
+        if: steps.prepare.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v xcodegen >/dev/null; then
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+          fi
+          cd "$QA_ROOT/source/iOS"
+          mkdir -p BW1300AuditUITests
+          cat > BW1300AuditUITests/SmokeTests.swift <<'SWIFT'
+          import XCTest
+
+          final class SmokeTests: XCTestCase {
+              override func setUpWithError() throws {
+                  continueAfterFailure = false
+              }
+
+              private func launchApp() -> XCUIApplication {
+                  let app = XCUIApplication()
+                  app.launch()
+                  XCTAssertTrue(app.wait(for: .runningForeground, timeout: 25))
+                  let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+                  let alert = system.alerts.firstMatch
+                  if alert.exists {
+                      for label in ["Don't Allow", "不允許", "Don’t Allow"] {
+                          if alert.buttons[label].exists {
+                              alert.buttons[label].tap()
+                              break
+                          }
+                      }
+                  }
+                  return app
+              }
+
+              private func checkTabs(_ app: XCUIApplication, rounds: Int) {
+                  for _ in 0..<rounds {
+                      for title in ["眼鏡", "夥伴", "紀錄", "設定"] {
+                          let button = app.tabBars.buttons[title]
+                          XCTAssertTrue(button.waitForExistence(timeout: 12), "TAB_NOT_FOUND: \(title)")
+                          button.tap()
+                          let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "selected == true"), object: button)
+                          XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 8), .completed, "TAB_NOT_SELECTED: \(title)")
+                          XCTAssertEqual(app.state, .runningForeground)
+                      }
+                  }
+              }
+
+              func testAppLaunch() {
+                  let app = launchApp()
+                  XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 15))
+              }
+
+              func testMainTabs() {
+                  checkTabs(launchApp(), rounds: 1)
+              }
+
+              func testRepeatedTabSwitching() {
+                  checkTabs(launchApp(), rounds: 3)
+              }
+
+              func testBackgroundForegroundRecovery() {
+                  let app = launchApp()
+                  checkTabs(app, rounds: 1)
+                  XCUIDevice.shared.press(.home)
+                  XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10) || app.state == .runningBackgroundSuspended)
+                  app.activate()
+                  XCTAssertTrue(app.wait(for: .runningForeground, timeout: 20))
+                  XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 15))
+                  checkTabs(app, rounds: 1)
+              }
+
+              func testTerminateAndRelaunchRecovery() {
+                  let app = launchApp()
+                  checkTabs(app, rounds: 1)
+                  app.terminate()
+                  XCTAssertTrue(app.wait(for: .notRunning, timeout: 15))
+                  app.launch()
+                  XCTAssertTrue(app.wait(for: .runningForeground, timeout: 25))
+                  checkTabs(app, rounds: 1)
+              }
+
+              func testR3Companion90SecondSoak() {
+                  let app = launchApp()
+                  let companion = app.tabBars.buttons["夥伴"]
+                  XCTAssertTrue(companion.waitForExistence(timeout: 12))
+                  companion.tap()
+                  XCTAssertTrue(companion.isSelected)
+                  print("R3_UI_COMPANION_START_EPOCH=\(Int(Date().timeIntervalSince1970))")
+                  for _ in 0..<9 {
+                      Thread.sleep(forTimeInterval: 10)
+                      XCTAssertEqual(app.state, .runningForeground)
+                      XCTAssertTrue(companion.exists && companion.isSelected)
+                  }
+                  print("R3_UI_COMPANION_END_EPOCH=\(Int(Date().timeIntervalSince1970))")
+                  checkTabs(app, rounds: 1)
+              }
+
+              func testR3FiveLifecycleCycles() {
+                  let app = launchApp()
+                  checkTabs(app, rounds: 1)
+                  for cycle in 1...5 {
+                      XCUIDevice.shared.press(.home)
+                      XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10) || app.state == .runningBackgroundSuspended)
+                      app.activate()
+                      XCTAssertTrue(app.wait(for: .runningForeground, timeout: 20))
+                      XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 15))
+                      print("R3_UI_CYCLE=\(cycle)")
+                  }
+                  checkTabs(app, rounds: 1)
+              }
+          }
+          SWIFT
+          cat >> project.yml <<'YAML'
+
+            BW1300AuditUITests:
+              type: bundle.ui-testing
+              platform: iOS
+              deploymentTarget: '17.0'
+              sources:
+                - BW1300AuditUITests
+              dependencies:
+                - target: BW1300GeminiApp
+              settings:
+                base:
+                  PRODUCT_BUNDLE_IDENTIFIER: local.bw1300.audit.uitests
+                  GENERATE_INFOPLIST_FILE: YES
+                  SWIFT_VERSION: '5.0'
+
+          schemes:
+            BW1300Audit:
+              build:
+                targets:
+                  BW1300GeminiApp: all
+                  BW1300AuditUITests: [test]
+              test:
+                targets:
+                  - BW1300AuditUITests
+          YAML
+          xcodegen generate 2>&1 | tee "$QA_ROOT/logs/xcodegen.log"
+          echo 'TEMPORARY_TEST_TARGET=PASS'
+
+      - name: Select and boot iPhone simulator
+        id: simulator
+        if: steps.generate.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcrun simctl list devices available -j > "$QA_ROOT/devices.json"
+          SIM=$(python3 - "$QA_ROOT/devices.json" <<'PY'
+          import json, sys, re
+          data = json.load(open(sys.argv[1]))['devices']
+          choices = []
+          for runtime, devices in data.items():
+              if 'iOS-' not in runtime:
+                  continue
+              version = tuple(map(int, re.findall(r'\d+', runtime.split('iOS-')[-1])))
+              for device in devices:
+                  if device.get('isAvailable') and device['name'].startswith('iPhone'):
+                      choices.append((device['name'] == 'iPhone 16 Pro', version, device['udid']))
+          if not choices:
+              raise SystemExit('No iPhone simulator is available')
+          print(max(choices)[2])
+          PY
+          )
+          echo "SIMULATOR_ID=$SIM" >> "$GITHUB_ENV"
+          echo "SIMULATOR_ID=$SIM"
+          xcrun simctl boot "$SIM" || true
+          xcrun simctl bootstatus "$SIM" -b 2>&1 | tee "$QA_ROOT/logs/simulator.log"
+
+      - name: Build original iOS App and UI test runner
+        id: build
+        if: steps.generate.outcome == 'success' && steps.simulator.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -project "$QA_ROOT/source/iOS/BW1300GeminiApp.xcodeproj" -scheme BW1300Audit -destination "platform=iOS Simulator,id=$SIMULATOR_ID" -derivedDataPath "$QA_ROOT/DerivedData" -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO build-for-testing 2>&1 | tee "$QA_ROOT/logs/ios-build.log"
+
+      - name: Launch App and exercise four tabs
+        id: ui
+        if: steps.build.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo 'epoch,pid,rss_kib,cpu_percent' > "$QA_ROOT/logs/r3-ui-process.csv"
+          (
+            while true; do
+              ps -ww -axo pid=,rss=,pcpu=,comm= | awk -v t="$(date +%s)" '$0 ~ /\/BW1300GeminiApp\.app\/BW1300GeminiApp$/ {print t "," $1 "," $2 "," $3}' >> "$QA_ROOT/logs/r3-ui-process.csv"
+              sleep 2
+            done
+          ) &
+          SAMPLER_PID=$!
+          trap 'kill "$SAMPLER_PID" 2>/dev/null || true' EXIT
+          xcodebuild -project "$QA_ROOT/source/iOS/BW1300GeminiApp.xcodeproj" -scheme BW1300Audit -destination "platform=iOS Simulator,id=$SIMULATOR_ID" -derivedDataPath "$QA_ROOT/DerivedData" -parallel-testing-enabled NO -resultBundlePath "$QA_ROOT/logs/UITest.xcresult" CODE_SIGNING_ALLOWED=NO test-without-building 2>&1 | tee "$QA_ROOT/logs/ui-test.log"
+          grep -q 'Executed 7 tests, with 0 failures' "$QA_ROOT/logs/ui-test.log"
+
+      - name: R3 summarize simulator process samples
+        id: profile
+        if: always() && steps.build.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - "$QA_ROOT/logs" <<'PY'
+          import csv, pathlib, re, sys, statistics
+          root = pathlib.Path(sys.argv[1])
+          rows = list(csv.DictReader((root/'r3-ui-process.csv').open()))
+          log = (root/'ui-test.log').read_text(errors='replace')
+          def marker(key):
+              m = re.search(key + r'=(\d+)', log)
+              return int(m.group(1)) if m else None
+          start, end = marker('R3_UI_COMPANION_START_EPOCH'), marker('R3_UI_COMPANION_END_EPOCH')
+          lines = []
+          def summarize(name, selected):
+              if not selected:
+                  lines.append(f'R3_UI_PROFILE name={name} samples=0 status=UNAVAILABLE')
+                  return
+              rss = [int(r['rss_kib']) / 1024 for r in selected]
+              cpu = [float(r['cpu_percent']) for r in selected]
+              lines.append(f'R3_UI_PROFILE name={name} samples={len(selected)} pids={len(set(r["pid"] for r in selected))} rss_first_mib={rss[0]:.2f} rss_last_mib={rss[-1]:.2f} rss_peak_mib={max(rss):.2f} cpu_median_pct={statistics.median(cpu):.2f} cpu_peak_pct={max(cpu):.2f}')
+          summarize('all_ui_tests', rows)
+          summarize('companion_soak', [r for r in rows if start is not None and end is not None and start <= int(r['epoch']) <= end])
+          report = '\n'.join(lines)+'\n'
+          print(report, end='')
+          (root/'R3_UI_PROFILE.txt').write_text(report)
+          PY
+
+      - name: QA summary and release gate
+        if: always()
+        shell: bash
+        env:
+          PREP: ${{ steps.prepare.outcome }}
+          CORE: ${{ steps.core.outcome }}
+          R2: ${{ steps.r2.outcome }}
+          R3: ${{ steps.r3.outcome }}
+          PROFILE: ${{ steps.profile.outcome }}
+          GENERATE: ${{ steps.generate.outcome }}
+          SIMULATOR: ${{ steps.simulator.outcome }}
+          BUILD: ${{ steps.build.outcome }}
+          UI: ${{ steps.ui.outcome }}
+        run: |
+          set -u
+          mkdir -p "$RUNNER_TEMP/BW1300_QA/logs"
+          {
+            echo '===== BW1300 CLOUD QA ====='
+            echo "SOURCE_BASE=$BASE"
+            echo "QA_HEAD=$GITHUB_SHA"
+            echo "SOURCE_INTEGRITY=$PREP"
+            echo "SHARED_CORE_TEST=$CORE"
+            echo "R2_FAULT_INJECTION=$R2"
+            echo "R2_UI_LIFECYCLE=$UI"
+            echo "R3_CORE_STRESS=$R3"
+            echo "R3_UI_STRESS=$UI"
+            echo "R3_UI_PROFILE_SCRIPT=$PROFILE"
+            if [[ -f "$RUNNER_TEMP/BW1300_QA/logs/R3_CORE_METRICS.txt" ]]; then cat "$RUNNER_TEMP/BW1300_QA/logs/R3_CORE_METRICS.txt"; fi
+            if [[ -f "$RUNNER_TEMP/BW1300_QA/logs/R3_UI_PROFILE.txt" ]]; then cat "$RUNNER_TEMP/BW1300_QA/logs/R3_UI_PROFILE.txt"; fi
+            echo "XCODEGEN=$GENERATE"
+            echo "SIMULATOR_BOOT=$SIMULATOR"
+            echo "IOS_BUILD=$BUILD"
+            echo "UI_TEST=$UI"
+            echo 'BLE_HARDWARE=UNVERIFIED'
+            echo 'RTSP_HARDWARE=UNVERIFIED'
+            echo 'GEMINI_LIVE=UNVERIFIED'
+            echo 'AUDIO_HARDWARE=UNVERIFIED'
+            if [[ "$PREP" == success && "$CORE" == success && "$R2" == success && "$R3" == success && "$GENERATE" == success && "$SIMULATOR" == success && "$BUILD" == success && "$UI" == success ]]; then
+              echo 'FINAL=PASS_R4_REGRESSION_SIMULATED_ONLY'
+            else
+              echo 'FINAL=HOLD'
+            fi
+          } | tee "$RUNNER_TEMP/BW1300_QA/logs/QA_RESULT.txt" | tee -a "$GITHUB_STEP_SUMMARY"
+          grep -qx 'FINAL=PASS_R4_REGRESSION_SIMULATED_ONLY' "$RUNNER_TEMP/BW1300_QA/logs/QA_RESULT.txt"
+
+      - name: Preserve QA report and test logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: BW1300-R4-QA-report
+          path: ${{ runner.temp }}/BW1300_QA/logs/
+          retention-days: 7
+          if-no-files-found: warn

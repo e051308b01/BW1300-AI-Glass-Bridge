@@ -46,7 +46,34 @@ final class BridgeViewModel: ObservableObject {
     @Published var photoSaveFeedback: String?
 
     // Pure voice/text Gemini assistant & quick phone camera-to-Gemini
-    @Published var showVoiceAssistant = false
+    @Published var showVoiceAssistant = false {
+        didSet { if !showVoiceAssistant && oldValue { invalidateVoiceRequest() } }
+    }
+    private var voiceRequestGeneration = UUID()
+    private var rtspQuestionGeneration = UUID()
+    private var interpreterGeneration = UUID()
+    private var interpreterPlaybackOrder: [UUID] = []
+    private var interpreterPlaybackReady: [UUID: String] = [:]
+
+    private func invalidateVoiceRequest() {
+        voiceRequestGeneration = UUID()
+        isVoiceAsking = false
+    }
+
+    private func invalidateRTSPQuestion() {
+        rtspQuestionGeneration = UUID()
+        isLiveRTSPAsking = false
+    }
+
+    private func invalidateInterpreterRequests() {
+        interpreterGeneration = UUID()
+        interpreterPlaybackOrder.removeAll()
+        interpreterPlaybackReady.removeAll()
+        for index in interpreterSegments.indices where interpreterSegments[index].isTranslating {
+            interpreterSegments[index].isTranslating = false
+        }
+        interpreter.stopSpeaking()
+    }
     @Published var showQuickCamera = false
     @Published var activeVoiceSessionID: UUID?
     @Published var voiceChatHistory: [BWGeminiChatTurn] = []
@@ -592,6 +619,10 @@ final class BridgeViewModel: ObservableObject {
 
     func openVoiceSession(_ id: UUID) {
         guard let session = mediaStore.voiceSessions.first(where: { $0.id == id }) else { return }
+        invalidateVoiceRequest()
+        if liveVoice.isConnected || liveVoice.isConnecting {
+            liveVoice.disconnect(userInitiated: true, clearHistoryHandle: true)
+        }
         activeVoiceSessionID = session.id
         voiceChatHistory = session.turns
         lastErrorMessage = nil
@@ -601,6 +632,10 @@ final class BridgeViewModel: ObservableObject {
     func openVoiceAssistant(startFresh: Bool = false) {
         lastErrorMessage = nil
         if startFresh {
+            invalidateVoiceRequest()
+            if liveVoice.isConnected || liveVoice.isConnecting {
+                liveVoice.disconnect(userInitiated: true, clearHistoryHandle: true)
+            }
             activeVoiceSessionID = nil
             voiceChatHistory = []
         } else if activeVoiceSessionID == nil, let latest = mediaStore.voiceSessions.first {
@@ -615,7 +650,9 @@ final class BridgeViewModel: ObservableObject {
         guard !isVoiceAsking, !trimmed.isEmpty else { return }
         isVoiceAsking = true
         lastErrorMessage = nil
-        defer { isVoiceAsking = false }
+        let generation = voiceRequestGeneration
+        let requestSessionID = activeVoiceSessionID
+        defer { if generation == voiceRequestGeneration { isVoiceAsking = false } }
 
         do {
             let client = try makeGeminiClient()
@@ -624,22 +661,25 @@ final class BridgeViewModel: ObservableObject {
                 question: trimmed,
                 history: voiceChatHistory
             )
+            guard generation == voiceRequestGeneration, !Task.isCancelled else { return }
             let newTurns = [
                 BWGeminiChatTurn(role: .user, text: trimmed),
                 BWGeminiChatTurn(role: .model, text: reply)
             ]
-            let sid = mediaStore.appendVoiceTurns(newTurns, sessionID: activeVoiceSessionID)
+            let sid = mediaStore.appendVoiceTurns(newTurns, sessionID: requestSessionID)
             activeVoiceSessionID = sid
             voiceChatHistory.append(contentsOf: newTurns)
             if autoSpeakAnswers {
                 voice.speak(reply)
             }
         } catch {
+            guard generation == voiceRequestGeneration, !Task.isCancelled else { return }
             lastErrorMessage = friendlyGeminiError(error)
         }
     }
 
     func clearVoiceChat() {
+        invalidateVoiceRequest()
         voice.stopSpeaking()
         liveVoice.resetSessionMemory()
         activeVoiceSessionID = nil
@@ -668,6 +708,7 @@ final class BridgeViewModel: ObservableObject {
 
         // Ensure other audio engines release the session cleanly before opening full-duplex voice chat.
         if interpreter.isRunning {
+            invalidateInterpreterRequests()
             interpreter.stop(deactivateAudioSession: false)
         }
         voice.resetAudioRoute()
@@ -933,6 +974,7 @@ final class BridgeViewModel: ObservableObject {
 
     /// Stage 2: Stop RTSP stream cleanly, optionally sending BLE `0x67 00` to turn off glasses Wi-Fi and cool down.
     func stopRTSPLiveStream(alsoStopHotspot: Bool) {
+        invalidateRTSPQuestion()
         rtspConnectTaskID = nil
         rtspAutoResetAttempted = false
         stopLiveRTSPProactiveChat()
@@ -1007,13 +1049,15 @@ final class BridgeViewModel: ObservableObject {
         isLiveRTSPAsking = true
         liveRTSPLastError = nil
         liveRTSPLastQuestion = prompt
-        defer { isLiveRTSPAsking = false }
+        let generation = rtspQuestionGeneration
+        defer { if generation == rtspQuestionGeneration { isLiveRTSPAsking = false } }
 
         let generator = UIImpactFeedbackGenerator(style: .light)
         generator.impactOccurred()
 
-        guard let jpeg = await rtspEngine.captureCurrentFrameJPEGAsync(rotationDegrees: rotationDegrees),
-              jpeg.count > 1024 else {
+        let frame = await rtspEngine.captureCurrentFrameJPEGAsync(rotationDegrees: rotationDegrees)
+        guard generation == rtspQuestionGeneration, !Task.isCancelled else { return }
+        guard let jpeg = frame, jpeg.count > 1024 else {
             liveRTSPLastError = "尚未收到完整即時畫面，請稍候 1 秒再問。"
             return
         }
@@ -1029,6 +1073,7 @@ final class BridgeViewModel: ObservableObject {
                 question: prompt,
                 history: liveRTSPChatHistory
             )
+            guard generation == rtspQuestionGeneration, !Task.isCancelled else { return }
             let newTurns = [
                 BWGeminiChatTurn(role: .user, text: prompt),
                 BWGeminiChatTurn(role: .model, text: reply)
@@ -1049,6 +1094,7 @@ final class BridgeViewModel: ObservableObject {
                 voice.speak(reply, pitchMultiplier: pitch)
             }
         } catch {
+            guard generation == rtspQuestionGeneration, !Task.isCancelled else { return }
             liveRTSPLastError = error.localizedDescription
         }
     }
@@ -1088,6 +1134,7 @@ final class BridgeViewModel: ObservableObject {
     }
 
     func clearLiveRTSPConversation() {
+        invalidateRTSPQuestion()
         voice.stopSpeaking()
         liveRTSPChatHistory.removeAll()
         liveRTSPLastQuestion = nil
@@ -1391,12 +1438,14 @@ final class BridgeViewModel: ObservableObject {
     }
 
     func closeInterpreter() {
+        invalidateInterpreterRequests()
         interpreter.stop(deactivateAudioSession: true)
         showInterpreter = false
     }
 
     func toggleInterpreter() async {
         if interpreter.isRunning {
+            invalidateInterpreterRequests()
             interpreter.stop(deactivateAudioSession: false)
         } else {
             await startInterpreter()
@@ -1404,6 +1453,7 @@ final class BridgeViewModel: ObservableObject {
     }
 
     func startInterpreter() async {
+        invalidateInterpreterRequests()
         interpreterError = nil
         interpreterSaveNotice = nil
         guard hasGeminiAPIKey else {
@@ -1454,6 +1504,7 @@ final class BridgeViewModel: ObservableObject {
     func toggleInterpreterMute() {
         interpreterMuted.toggle()
         if interpreterMuted {
+            interpreterPlaybackReady.removeAll()
             interpreter.stopSpeaking()
         }
     }
@@ -1472,7 +1523,7 @@ final class BridgeViewModel: ObservableObject {
     }
 
     func clearInterpreterSegments() {
-        interpreter.stopSpeaking()
+        invalidateInterpreterRequests()
         interpreterSegments.removeAll()
         interpreterSummary = nil
         interpreterError = nil
@@ -1556,6 +1607,7 @@ final class BridgeViewModel: ObservableObject {
     }
 
     private func restartInterpreterIfRunning() {
+        invalidateInterpreterRequests()
         guard interpreter.isRunning else { return }
         Task { @MainActor [weak self] in
             await self?.startInterpreter()
@@ -1564,7 +1616,8 @@ final class BridgeViewModel: ObservableObject {
 
     private func handleCommittedInterpreterSentence(_ spoken: String) async {
         let trimmed = spoken.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty, showInterpreter else { return }
+        let generation = interpreterGeneration
 
         let srcLang = interpreterSource
         let tgtLang = interpreterTarget
@@ -1576,6 +1629,7 @@ final class BridgeViewModel: ObservableObject {
             isTranslating: true
         )
         interpreterSegments.append(segment)
+        interpreterPlaybackOrder.append(segment.id)
 
         // Provide up to 3 recent translated pairs in the same direction for natural continuity.
         let recentContext: [(source: String, translated: String)] = Array(
@@ -1597,20 +1651,37 @@ final class BridgeViewModel: ObservableObject {
                 targetLanguageName: tgtLang.geminiName,
                 recentContext: recentContext
             )
+            guard generation == interpreterGeneration else { return }
             if let idx = interpreterSegments.firstIndex(where: { $0.id == segment.id }) {
                 interpreterSegments[idx].translatedText = translated
                 interpreterSegments[idx].isTranslating = false
             }
             interpreterError = nil
-            if !interpreterMuted, showInterpreter {
-                interpreter.enqueueSpeak(translated, language: tgtLang)
-            }
+            if !interpreterMuted { interpreterPlaybackReady[segment.id] = translated }
+            drainInterpreterPlayback()
         } catch {
+            guard generation == interpreterGeneration else { return }
             if let idx = interpreterSegments.firstIndex(where: { $0.id == segment.id }) {
                 interpreterSegments[idx].isTranslating = false
                 interpreterSegments[idx].translatedText = "（翻譯失敗）"
             }
             interpreterError = friendlyGeminiError(error)
+            drainInterpreterPlayback()
+        }
+    }
+
+    private func drainInterpreterPlayback() {
+        while let id = interpreterPlaybackOrder.first {
+            guard let segment = interpreterSegments.first(where: { $0.id == id }) else {
+                interpreterPlaybackOrder.removeFirst()
+                interpreterPlaybackReady.removeValue(forKey: id)
+                continue
+            }
+            guard !segment.isTranslating else { return }
+            interpreterPlaybackOrder.removeFirst()
+            if let text = interpreterPlaybackReady.removeValue(forKey: id), !interpreterMuted, showInterpreter, interpreter.isRunning {
+                interpreter.enqueueSpeak(text, language: segment.targetLanguage)
+            }
         }
     }
 
