@@ -3586,6 +3586,18 @@ private struct GlassesRTSPLivePreviewContent: View {
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(.white)
                     .multilineTextAlignment(.center)
+                Button {
+                    localWiFiIP = BWNovatekClient.localWiFiIPv4Address()
+                    Task { await vm.startRTSPLiveStream(forceResetLiveView: true) }
+                } label: {
+                    Label("強制重設並重連", systemImage: "arrow.clockwise")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                }
+                .buttonStyle(.bordered)
+                .tint(.white)
+                .padding(.top, 4)
             } else {
                 Image(systemName: "eyeglasses")
                     .font(.system(size: 36))
@@ -3667,7 +3679,13 @@ private struct GlassesRTSPLivePreviewContent: View {
 
                     Button {
                         localWiFiIP = BWNovatekClient.localWiFiIPv4Address()
-                        Task { await vm.startRTSPLiveStream() }
+                        let shouldReset: Bool
+                        if case .failed = engine.state {
+                            shouldReset = true
+                        } else {
+                            shouldReset = false
+                        }
+                        Task { await vm.startRTSPLiveStream(forceResetLiveView: shouldReset) }
                     } label: {
                         Label(isOnGlassesSubnet ? "立即開始觀看" : "已連上，立即開始觀看", systemImage: "play.fill")
                             .font(.subheadline.weight(.bold))
@@ -3731,14 +3749,14 @@ private struct GlassesRTSPLivePreviewContent: View {
             .buttonStyle(.plain)
             .disabled(!engine.hasReceivedFrame)
 
-            // Reconnect or stop hotspot cleanly to cool glasses
+            // Reconnect (with Novatek LiveView reset) or stop hotspot cleanly to cool glasses
             Button {
-                if engine.state == .streaming || engine.state == .connecting {
+                if engine.state == .streaming {
                     vm.stopRTSPLiveStream(alsoStopHotspot: true)
                     vm.showRTSPLivePreview = false
                 } else {
                     localWiFiIP = BWNovatekClient.localWiFiIPv4Address()
-                    Task { await vm.startRTSPLiveStream() }
+                    Task { await vm.startRTSPLiveStream(forceResetLiveView: true) }
                 }
             } label: {
                 VStack(spacing: 5) {
@@ -3770,10 +3788,12 @@ private struct GlassesRTSPLivePreviewContent: View {
 
     private func refreshNetworkAndAutoConnect() {
         localWiFiIP = BWNovatekClient.localWiFiIPv4Address()
-        if isOnGlassesSubnet && (engine.state == .idle || engine.state != .streaming) {
-            if engine.state != .connecting {
-                Task { await vm.startRTSPLiveStream() }
-            }
+        guard isOnGlassesSubnet else { return }
+        switch engine.state {
+        case .idle, .failed:
+            Task { await vm.startRTSPLiveStream() }
+        case .connecting, .streaming:
+            break
         }
     }
 }

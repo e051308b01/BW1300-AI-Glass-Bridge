@@ -84,6 +84,8 @@ final class BridgeViewModel: ObservableObject {
     @Published var liveCameraProbeReport: String?
 
     private var wifiPollTask: Task<Void, Never>?
+    private var rtspAutoResetAttempted = false
+    private var rtspConnectTaskID: UUID?
 
     // Non-secret persisted preferences
     @Published var bleDevicePrefix: String {
@@ -783,16 +785,43 @@ final class BridgeViewModel: ObservableObject {
         ble.stopLivePreviewWiFi()
     }
 
-    /// Stage 2: Activate Novatek LiveView (`3001=1` -> `2015=1`) and start pure-Swift RTSP H.264 stream.
-    func startRTSPLiveStream() async {
+    /// Stage 2: Activate Novatek LiveView (`3001=1` -> `2015=1`, with optional `2015=0` reset first)
+    /// and start pure-Swift RTSP H.264 stream.
+    func startRTSPLiveStream(forceResetLiveView: Bool = false) async {
+        let attemptID = UUID()
+        rtspConnectTaskID = attemptID
         rtspSnapshotFeedback = nil
-        rtspEngine.statusText = "正在啟動眼鏡 LiveView..."
-        let prep = await novatek.prepareLiveViewRTSP()
+        if !forceResetLiveView {
+            rtspAutoResetAttempted = false
+        }
+
+        rtspEngine.stop(publishIdle: false)
+        rtspEngine.state = .connecting
+        rtspEngine.statusText = forceResetLiveView
+            ? "正在重設眼鏡直播引擎（2015=0→1）..."
+            : "正在啟動眼鏡 LiveView..."
+
+        rtspEngine.onHandshakeTimeout = { [weak self] reason in
+            guard let self, self.showRTSPLivePreview, self.rtspConnectTaskID == attemptID else { return }
+            if !self.rtspAutoResetAttempted {
+                self.rtspAutoResetAttempted = true
+                Task { await self.startRTSPLiveStream(forceResetLiveView: true) }
+            } else {
+                self.rtspEngine.state = .failed(reason)
+                self.rtspEngine.statusText = "連線逾時，請點重連"
+            }
+        }
+
+        let prep = await novatek.prepareLiveViewRTSP(resetFirst: forceResetLiveView)
+        guard rtspConnectTaskID == attemptID, showRTSPLivePreview else { return }
         rtspEngine.start(host: prep.host, port: prep.port, path: prep.path)
     }
 
     /// Stage 2: Stop RTSP stream cleanly, optionally sending BLE `0x67 00` to turn off glasses Wi-Fi and cool down.
     func stopRTSPLiveStream(alsoStopHotspot: Bool) {
+        rtspConnectTaskID = nil
+        rtspAutoResetAttempted = false
+        rtspEngine.onHandshakeTimeout = nil
         rtspEngine.stop()
         if alsoStopHotspot {
             ble.stopLivePreviewWiFi()

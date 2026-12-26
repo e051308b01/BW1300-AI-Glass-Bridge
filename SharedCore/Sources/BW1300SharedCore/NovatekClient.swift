@@ -347,11 +347,16 @@ public final class BWNovatekClient: @unchecked Sendable {
 
     /// Activates Novatek Movie/LiveView mode (`cmd=3001&par=1` -> `cmd=2015&par=1`)
     /// and returns the live RTSP URL (from `cmd=2019` or default `rtsp://host/xxx.mov`).
-    public func prepareLiveViewRTSP() async -> (rtspURL: String, host: String, port: UInt16, path: String) {
+    /// Passing `resetFirst: true` sends `cmd=2015&par=0` first to cleanly reset a stale LIVE555 session.
+    public func prepareLiveViewRTSP(resetFirst: Bool = false) async -> (rtspURL: String, host: String, port: UInt16, path: String) {
+        if resetFirst {
+            _ = await queryRawCGI(cmd: 2015, par: 0)
+            try? await Task.sleep(nanoseconds: 450_000_000)
+        }
         _ = try? await switchMode(1)
         try? await Task.sleep(nanoseconds: 250_000_000)
         _ = await queryRawCGI(cmd: 2015, par: 1)
-        try? await Task.sleep(nanoseconds: 350_000_000)
+        try? await Task.sleep(nanoseconds: 400_000_000)
 
         if let xml = await queryRawCGI(cmd: 2019),
            let first = Self.extractRTSPLinks(from: xml).first,

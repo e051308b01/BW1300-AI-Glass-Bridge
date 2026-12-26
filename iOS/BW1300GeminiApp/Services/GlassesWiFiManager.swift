@@ -111,6 +111,10 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
     /// Attached by the SwiftUI `UIViewRepresentable` display layer host.
     weak var displayLayer: AVSampleBufferDisplayLayer?
 
+    /// Invoked on the main queue when RTSP handshake stalls or LIVE555 rejects setup,
+    /// allowing the caller to reset Novatek LiveView (`2015=0 -> 2015=1`) and retry once.
+    var onHandshakeTimeout: ((String) -> Void)?
+
     private enum RTSPPhase {
         case idle
         case awaitingDescribe
@@ -127,6 +131,7 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
     private var keepaliveTimer: DispatchSourceTimer?
     private var statsTimer: DispatchSourceTimer?
     private var udpWatchdogWorkItem: DispatchWorkItem?
+    private var handshakeWatchdogWorkItem: DispatchWorkItem?
     private var phase: RTSPPhase = .idle
 
     // Transport mode: UDP primary (Novatek LIVE555 native 30fps!) with automatic TCP interleaved fallback
@@ -190,7 +195,7 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
 
         queue.async { [weak self] in
             guard let self else { return }
-            self.teardownLocked(sendRTSPTeardown: false)
+            self.teardownLocked(sendRTSPTeardown: true)
 
             self.host = host
             self.port = port
@@ -225,8 +230,23 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
             let conn = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: params)
             self.connection = conn
 
+            // Watchdog: Novatek LIVE555 only allows 1 session at a time; if DESCRIBE/SETUP/PLAY stalls,
+            // trigger clean teardown + automatic Novatek 2015=0->1 reset instead of spinning forever.
+            let watchdog = DispatchWorkItem { [weak self] in
+                guard let self, self.connection === conn, self.phase != .playing, self.phase != .idle else { return }
+                self.teardownLocked(sendRTSPTeardown: false)
+                let reason = "眼鏡 RTSP 協商逾時（LIVE555 無回應），請確認仍連著眼鏡 Wi-Fi 後點「重連」。"
+                if let cb = self.onHandshakeTimeout {
+                    DispatchQueue.main.async { cb(reason) }
+                } else {
+                    self.publishState(.failed(reason), status: "協商逾時")
+                }
+            }
+            self.handshakeWatchdogWorkItem = watchdog
+            self.queue.asyncAfter(deadline: .now() + 4.5, execute: watchdog)
+
             conn.stateUpdateHandler = { [weak self] newState in
-                guard let self else { return }
+                guard let self, self.connection === conn else { return }
                 switch newState {
                 case .ready:
                     self.publishState(.connecting, status: "已連上眼鏡，正在協商 H.264 串流...")
@@ -235,8 +255,14 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
                 case .waiting(let err):
                     self.publishState(.connecting, status: "等待眼鏡 Wi-Fi 回應（\(err.localizedDescription)）...")
                 case .failed(let err):
-                    self.publishState(.failed("RTSP 連線失敗：\(err.localizedDescription)"), status: "連線失敗")
+                    let wasHandshaking = (self.phase != .playing && self.phase != .idle)
                     self.teardownLocked(sendRTSPTeardown: false)
+                    let reason = "RTSP 連線失敗：\(err.localizedDescription)"
+                    if wasHandshaking, let cb = self.onHandshakeTimeout {
+                        DispatchQueue.main.async { cb(reason) }
+                    } else {
+                        self.publishState(.failed(reason), status: "連線失敗")
+                    }
                 default:
                     break
                 }
@@ -246,11 +272,13 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
         }
     }
 
-    func stop() {
+    func stop(publishIdle: Bool = true) {
         queue.async { [weak self] in
             guard let self else { return }
             self.teardownLocked(sendRTSPTeardown: true)
-            self.publishState(.idle, status: "已停止預覽")
+            if publishIdle {
+                self.publishState(.idle, status: "已停止預覽")
+            }
             DispatchQueue.main.async {
                 self.currentFPS = 0
                 self.elapsedSeconds = 0
@@ -541,22 +569,39 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
     private func teardownLocked(sendRTSPTeardown: Bool) {
         udpWatchdogWorkItem?.cancel()
         udpWatchdogWorkItem = nil
-        if sendRTSPTeardown, let sid = sessionID, let conn = connection {
+        handshakeWatchdogWorkItem?.cancel()
+        handshakeWatchdogWorkItem = nil
+
+        let oldConn = connection
+        let oldSessionID = sessionID
+        oldConn?.stateUpdateHandler = nil
+        connection = nil
+
+        if sendRTSPTeardown, let sid = oldSessionID, let conn = oldConn {
             cseq += 1
             let req = "TEARDOWN \(contentBase) RTSP/1.0\r\nCSeq: \(cseq)\r\nUser-Agent: BW1300Bridge/1.0\r\nSession: \(sid)\r\n\r\n"
             if let data = req.data(using: .utf8) {
-                conn.send(content: data, completion: .contentProcessed { _ in })
+                // Wait for TEARDOWN to actually flush onto Wi-Fi before closing TCP,
+                // otherwise embedded LIVE555 keeps the old session locked until timeout!
+                conn.send(content: data, completion: .contentProcessed { _ in
+                    conn.cancel()
+                })
+                queue.asyncAfter(deadline: .now() + 0.25) {
+                    conn.cancel()
+                }
+            } else {
+                conn.cancel()
             }
+        } else {
+            oldConn?.cancel()
         }
+
         keepaliveTimer?.cancel()
         keepaliveTimer = nil
         statsTimer?.cancel()
         statsTimer = nil
         closeUDPPairLocked()
 
-        connection?.stateUpdateHandler = nil
-        connection?.cancel()
-        connection = nil
         phase = .idle
         sessionID = nil
         receiveBuffer.removeAll(keepingCapacity: false)
@@ -585,26 +630,38 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
     private func receiveLoopLocked() {
         guard let conn = connection else { return }
         conn.receive(minimumIncompleteLength: 1, maximumLength: 131_072) { [weak self] data, _, isComplete, error in
-            guard let self else { return }
+            guard let self, self.connection === conn else { return }
             if let data, !data.isEmpty {
                 self.receiveBuffer.append(data)
                 self.processBufferLocked()
             }
             if let error {
                 if self.phase != .idle {
-                    self.publishState(.failed("串流中斷：\(error.localizedDescription)"), status: "串流已中斷")
+                    let wasHandshaking = (self.phase != .playing)
                     self.teardownLocked(sendRTSPTeardown: false)
+                    let reason = "串流中斷：\(error.localizedDescription)"
+                    if wasHandshaking, let cb = self.onHandshakeTimeout {
+                        DispatchQueue.main.async { cb(reason) }
+                    } else {
+                        self.publishState(.failed(reason), status: "串流已中斷")
+                    }
                 }
                 return
             }
             if isComplete {
                 if self.phase != .idle {
-                    self.publishState(.failed("眼鏡結束了 RTSP 串流連線"), status: "連線已結束")
+                    let wasHandshaking = (self.phase != .playing)
                     self.teardownLocked(sendRTSPTeardown: false)
+                    let reason = "眼鏡結束了 RTSP 串流連線"
+                    if wasHandshaking, let cb = self.onHandshakeTimeout {
+                        DispatchQueue.main.async { cb(reason) }
+                    } else {
+                        self.publishState(.failed(reason), status: "連線已結束")
+                    }
                 }
                 return
             }
-            if self.phase != .idle {
+            if self.phase != .idle, self.connection === conn {
                 self.receiveLoopLocked()
             }
         }
@@ -694,8 +751,14 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
                 sendSetupLocked()
                 return
             }
-            publishState(.failed("RTSP 伺服器回應異常：\(firstLine)"), status: firstLine)
+            let wasHandshaking = (phase != .playing && phase != .idle)
             teardownLocked(sendRTSPTeardown: false)
+            let reason = "RTSP 伺服器回應異常：\(firstLine)"
+            if wasHandshaking, let cb = onHandshakeTimeout {
+                DispatchQueue.main.async { cb(reason) }
+            } else {
+                publishState(.failed(reason), status: firstLine)
+            }
             return
         }
 
@@ -734,6 +797,8 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
             sendPlayLocked()
 
         case .awaitingPlay:
+            handshakeWatchdogWorkItem?.cancel()
+            handshakeWatchdogWorkItem = nil
             phase = .playing
             streamStartDate = Date()
             startTimersLocked()
