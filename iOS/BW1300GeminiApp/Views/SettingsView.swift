@@ -81,6 +81,7 @@ private struct SettingsContent: View {
 
                 Section {
                     Toggle("按眼鏡拍照鍵自動問 Gemini", isOn: $vm.autoAskOnGlassesButtonPhoto)
+                    Toggle("眼鏡看眼前套用 VIVEE 夥伴人格與音調", isOn: $vm.viveeState.usePersonaForGlassesVision)
                     Toggle("回覆自動透過眼鏡耳機朗讀", isOn: $vm.autoSpeakAnswers)
                     Picker("同聲傳譯耳機語速", selection: $vm.interpreterSpeechRate) {
                         ForEach(InterpreterSpeechRate.allCases) { rate in

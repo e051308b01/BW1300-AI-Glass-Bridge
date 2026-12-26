@@ -35,6 +35,12 @@ struct ContentView: View {
                 }
                 .tag(AppTab.sync)
 
+            VIVEEPetTabView()
+                .tabItem {
+                    Label("夥伴", systemImage: "face.smiling.inverse")
+                }
+                .tag(AppTab.pet)
+
             GeminiGalleryView()
                 .tabItem {
                     Label("紀錄", systemImage: "sparkles.rectangle.stack")

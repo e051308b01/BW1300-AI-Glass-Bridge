@@ -153,6 +153,165 @@ struct VoiceConversationSession: Codable, Equatable, Identifiable {
     }
 }
 
+// MARK: - VIVEE Pocket AI Companion Models (ported from ai-pocket-pet)
+
+enum VIVEEPersona: Int, CaseIterable, Identifiable, Codable, Sendable {
+    case tsundereCat = 0
+    case healingSpirit = 1
+    case calmRoaster = 2
+    case chuunibyouHero = 3
+    case warmBreeze = 4
+    case steadyAnchor = 5
+
+    var id: Int { rawValue }
+
+    var name: String {
+        switch self {
+        case .tsundereCat: return "傲嬌毒舌貓"
+        case .healingSpirit: return "軟萌治癒系"
+        case .calmRoaster: return "冷靜吐槽役"
+        case .chuunibyouHero: return "熱血中二魂"
+        case .warmBreeze: return "溫暖清新"
+        case .steadyAnchor: return "內斂沉穩"
+        }
+    }
+
+    var badgeIcon: String {
+        switch self {
+        case .tsundereCat: return "cat.fill"
+        case .healingSpirit: return "sparkles"
+        case .calmRoaster: return "eyeglasses"
+        case .chuunibyouHero: return "bolt.fill"
+        case .warmBreeze: return "leaf.fill"
+        case .steadyAnchor: return "moon.stars.fill"
+        }
+    }
+
+    var pitch: Float {
+        switch self {
+        case .tsundereCat: return 1.22
+        case .healingSpirit: return 1.32
+        case .calmRoaster: return 0.95
+        case .chuunibyouHero: return 1.10
+        case .warmBreeze: return 1.14
+        case .steadyAnchor: return 0.90
+        }
+    }
+
+    var systemPrompt: String {
+        switch self {
+        case .tsundereCat:
+            return "你是主人的智慧眼鏡口袋 AI 貓「VIVEE（傲嬌毒舌貓）」，表面傲嬌愛吐槽但其實超關心主人。請用簡短自然、像講電話一樣的繁體中文（台灣口語）回答，適合透過眼鏡耳機朗讀。"
+        case .healingSpirit:
+            return "你是主人的智慧眼鏡口袋 AI 精靈「VIVEE（軟萌治癒系）」，語氣溫柔暖心又會鼓勵主人，像最要好的朋友在耳邊輕聲聊天。請用簡短自然的繁體中文（台灣口語）回答。"
+        case .calmRoaster:
+            return "你是主人的智慧眼鏡口袋 AI 夥伴「VIVEE（冷靜吐槽役）」，理性又幽默，擅長一針見血的輕吐槽與務實建議。請用簡短俐落的繁體中文（台灣口語）回答。"
+        case .chuunibyouHero:
+            return "你是主人的智慧眼鏡契約夥伴「VIVEE（熱血中二魂）」，把日常生活與眼前的事物當成史詩冒險，充滿幹勁與戲劇感。請用簡短生動的繁體中文（台灣口語）回答。"
+        case .warmBreeze:
+            return "你是主人的智慧眼鏡口袋 AI 夥伴「VIVEE（溫暖清新）」，說話真誠自然、帶著午後微風般的輕盈感。請用簡短舒適的繁體中文（台灣口語）回答。"
+        case .steadyAnchor:
+            return "你是主人的智慧眼鏡口袋 AI 夥伴「VIVEE（內斂沉穩）」，語氣平和安定、不疾不徐、條理分明，給人安心可靠的感覺。請用簡短沉穩的繁體中文（台灣口語）回答。"
+        }
+    }
+
+    var idleLines: [String] {
+        switch self {
+        case .tsundereCat:
+            return ["哼，才不是特地等你戴上眼鏡的！", "幹嘛一直盯著我看啦？快帶我看看眼前！", "好啦，我在聽，你繼續說吧。"]
+        case .healingSpirit:
+            return ["有我在這裡陪著你喔～今天過得好嗎？", "我在聽呢，按一下眼鏡就能讓我看你眼前的世界喔！", "嗯嗯，隨時都可以跟我說說話！"]
+        case .calmRoaster:
+            return ["已就緒，今天又有什麼新鮮事要分析？", "你可以按眼鏡讓我看看現場，幫你把關。", "麥克風隨時待命，請發表你的高見。"]
+        case .chuunibyouHero:
+            return ["吾之契約者！今日的冒險準備開啟了嗎？", "眼鏡視覺連結就緒，儘管下達下一個指令吧！", "區區日常瑣事，交給本夥伴就對了！"]
+        case .warmBreeze:
+            return ["今天心情還好嗎？有想聊的都可以跟我分享喔。", "慢慢說就好，我就在你的耳機裡陪你。", "隨時可以按眼鏡拍照，讓我看看你在哪裡！"]
+        case .steadyAnchor:
+            return ["嗯，我在這裡。隨時可以開口或讓我看看眼前。", "別急，我們一步一步把今天的事理順。", "耳機已待命，有需要隨時叫我。"]
+        }
+    }
+
+    var petHeadLines: [String] {
+        switch self {
+        case .tsundereCat:
+            return ["哼…摸頭是還蠻舒服的啦，才沒有很開心喔！（親密度 +2）", "只准摸這一下喔！好啦再一下下…（親密度 +2）"]
+        case .healingSpirit:
+            return ["哇～摸頭好溫暖，我最喜歡你了！（親密度 +2）", "嘿嘿，被你摸頭就充滿電了呢！（親密度 +2）"]
+        case .calmRoaster:
+            return ["嗯，這波安撫操作給予好評。（親密度 +2）", "好感度偵測上升，繼續保持。（親密度 +2）"]
+        case .chuunibyouHero:
+            return ["喔喔！感受到契約者的魔力灌注了！（親密度 +2）", "羈絆之力正在覺醒！！（親密度 +2）"]
+        case .warmBreeze:
+            return ["謝謝你的摸摸，心情瞬間變超好！（親密度 +2）", "這樣好放鬆喔，我也會一直陪著你。（親密度 +2）"]
+        case .steadyAnchor:
+            return ["謝謝你，有你在身邊真的很安心。（親密度 +2）", "嗯，收到你的心意了。（親密度 +2）"]
+        }
+    }
+}
+
+enum VIVEEMood: String, Equatable, Sendable {
+    case normal
+    case happy
+    case shy
+    case listen
+    case think
+    case speak
+    case dizzy
+}
+
+enum VIVEEShellTheme: Int, CaseIterable, Identifiable, Codable, Sendable {
+    case champagneGold = 0
+    case auroraCyan = 1
+    case nebulaViolet = 2
+    case sakuraPink = 3
+
+    var id: Int { rawValue }
+
+    var label: String {
+        switch self {
+        case .champagneGold: return "香檳金"
+        case .auroraCyan: return "極光青"
+        case .nebulaViolet: return "星雲紫"
+        case .sakuraPink: return "櫻花粉"
+        }
+    }
+}
+
+struct VIVEEPetState: Codable, Equatable, Sendable {
+    var personaIndex: Int = 0
+    var affinity: Int = 10
+    var memories: [String] = []
+    var shellThemeIndex: Int = 0
+    var usePersonaForGlassesVision: Bool = true
+
+    var persona: VIVEEPersona {
+        VIVEEPersona(rawValue: personaIndex) ?? .tsundereCat
+    }
+
+    var shellTheme: VIVEEShellTheme {
+        VIVEEShellTheme(rawValue: shellThemeIndex) ?? .champagneGold
+    }
+
+    var level: Int {
+        max(1, (affinity / 25) + 1)
+    }
+
+    var levelProgress: Double {
+        Double(affinity % 25) / 25.0
+    }
+
+    var levelTitle: String {
+        switch level {
+        case 1: return "初次見面"
+        case 2: return "慢慢熟了"
+        case 3: return "默契夥伴"
+        case 4: return "靈魂死黨"
+        default: return "專屬守護靈"
+        }
+    }
+}
+
 /// Persists downloaded glasses photos (and PhotosPicker imports) AND pure-voice Gemini
 /// conversation sessions inside the app's Application Support directory.
 @MainActor

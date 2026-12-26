@@ -1529,4 +1529,841 @@ private struct SimultaneousInterpreterContent: View {
     }
 }
 
+// MARK: - VIVEE Pocket AI Companion Tab (Ported from ai-pocket-pet + BW1300 Glasses Synergy)
+
+struct VIVEEPetTabView: View {
+    @EnvironmentObject private var vm: BridgeViewModel
+
+    var body: some View {
+        VIVEEPetTabContent(vm: vm, voice: vm.voice, ble: vm.ble)
+    }
+}
+
+private struct VIVEEPetTabContent: View {
+    @ObservedObject var vm: BridgeViewModel
+    @ObservedObject var voice: VoiceAssistantService
+    @ObservedObject var ble: GlassesBLEManager
+
+    @State private var inputText = ""
+    @State private var continuousCallLoop = false
+    @State private var showMemorySheet = false
+    @State private var heartFloatActive = false
+    @State private var dragFlipCount = 0
+    @State private var lastDragDirection: Int = 0
+
+    private var auraColor: Color {
+        switch vm.viveeState.shellTheme {
+        case .champagneGold: return BWTheme.gold
+        case .auroraCyan: return Color(red: 0.22, green: 0.78, blue: 0.96)
+        case .nebulaViolet: return Color(red: 0.65, green: 0.48, blue: 1.0)
+        case .sakuraPink: return Color(red: 0.98, green: 0.52, blue: 0.72)
+        }
+    }
+
+    private var effectiveMood: VIVEEMood {
+        if voice.isListening { return .listen }
+        if vm.isVIVEETalking && vm.viveeMood == .think { return .think }
+        if voice.isSpeaking { return .speak }
+        return vm.viveeMood
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                ScrollView(showsIndicators: false) {
+                    VStack(spacing: 16) {
+                        personaAndAffinityHeader
+                        petInteractiveStage
+                        speechBubbleCard
+                        visionLinkageStrip
+
+                        if let err = vm.viveeError {
+                            HStack(alignment: .top, spacing: 8) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .foregroundStyle(.red)
+                                    .font(.caption)
+                                Text(err)
+                                    .font(.caption)
+                                    .foregroundStyle(.white.opacity(0.92))
+                                Spacer(minLength: 0)
+                            }
+                            .padding(11)
+                            .background(Color.red.opacity(0.20), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        }
+
+                        if !vm.viveeChatHistory.isEmpty {
+                            recentVIVEEHistoryStrip
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                    .padding(.bottom, 14)
+                }
+
+                viveeControlDock
+            }
+            .background(BWTheme.bgPrimary.ignoresSafeArea())
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .principal) {
+                    HStack(spacing: 6) {
+                        Text("VIVEE")
+                            .font(.headline.weight(.bold))
+                            .tracking(1.0)
+                            .foregroundStyle(BWTheme.textPrimary)
+                        Text("夥伴")
+                            .font(.caption2.weight(.heavy))
+                            .foregroundStyle(.black)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(auraColor, in: Capsule())
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    HStack(spacing: 10) {
+                        Button {
+                            vm.cycleVIVEEShellTheme()
+                        } label: {
+                            Circle()
+                                .fill(auraColor)
+                                .frame(width: 20, height: 20)
+                                .overlay(
+                                    Circle().stroke(Color.white.opacity(0.5), lineWidth: 1.5)
+                                )
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            showMemorySheet = true
+                        } label: {
+                            HStack(spacing: 3) {
+                                Image(systemName: "brain.head.profile")
+                                    .font(.subheadline.weight(.semibold))
+                                if !vm.viveeState.memories.isEmpty {
+                                    Text("\(vm.viveeState.memories.count)")
+                                        .font(.caption2.weight(.bold))
+                                }
+                            }
+                            .foregroundStyle(auraColor)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .sheet(isPresented: $showMemorySheet) {
+                VIVEEMemorySheet(vm: vm, auraColor: auraColor)
+            }
+            .onAppear {
+                wireVIVEEVoiceCallbacks()
+            }
+            .onDisappear {
+                continuousCallLoop = false
+                voice.onAutoCommitTranscript = nil
+                voice.onFinishSpeaking = nil
+                voice.resetAudioRoute()
+            }
+            .onChange(of: vm.viveeHeartBurstID) { _, _ in
+                triggerHeartBurst()
+            }
+        }
+    }
+
+    // MARK: - 1. Persona Blind-Box & Affinity Bar
+
+    private var personaAndAffinityHeader: some View {
+        HStack(spacing: 10) {
+            Menu {
+                ForEach(VIVEEPersona.allCases) { persona in
+                    Button {
+                        vm.selectVIVEEPersona(persona, announceAsBlindBox: false)
+                    } label: {
+                        if vm.viveeState.persona == persona {
+                            Label(persona.name, systemImage: "checkmark")
+                        } else {
+                            Label(persona.name, systemImage: persona.badgeIcon)
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: vm.viveeState.persona.badgeIcon)
+                        .font(.caption.bold())
+                        .foregroundStyle(auraColor)
+                    Text(vm.viveeState.persona.name)
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(BWTheme.textPrimary)
+                        .lineLimit(1)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(BWTheme.textSecondary)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(BWTheme.surface, in: Capsule())
+                .overlay(Capsule().stroke(auraColor.opacity(0.35), lineWidth: 1))
+            }
+
+            Button {
+                vm.rollVIVEEBlindBox()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "dice.fill")
+                        .font(.caption)
+                    Text("盲盒")
+                        .font(.caption.weight(.bold))
+                }
+                .foregroundStyle(.black)
+                .padding(.horizontal, 11)
+                .padding(.vertical, 8)
+                .background(auraColor, in: Capsule())
+            }
+            .buttonStyle(.plain)
+
+            Spacer(minLength: 4)
+
+            VStack(alignment: .trailing, spacing: 3) {
+                Text("Lv.\(vm.viveeState.level) \(vm.viveeState.levelTitle)")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(auraColor)
+                HStack(spacing: 5) {
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color.white.opacity(0.10))
+                            Capsule()
+                                .fill(auraColor)
+                                .frame(width: max(6, geo.size.width * CGFloat(vm.viveeState.levelProgress)))
+                        }
+                    }
+                    .frame(width: 54, height: 5)
+                    Text("\(vm.viveeState.affinity)")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(BWTheme.textSecondary)
+                }
+            }
+        }
+    }
+
+    // MARK: - 2. Animated Interactive VIVEE Stage
+
+    private var petInteractiveStage: some View {
+        VStack(spacing: 8) {
+            ZStack {
+                // Soft ambient radial glow behind VIVEE
+                RadialGradient(
+                    colors: [auraColor.opacity(0.24), auraColor.opacity(0.05), .clear],
+                    center: .center,
+                    startRadius: 16,
+                    endRadius: 120
+                )
+                .frame(width: 240, height: 220)
+
+                VIVEEAnimatedAvatar(
+                    mood: effectiveMood,
+                    auraColor: auraColor
+                )
+                .frame(width: 190, height: 190)
+                .contentShape(Circle())
+                .onTapGesture {
+                    vm.petVIVEEHead()
+                }
+                .gesture(
+                    DragGesture(minimumDistance: 12)
+                        .onChanged { value in
+                            let dx = value.translation.width
+                            let dir = dx > 12 ? 1 : (dx < -12 ? -1 : 0)
+                            if dir != 0 && dir != lastDragDirection {
+                                lastDragDirection = dir
+                                dragFlipCount += 1
+                                if dragFlipCount >= 3 {
+                                    dragFlipCount = 0
+                                    vm.makeVIVEEDizzy()
+                                }
+                            }
+                        }
+                        .onEnded { _ in
+                            dragFlipCount = 0
+                            lastDragDirection = 0
+                        }
+                )
+
+                // Floating Heart Burst Overlay when petted or affinity increases
+                if heartFloatActive {
+                    HStack(spacing: 14) {
+                        Image(systemName: "heart.fill")
+                            .font(.system(size: 16))
+                            .foregroundStyle(Color.pink)
+                            .offset(y: -76)
+                        Text("+2")
+                            .font(.caption.weight(.heavy))
+                            .foregroundStyle(auraColor)
+                            .offset(y: -88)
+                        Image(systemName: "heart.fill")
+                            .font(.system(size: 14))
+                            .foregroundStyle(auraColor)
+                            .offset(y: -72)
+                    }
+                    .transition(.asymmetric(
+                        insertion: .scale(scale: 0.6).combined(with: .opacity),
+                        removal: .offset(y: -26).combined(with: .opacity)
+                    ))
+                    .allowsHitTesting(false)
+                }
+            }
+            .frame(height: 204)
+
+            Text("輕點摸頭加親密度 • 快速左右晃會頭暈")
+                .font(.caption2)
+                .foregroundStyle(BWTheme.textMuted)
+        }
+    }
+
+    // MARK: - 3. VIVEE Speech Bubble
+
+    private var speechBubbleCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 10) {
+                Text(vm.viveeBubble)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(BWTheme.textPrimary)
+                    .lineSpacing(4)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
+
+                Button {
+                    if voice.isSpeaking {
+                        voice.stopSpeaking()
+                    } else {
+                        vm.speakVIVEEBubble()
+                    }
+                } label: {
+                    Image(systemName: voice.isSpeaking ? "stop.fill" : "speaker.wave.2.fill")
+                        .font(.caption.bold())
+                        .foregroundStyle(voice.isSpeaking ? Color.red : auraColor)
+                        .frame(width: 32, height: 32)
+                        .background(BWTheme.surfaceElevated, in: Circle())
+                }
+                .buttonStyle(.plain)
+            }
+
+            if voice.isListening {
+                HStack(spacing: 6) {
+                    Circle().fill(Color.red).frame(width: 7, height: 7)
+                    Text(voice.liveTranscript.isEmpty ? "正在聆聽你說的話..." : voice.liveTranscript)
+                        .font(.caption)
+                        .foregroundStyle(auraColor)
+                        .lineLimit(2)
+                }
+            }
+        }
+        .padding(14)
+        .background(BWTheme.surface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .stroke(auraColor.opacity(0.28), lineWidth: 1)
+        )
+    }
+
+    // MARK: - 4. BW1300 Glasses Vision Linkage Strip
+
+    private var visionLinkageStrip: some View {
+        Toggle(isOn: $vm.viveeState.usePersonaForGlassesVision) {
+            HStack(spacing: 8) {
+                Image(systemName: "eyeglasses")
+                    .font(.caption.bold())
+                    .foregroundStyle(BWTheme.emerald)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("眼鏡實體鍵拍照也套用 VIVEE 人格與記憶")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(BWTheme.textPrimary)
+                    Text("開啟後，按右鏡腳拍照會用「\(vm.viveeState.persona.name)」的語氣和音調播報")
+                        .font(.caption2)
+                        .foregroundStyle(BWTheme.textSecondary)
+                }
+            }
+        }
+        .tint(BWTheme.emerald)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
+        .background(BWTheme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(BWTheme.stroke, lineWidth: 1)
+        )
+    }
+
+    private var recentVIVEEHistoryStrip: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("本次對話")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(BWTheme.textSecondary)
+                Spacer()
+                Button("新對話") {
+                    vm.clearVIVEEChat()
+                }
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(auraColor)
+            }
+
+            ForEach(Array(vm.viveeChatHistory.suffix(4))) { turn in
+                HStack {
+                    if turn.role == .user { Spacer(minLength: 32) }
+                    Text(turn.text)
+                        .font(.caption)
+                        .foregroundStyle(turn.role == .user ? Color.black : BWTheme.textPrimary)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 8)
+                        .background(
+                            turn.role == .user ? auraColor : BWTheme.surfaceElevated,
+                            in: RoundedRectangle(cornerRadius: 13, style: .continuous)
+                        )
+                    if turn.role == .model { Spacer(minLength: 32) }
+                }
+            }
+        }
+        .padding(12)
+        .background(BWTheme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(BWTheme.stroke, lineWidth: 1)
+        )
+    }
+
+    // MARK: - 5. Interactive Action & Voice Dock
+
+    private var viveeControlDock: some View {
+        VStack(spacing: 9) {
+            Toggle(isOn: $continuousCallLoop) {
+                HStack(spacing: 6) {
+                    Image(systemName: "infinity")
+                        .font(.caption)
+                        .foregroundStyle(continuousCallLoop ? BWTheme.emerald : BWTheme.textSecondary)
+                    Text("口袋通話連聊（講完停頓 2 秒自動回覆＋繼續聽）")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(BWTheme.textSecondary)
+                }
+            }
+            .tint(BWTheme.emerald)
+            .padding(.horizontal, 16)
+            .padding(.top, 9)
+            .onChange(of: continuousCallLoop) { _, enabled in
+                if enabled {
+                    wireVIVEEVoiceCallbacks()
+                    if !voice.isListening && !voice.isSpeaking && !vm.isVIVEETalking {
+                        Task {
+                            do {
+                                try await voice.startListening(autoSendOnSilence: true)
+                            } catch {
+                                continuousCallLoop = false
+                                vm.viveeError = error.localizedDescription
+                            }
+                        }
+                    }
+                } else {
+                    voice.stopListening()
+                }
+            }
+
+            HStack(spacing: 10) {
+                Button {
+                    Task { await vm.lookThroughGlassesWithVIVEE() }
+                } label: {
+                    HStack(spacing: 6) {
+                        if vm.isCapturingBLEPhoto {
+                            ProgressView()
+                                .tint(BWTheme.emerald)
+                                .controlSize(.small)
+                        } else {
+                            Image(systemName: "eye.fill")
+                                .font(.subheadline.bold())
+                        }
+                        Text(vm.isCapturingBLEPhoto ? "看眼前中..." : "給 VIVEE 看眼前")
+                            .font(.subheadline.weight(.bold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                    }
+                    .foregroundStyle(BWTheme.emerald)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+                    .background(BWTheme.emeraldSurface, in: Capsule())
+                    .overlay(Capsule().stroke(BWTheme.emerald.opacity(0.40), lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .disabled(vm.isVIVEETalking || vm.isCapturingBLEPhoto)
+
+                Button {
+                    toggleVIVEEVoice()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: voice.isListening ? "stop.fill" : "mic.fill")
+                            .font(.subheadline.bold())
+                        Text(voice.isListening ? "說完了" : "對 VIVEE 說話")
+                            .font(.subheadline.weight(.bold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                    }
+                    .foregroundStyle(voice.isListening ? Color.white : Color.black)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+                    .background(voice.isListening ? Color.red : auraColor, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(vm.isVIVEETalking)
+            }
+            .padding(.horizontal, 16)
+
+            HStack(spacing: 8) {
+                TextField("跟 VIVEE 聊天（試試「我喜歡…」讓牠記住你）", text: $inputText)
+                    .font(.subheadline)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .background(BWTheme.surfaceElevated, in: Capsule())
+                    .submitLabel(.send)
+                    .onSubmit { sendTypedToVIVEE() }
+                    .disabled(vm.isVIVEETalking)
+
+                Button {
+                    sendTypedToVIVEE()
+                } label: {
+                    Image(systemName: "arrow.up.circle.fill")
+                        .font(.system(size: 30))
+                        .foregroundStyle(
+                            vm.isVIVEETalking || inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                ? BWTheme.textMuted
+                                : auraColor
+                        )
+                }
+                .disabled(vm.isVIVEETalking || inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 10)
+        }
+        .background(BWTheme.surface)
+        .overlay(alignment: .top) {
+            Divider().overlay(BWTheme.stroke)
+        }
+    }
+
+    private func triggerHeartBurst() {
+        withAnimation(.spring(duration: 0.3)) {
+            heartFloatActive = true
+        }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 900_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.35)) {
+                heartFloatActive = false
+            }
+        }
+    }
+
+    private func wireVIVEEVoiceCallbacks() {
+        voice.onAutoCommitTranscript = { spoken in
+            Task {
+                await vm.askVIVEE(spoken)
+            }
+        }
+        voice.onFinishSpeaking = {
+            if vm.viveeMood == .speak {
+                vm.viveeMood = .normal
+            }
+            guard continuousCallLoop, !vm.isVIVEETalking else { return }
+            Task {
+                try? await Task.sleep(nanoseconds: 650_000_000)
+                guard !Task.isCancelled, continuousCallLoop, !voice.isListening, !voice.isSpeaking, !vm.isVIVEETalking else { return }
+                try? await voice.startListening(autoSendOnSilence: true)
+            }
+        }
+    }
+
+    private func toggleVIVEEVoice() {
+        if voice.isListening {
+            let spoken = voice.stopListening()
+            if !spoken.isEmpty {
+                Task { await vm.askVIVEE(spoken) }
+            }
+        } else {
+            wireVIVEEVoiceCallbacks()
+            Task {
+                do {
+                    try await voice.startListening(autoSendOnSilence: continuousCallLoop)
+                } catch {
+                    vm.viveeError = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private func sendTypedToVIVEE() {
+        let q = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return }
+        inputText = ""
+        Task { await vm.askVIVEE(q) }
+    }
+}
+
+// MARK: - 30fps Native SwiftUI Animated VIVEE Cyber-Pet Avatar
+
+private struct VIVEEAnimatedAvatar: View {
+    let mood: VIVEEMood
+    let auraColor: Color
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
+            let t = timeline.date.timeIntervalSinceReferenceDate
+            let bobY = CGFloat(sin(t * 2.2) * 5.5)
+            let wobbleDeg = mood == .dizzy ? sin(t * 14.0) * 8.0 : sin(t * 1.1) * 1.8
+            let pulseScale: CGFloat = mood == .listen ? CGFloat(1.0 + sin(t * 6.0) * 0.05) : 1.0
+
+            ZStack {
+                // Listening sonar rings
+                if mood == .listen {
+                    Circle()
+                        .stroke(auraColor.opacity(0.35), lineWidth: 2)
+                        .frame(width: 172, height: 172)
+                        .scaleEffect(CGFloat(0.95 + (sin(t * 5.0) + 1.0) * 0.09))
+                }
+
+                // Cute glowing pod ears
+                HStack(spacing: 88) {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(auraColor.opacity(0.75))
+                        .frame(width: 24, height: 34)
+                        .rotationEffect(.degrees(-22))
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(auraColor.opacity(0.75))
+                        .frame(width: 24, height: 34)
+                        .rotationEffect(.degrees(22))
+                }
+                .offset(y: -58)
+
+                // Dark metallic cyber-pod body
+                RoundedRectangle(cornerRadius: 56, style: .continuous)
+                    .fill(
+                        LinearGradient(
+                            colors: [Color(red: 0.16, green: 0.175, blue: 0.21), Color(red: 0.06, green: 0.065, blue: 0.085)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                    .frame(width: 156, height: 142)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 56, style: .continuous)
+                            .stroke(
+                                LinearGradient(
+                                    colors: [auraColor.opacity(0.75), auraColor.opacity(0.18)],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                ),
+                                lineWidth: 2
+                            )
+                    )
+                    .shadow(color: auraColor.opacity(0.30), radius: 18, x: 0, y: 8)
+
+                // Glossy inner obsidian face visor
+                RoundedRectangle(cornerRadius: 42, style: .continuous)
+                    .fill(Color(red: 0.03, green: 0.035, blue: 0.045))
+                    .frame(width: 128, height: 102)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 42, style: .continuous)
+                            .stroke(Color.white.opacity(0.10), lineWidth: 1)
+                    )
+
+                // Animated Expressive Face Canvas
+                Canvas { context, size in
+                    drawVIVEEFace(context: &context, size: size, t: t)
+                }
+                .frame(width: 120, height: 92)
+            }
+            .scaleEffect(pulseScale)
+            .rotationEffect(.degrees(wobbleDeg))
+            .offset(y: bobY)
+        }
+    }
+
+    private func drawVIVEEFace(context: inout GraphicsContext, size: CGSize, t: Double) {
+        let midX = size.width * 0.5
+        let eyeY = size.height * 0.44
+        let eyeSpacing: CGFloat = 28
+        let leftEyeX = midX - eyeSpacing
+        let rightEyeX = midX + eyeSpacing
+
+        // Natural periodic blink (~140ms every 3.8s)
+        let cycle = t.truncatingRemainder(dividingBy: 3.8)
+        let isBlinking = (mood == .normal || mood == .speak) && cycle > 3.64
+        let glanceX: CGFloat = mood == .think ? 6.0 : (mood == .normal ? CGFloat(sin(t * 0.7) * 3.0) : 0)
+        let glanceY: CGFloat = mood == .think ? -5.0 : 0
+
+        let eyeColor = auraColor
+
+        // Cheek blush for happy & shy moods
+        if mood == .happy || mood == .shy {
+            let blushOpacity = mood == .shy ? 0.55 : 0.35
+            let blushColor = Color.pink.opacity(blushOpacity)
+            context.fill(
+                Path(ellipseIn: CGRect(x: leftEyeX - 18, y: eyeY + 12, width: 18, height: 9)),
+                with: .color(blushColor)
+            )
+            context.fill(
+                Path(ellipseIn: CGRect(x: rightEyeX, y: eyeY + 12, width: 18, height: 9)),
+                with: .color(blushColor)
+            )
+        }
+
+        // Eyes by mood
+        switch mood {
+        case .happy:
+            for cx in [leftEyeX, rightEyeX] {
+                var arch = Path()
+                arch.move(to: CGPoint(x: cx - 10, y: eyeY + 3))
+                arch.addQuadCurve(to: CGPoint(x: cx + 10, y: eyeY + 3), control: CGPoint(x: cx, y: eyeY - 12))
+                context.stroke(arch, with: .color(eyeColor), style: StrokeStyle(lineWidth: 4.5, lineCap: .round))
+            }
+        case .shy:
+            for (idx, cx) in [leftEyeX, rightEyeX].enumerated() {
+                var slash = Path()
+                if idx == 0 {
+                    slash.move(to: CGPoint(x: cx - 9, y: eyeY - 3))
+                    slash.addLine(to: CGPoint(x: cx + 9, y: eyeY + 4))
+                } else {
+                    slash.move(to: CGPoint(x: cx - 9, y: eyeY + 4))
+                    slash.addLine(to: CGPoint(x: cx + 9, y: eyeY - 3))
+                }
+                context.stroke(slash, with: .color(eyeColor), style: StrokeStyle(lineWidth: 4.2, lineCap: .round))
+            }
+        case .dizzy:
+            for cx in [leftEyeX, rightEyeX] {
+                var cross = Path()
+                cross.move(to: CGPoint(x: cx - 8, y: eyeY - 8))
+                cross.addLine(to: CGPoint(x: cx + 8, y: eyeY + 8))
+                cross.move(to: CGPoint(x: cx + 8, y: eyeY - 8))
+                cross.addLine(to: CGPoint(x: cx - 8, y: eyeY + 8))
+                context.stroke(cross, with: .color(eyeColor), style: StrokeStyle(lineWidth: 4.0, lineCap: .round))
+            }
+        case .normal, .listen, .think, .speak:
+            if isBlinking {
+                for cx in [leftEyeX, rightEyeX] {
+                    var line = Path()
+                    line.move(to: CGPoint(x: cx - 9, y: eyeY))
+                    line.addLine(to: CGPoint(x: cx + 9, y: eyeY))
+                    context.stroke(line, with: .color(eyeColor), style: StrokeStyle(lineWidth: 4.0, lineCap: .round))
+                }
+            } else {
+                let h: CGFloat = mood == .listen ? 24 : 20
+                let w: CGFloat = mood == .listen ? 17 : 15
+                for cx in [leftEyeX, rightEyeX] {
+                    let rect = CGRect(
+                        x: cx - w * 0.5 + glanceX,
+                        y: eyeY - h * 0.5 + glanceY,
+                        width: w,
+                        height: h
+                    )
+                    context.fill(Path(roundedRect: rect, cornerRadius: w * 0.48), with: .color(eyeColor))
+                    let shine = CGRect(x: rect.minX + 3, y: rect.minY + 3, width: 4.5, height: 4.5)
+                    context.fill(Path(ellipseIn: shine), with: .color(.white.opacity(0.85)))
+                }
+            }
+        }
+
+        // Mouth by mood
+        let mouthY = size.height * 0.72
+        switch mood {
+        case .speak:
+            let openH = CGFloat(5.0 + abs(sin(t * 13.0)) * 10.0)
+            let mouthRect = CGRect(x: midX - 9, y: mouthY - openH * 0.5, width: 18, height: openH)
+            context.fill(Path(roundedRect: mouthRect, cornerRadius: openH * 0.5), with: .color(eyeColor))
+        case .think:
+            var thinkLine = Path()
+            thinkLine.move(to: CGPoint(x: midX - 7, y: mouthY))
+            thinkLine.addLine(to: CGPoint(x: midX + 7, y: mouthY - 2))
+            context.stroke(thinkLine, with: .color(eyeColor), style: StrokeStyle(lineWidth: 3.5, lineCap: .round))
+        case .dizzy:
+            var wavy = Path()
+            wavy.move(to: CGPoint(x: midX - 11, y: mouthY))
+            wavy.addQuadCurve(to: CGPoint(x: midX, y: mouthY), control: CGPoint(x: midX - 5, y: mouthY - 6))
+            wavy.addQuadCurve(to: CGPoint(x: midX + 11, y: mouthY), control: CGPoint(x: midX + 5, y: mouthY + 6))
+            context.stroke(wavy, with: .color(eyeColor), style: StrokeStyle(lineWidth: 3.5, lineCap: .round))
+        case .shy:
+            var catMouth = Path()
+            catMouth.move(to: CGPoint(x: midX - 10, y: mouthY - 1))
+            catMouth.addQuadCurve(to: CGPoint(x: midX, y: mouthY + 3), control: CGPoint(x: midX - 5, y: mouthY + 6))
+            catMouth.addQuadCurve(to: CGPoint(x: midX + 10, y: mouthY - 1), control: CGPoint(x: midX + 5, y: mouthY + 6))
+            context.stroke(catMouth, with: .color(eyeColor), style: StrokeStyle(lineWidth: 3.5, lineCap: .round))
+        case .normal, .happy, .listen:
+            var smile = Path()
+            let curveDepth: CGFloat = mood == .happy ? 11 : 7
+            smile.move(to: CGPoint(x: midX - 11, y: mouthY - 2))
+            smile.addQuadCurve(to: CGPoint(x: midX + 11, y: mouthY - 2), control: CGPoint(x: midX, y: mouthY + curveDepth))
+            context.stroke(smile, with: .color(eyeColor), style: StrokeStyle(lineWidth: 3.8, lineCap: .round))
+        }
+    }
+}
+
+// MARK: - VIVEE Memory Wall Sheet
+
+private struct VIVEEMemorySheet: View {
+    @ObservedObject var vm: BridgeViewModel
+    let auraColor: Color
+    @Environment(\.dismiss) private var dismiss
+    @State private var newMemoryText = ""
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    HStack(spacing: 8) {
+                        TextField("新增一條記憶（例：我喜歡喝冰美式）", text: $newMemoryText)
+                        Button("記住") {
+                            vm.addVIVEEMemory(newMemoryText)
+                            newMemoryText = ""
+                        }
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(auraColor)
+                        .disabled(newMemoryText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                } header: {
+                    Text("教 VIVEE 記住你的事")
+                } footer: {
+                    Text("平常聊天提到「我喜歡…／我愛吃…／我住在…／我是…」也會自動收錄進來。")
+                }
+                .listRowBackground(BWTheme.surface)
+
+                Section("VIVEE 的記憶牆（\(vm.viveeState.memories.count)）") {
+                    if vm.viveeState.memories.isEmpty {
+                        Text("還沒有記憶喔！試著跟 VIVEE 說「我喜歡吃拉麵」吧。")
+                            .font(.caption)
+                            .foregroundStyle(BWTheme.textSecondary)
+                    } else {
+                        ForEach(vm.viveeState.memories, id: \.self) { item in
+                            HStack(spacing: 8) {
+                                Image(systemName: "sparkle")
+                                    .font(.caption2)
+                                    .foregroundStyle(auraColor)
+                                Text(item)
+                                    .font(.subheadline)
+                                    .foregroundStyle(BWTheme.textPrimary)
+                            }
+                        }
+                        .onDelete { offsets in
+                            vm.deleteVIVEEMemory(at: offsets)
+                        }
+                    }
+                }
+                .listRowBackground(BWTheme.surface)
+            }
+            .scrollContentBackground(.hidden)
+            .background(BWTheme.bgPrimary.ignoresSafeArea())
+            .navigationTitle("VIVEE 記憶牆")
+            .navigationBarTitleDisplayMode(.inline)
+            .preferredColorScheme(.dark)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") { dismiss() }
+                        .foregroundStyle(auraColor)
+                }
+            }
+        }
+    }
+}
+
 

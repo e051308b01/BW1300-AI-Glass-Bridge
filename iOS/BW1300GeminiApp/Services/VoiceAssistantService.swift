@@ -166,7 +166,7 @@ final class VoiceAssistantService: NSObject, ObservableObject {
         return liveTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    func speak(_ text: String) {
+    func speak(_ text: String, pitchMultiplier: Float = 1.0) {
         let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty else { return }
         stopSpeaking()
@@ -180,6 +180,7 @@ final class VoiceAssistantService: NSObject, ObservableObject {
         let utterance = AVSpeechUtterance(string: cleaned)
         utterance.voice = AVSpeechSynthesisVoice(language: "zh-TW")
         utterance.rate = AVSpeechUtteranceDefaultSpeechRate
+        utterance.pitchMultiplier = min(2.0, max(0.5, pitchMultiplier))
         isSpeaking = true
         synthesizer.speak(utterance)
     }

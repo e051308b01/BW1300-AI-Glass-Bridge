@@ -2,8 +2,11 @@ import Foundation
 import SwiftUI
 import BW1300SharedCore
 
+import UIKit
+
 enum AppTab: Hashable {
     case sync
+    case pet
     case gallery
     case settings
 }
@@ -55,6 +58,22 @@ final class BridgeViewModel: ObservableObject {
     @Published var interpreterSaveNotice: String?
     @Published var isSummarizingInterpreter = false
     @Published var interpreterSummary: String?
+
+    // VIVEE Pocket AI Companion (integrated with BW1300 glasses)
+    @Published var viveeState: VIVEEPetState {
+        didSet {
+            if let encoded = try? JSONEncoder().encode(viveeState) {
+                UserDefaults.standard.set(encoded, forKey: "bw1300.ios.viveeStateJSON")
+            }
+        }
+    }
+    @Published var viveeMood: VIVEEMood = .normal
+    @Published var viveeBubble: String = ""
+    @Published var viveeChatHistory: [BWGeminiChatTurn] = []
+    @Published var isVIVEETalking = false
+    @Published var viveeHeartBurstID: Int = 0
+    @Published var viveeError: String?
+    private var viveeMoodResetTask: Task<Void, Never>?
 
     // Experimental direct glasses live-view / remote shutter / BLE AA15 direct photo
     @Published var isCapturingBLEPhoto = false
@@ -168,6 +187,13 @@ final class BridgeViewModel: ObservableObject {
             .flatMap(InterpreterSpeechRate.init(rawValue:)) ?? .normal
         self.interpreterSpeechRate = savedRate
         interpreter.speechRate = savedRate
+        if let rawPet = d.data(forKey: "bw1300.ios.viveeStateJSON"),
+           let decodedPet = try? JSONDecoder().decode(VIVEEPetState.self, from: rawPet) {
+            self.viveeState = decodedPet
+        } else {
+            self.viveeState = VIVEEPetState()
+        }
+        self.viveeBubble = self.viveeState.persona.idleLines.first ?? "嗨！我已經準備好陪你了。"
         refreshKeychainFlags()
 
         ble.onUnsolicitedBLEPhoto = { [weak self] jpegData in
@@ -908,7 +934,8 @@ final class BridgeViewModel: ObservableObject {
         defer { isAsking = false }
 
         do {
-            let client = try makeGeminiClient()
+            let useVIVEE = viveeState.usePersonaForGlassesVision
+            let client = try (useVIVEE ? makeVIVEEClient() : makeGeminiClient())
             let ocrHints = attachOCRToGemini ? record.ocrLines : []
             let reply = try await client.ask(
                 imageData: data,
@@ -923,8 +950,12 @@ final class BridgeViewModel: ObservableObject {
                 ],
                 for: recordID
             )
+            if useVIVEE {
+                viveeState.affinity += 1
+                viveeBubble = reply
+            }
             if autoSpeakAnswers {
-                voice.speak(reply)
+                voice.speak(reply, pitchMultiplier: useVIVEE ? viveeState.persona.pitch : 1.0)
             }
         } catch {
             lastErrorMessage = friendlyGeminiError(error)
@@ -1148,6 +1179,247 @@ final class BridgeViewModel: ObservableObject {
             }
             interpreterError = friendlyGeminiError(error)
         }
+    }
+
+    // MARK: - VIVEE Pocket AI Companion (ported from ai-pocket-pet + BW1300 Glasses Vision)
+
+    func petVIVEEHead() {
+        viveeError = nil
+        viveeState.affinity += 2
+        viveeHeartBurstID += 1
+        let generator = UIImpactFeedbackGenerator(style: .soft)
+        generator.impactOccurred()
+
+        let lines = viveeState.persona.petHeadLines
+        let line = lines[viveeHeartBurstID % max(1, lines.count)]
+        viveeBubble = line
+        let nextMood: VIVEEMood = (viveeState.persona == .tsundereCat || viveeHeartBurstID % 3 == 0) ? .shy : .happy
+        setVIVEETemporaryMood(nextMood, durationSeconds: 2.8)
+    }
+
+    func makeVIVEEDizzy() {
+        viveeError = nil
+        let generator = UINotificationFeedbackGenerator()
+        generator.notificationOccurred(.warning)
+        viveeBubble = "嗚哇～頭好暈，別一直晃我啦！"
+        setVIVEETemporaryMood(.dizzy, durationSeconds: 2.6)
+    }
+
+    func rollVIVEEBlindBox() {
+        let all = VIVEEPersona.allCases
+        let nextIdx = (viveeState.personaIndex + 1) % all.count
+        selectVIVEEPersona(all[nextIdx], announceAsBlindBox: true)
+    }
+
+    func selectVIVEEPersona(_ persona: VIVEEPersona, announceAsBlindBox: Bool = false) {
+        viveeError = nil
+        viveeState.personaIndex = persona.rawValue
+        viveeHeartBurstID += 1
+        let generator = UIImpactFeedbackGenerator(style: .medium)
+        generator.impactOccurred()
+
+        let greeting = announceAsBlindBox
+            ? "盲盒開啟！我是\(persona.name)！\(persona.idleLines.first ?? "")"
+            : (persona.idleLines.first ?? "嗨！我是\(persona.name)。")
+        viveeBubble = greeting
+        setVIVEETemporaryMood(.happy, durationSeconds: 3.0)
+        if autoSpeakAnswers {
+            voice.speak(greeting, pitchMultiplier: persona.pitch)
+        }
+    }
+
+    func cycleVIVEEShellTheme() {
+        let all = VIVEEShellTheme.allCases
+        viveeState.shellThemeIndex = (viveeState.shellThemeIndex + 1) % all.count
+        let generator = UIImpactFeedbackGenerator(style: .light)
+        generator.impactOccurred()
+    }
+
+    func addVIVEEMemory(_ raw: String) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !viveeState.memories.contains(trimmed) else { return }
+        viveeState.memories.insert(trimmed, at: 0)
+        if viveeState.memories.count > 30 {
+            viveeState.memories = Array(viveeState.memories.prefix(30))
+        }
+    }
+
+    func deleteVIVEEMemory(at offsets: IndexSet) {
+        viveeState.memories.remove(atOffsets: offsets)
+    }
+
+    func clearVIVEEChat() {
+        voice.stopSpeaking()
+        viveeChatHistory.removeAll()
+        viveeError = nil
+        viveeMood = .normal
+        viveeBubble = viveeState.persona.idleLines.first ?? "我們重新開始聊吧！"
+    }
+
+    func speakVIVEEBubble() {
+        let text = viveeBubble.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        viveeMood = .speak
+        voice.speak(text, pitchMultiplier: viveeState.persona.pitch)
+    }
+
+    func askVIVEE(_ text: String) async {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !isVIVEETalking, !trimmed.isEmpty else { return }
+        isVIVEETalking = true
+        viveeError = nil
+        viveeMoodResetTask?.cancel()
+        viveeMood = .think
+        viveeBubble = "思考中…"
+        defer { isVIVEETalking = false }
+
+        let learnedNewMemory = extractAndStoreVIVEEMemory(from: trimmed)
+
+        do {
+            let client = try makeVIVEEClient()
+            let promptForAI = learnedNewMemory
+                ? "\(trimmed)\n（系統提示：你剛剛記住了主人這件新喜好，可以在回答裡自然提到你記下來了。）"
+                : trimmed
+            let reply = try await client.ask(
+                imageData: nil,
+                question: promptForAI,
+                history: viveeChatHistory
+            )
+            let newTurns = [
+                BWGeminiChatTurn(role: .user, text: trimmed),
+                BWGeminiChatTurn(role: .model, text: reply)
+            ]
+            viveeChatHistory.append(contentsOf: newTurns)
+            _ = mediaStore.appendVoiceTurns(newTurns, sessionID: nil)
+
+            viveeState.affinity += learnedNewMemory ? 3 : 1
+            if learnedNewMemory {
+                viveeHeartBurstID += 1
+            }
+            viveeBubble = reply
+
+            if autoSpeakAnswers {
+                viveeMood = .speak
+                voice.speak(reply, pitchMultiplier: viveeState.persona.pitch)
+            } else {
+                setVIVEETemporaryMood(.happy, durationSeconds: 3.0)
+            }
+        } catch {
+            viveeMood = .normal
+            viveeError = friendlyGeminiError(error)
+        }
+    }
+
+    /// Killer synergy: VIVEE looks through your BW1300 glasses lens over BLE AA15
+    /// and reacts in its active persona voice & tone directly into your glasses earphones!
+    func lookThroughGlassesWithVIVEE() async {
+        guard !isVIVEETalking, !isCapturingBLEPhoto else { return }
+        isVIVEETalking = true
+        isCapturingBLEPhoto = true
+        viveeError = nil
+        viveeMoodResetTask?.cancel()
+        viveeMood = .listen
+        viveeBubble = "讓我透過你的 BW1300 眼鏡看看眼前…"
+        defer {
+            isVIVEETalking = false
+            isCapturingBLEPhoto = false
+        }
+
+        do {
+            let rawJPEG = try await ble.capturePhotoOverBLE(devicePrefix: bleDevicePrefix, highQuality: true)
+            let enhancedJPEG = BLEImageEnhancer.enhanceIfLowResolution(rawJPEG)
+            let stamp = Int(Date().timeIntervalSince1970)
+            let record = try mediaStore.saveImportedPhoto(name: "GlassesBLE_\(stamp).jpg", data: enhancedJPEG)
+            await autoSaveToPhotosIfEnabled(record: record, data: enhancedJPEG)
+
+            viveeMood = .think
+            viveeBubble = "收到畫面了，讓我仔細看看…"
+
+            let client = try makeVIVEEClient()
+            let question = "主人剛剛透過智慧眼鏡讓你看眼前的畫面。請完全用你目前的個性語氣，用 1 到 3 句簡短自然、帶點互動感的繁體中文口語對主人說說你看到什麼或給出反應。"
+            let reply = try await client.ask(
+                imageData: enhancedJPEG,
+                question: question,
+                history: viveeChatHistory.suffix(4).map { $0 }
+            )
+
+            mediaStore.appendChatTurns(
+                [
+                    BWGeminiChatTurn(role: .user, text: "（給 VIVEE 看眼前）"),
+                    BWGeminiChatTurn(role: .model, text: reply)
+                ],
+                for: record.id
+            )
+            viveeChatHistory.append(BWGeminiChatTurn(role: .user, text: "（透過眼鏡看眼前）"))
+            viveeChatHistory.append(BWGeminiChatTurn(role: .model, text: reply))
+
+            viveeState.affinity += 3
+            viveeHeartBurstID += 1
+            viveeBubble = reply
+
+            if autoSpeakAnswers {
+                viveeMood = .speak
+                voice.speak(reply, pitchMultiplier: viveeState.persona.pitch)
+            } else {
+                setVIVEETemporaryMood(.happy, durationSeconds: 3.5)
+            }
+        } catch {
+            viveeMood = .normal
+            viveeError = friendlyGeminiError(error)
+        }
+    }
+
+    private func extractAndStoreVIVEEMemory(from text: String) -> Bool {
+        let triggers = ["我喜歡", "我住在", "我是", "我愛吃", "我不吃", "我叫"]
+        guard triggers.contains(where: { text.contains($0) }) else { return false }
+        let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard cleaned.count <= 60, !viveeState.memories.contains(cleaned) else { return false }
+        viveeState.memories.insert(cleaned, at: 0)
+        if viveeState.memories.count > 30 {
+            viveeState.memories = Array(viveeState.memories.prefix(30))
+        }
+        return true
+    }
+
+    private func setVIVEETemporaryMood(_ mood: VIVEEMood, durationSeconds: Double) {
+        viveeMood = mood
+        viveeMoodResetTask?.cancel()
+        viveeMoodResetTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(durationSeconds * 1_000_000_000))
+            guard let self = self, !Task.isCancelled else { return }
+            if !self.voice.isListening && !self.voice.isSpeaking && !self.isVIVEETalking {
+                self.viveeMood = .normal
+            }
+        }
+    }
+
+    private func makeVIVEEClient() throws -> BWGeminiClient {
+        guard let apiKey = KeychainStore.read(
+            service: KeychainSecretKey.geminiService,
+            account: KeychainSecretKey.geminiAccount
+        ) else {
+            throw BWGeminiError.missingAPIKey
+        }
+
+        let persona = viveeState.persona
+        var instruction = """
+        \(persona.systemPrompt)
+        你現在與主人的親密度是 \(viveeState.affinity)（Lv.\(viveeState.level) \(viveeState.levelTitle)）。
+        若收到眼鏡藍牙低解析度預覽圖，請盡力從輪廓、顏色與場景判別並自然回應，不要動不動拒絕回答。
+        回答請保持簡短有溫度（約 1～3 句話），適合用眼鏡耳機直接聽。
+        """
+        if !viveeState.memories.isEmpty {
+            let memList = viveeState.memories.prefix(12).map { "• \($0)" }.joined(separator: "\n")
+            instruction += "\n\n你記得關於主人的事（適時自然帶入，不必每句硬提）：\n\(memList)"
+        }
+
+        let config = BWGeminiConfiguration(
+            apiKey: apiKey,
+            model: geminiModel,
+            systemInstruction: instruction,
+            enableGoogleSearch: enableGoogleSearch
+        )
+        return BWGeminiClient(configuration: config)
     }
 
     private func makeFastTranslationClient() throws -> BWGeminiClient {
