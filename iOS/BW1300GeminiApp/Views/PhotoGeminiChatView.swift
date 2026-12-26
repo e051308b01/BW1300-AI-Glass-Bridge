@@ -3698,7 +3698,9 @@ private struct GlassesRTSPLivePreviewContent: View {
         VStack(spacing: 6) {
             HStack(spacing: 8) {
                 Button {
-                    vm.stopRTSPLiveStream(alsoStopHotspot: true)
+                    // Close viewfinder without sending BLE 0x67 00 so user can re-enter seamlessly;
+                    // use the dedicated red "關熱點" button when done to cool down the glasses.
+                    vm.stopRTSPLiveStream(alsoStopHotspot: false)
                     vm.showRTSPLivePreview = false
                 } label: {
                     Image(systemName: "xmark")
@@ -3804,6 +3806,12 @@ private struct GlassesRTSPLivePreviewContent: View {
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(.white)
                     .multilineTextAlignment(.center)
+                if !engine.diagnosticText.isEmpty {
+                    Text(engine.diagnosticText)
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.white.opacity(0.72))
+                        .multilineTextAlignment(.center)
+                }
                 Button {
                     localWiFiIP = BWNovatekClient.localWiFiIPv4Address()
                     Task { await vm.startRTSPLiveStream(forceResetLiveView: true) }
@@ -3838,6 +3846,13 @@ private struct GlassesRTSPLivePreviewContent: View {
                     Text(msg)
                         .font(.caption2)
                         .foregroundStyle(.orange)
+                        .multilineTextAlignment(.center)
+                }
+
+                if !engine.diagnosticText.isEmpty {
+                    Text(engine.diagnosticText)
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.white.opacity(0.62))
                         .multilineTextAlignment(.center)
                 }
 

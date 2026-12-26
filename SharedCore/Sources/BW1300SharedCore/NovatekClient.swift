@@ -345,28 +345,71 @@ public final class BWNovatekClient: @unchecked Sendable {
         #endif
     }
 
-    /// Activates Novatek Movie/LiveView mode (`cmd=3001&par=1` -> `cmd=2015&par=1`)
-    /// and returns the live RTSP URL (from `cmd=2019` or default `rtsp://host/xxx.mov`).
-    /// Passing `resetFirst: true` sends `cmd=2015&par=0` first to cleanly reset a stale LIVE555 session.
-    public func prepareLiveViewRTSP(resetFirst: Bool = false) async -> (rtspURL: String, host: String, port: UInt16, path: String) {
+    /// Activates Novatek Movie/LiveView mode and returns the live RTSP URL + reachability telemetry.
+    /// - Fast path (`resetFirst == false`): probes `cmd=2019` (short timeout) and sends lightweight `cmd=2015&par=1`
+    ///   WITHOUT redundantly calling `cmd=3001&par=1` (which resets LIVE555 on already-active Movie mode!).
+    /// - Full reset (`resetFirst == true`): sends `2015=0 -> 3001=1 -> 2015=1 -> 2019` using short timeouts (2.5s each).
+    public func prepareLiveViewRTSP(resetFirst: Bool = false) async -> (
+        rtspURL: String,
+        host: String,
+        port: UInt16,
+        path: String,
+        httpReachable: Bool,
+        diagnostic: String
+    ) {
         if resetFirst {
-            _ = await queryRawCGI(cmd: 2015, par: 0)
-            try? await Task.sleep(nanoseconds: 450_000_000)
-        }
-        _ = try? await switchMode(1)
-        try? await Task.sleep(nanoseconds: 250_000_000)
-        _ = await queryRawCGI(cmd: 2015, par: 1)
-        try? await Task.sleep(nanoseconds: 400_000_000)
+            let rStop = await queryRawCGI(cmd: 2015, par: 0, timeout: 2.2)
+            try? await Task.sleep(nanoseconds: 380_000_000)
+            let rMode = await queryRawCGI(cmd: 3001, par: 1, timeout: 2.5)
+            try? await Task.sleep(nanoseconds: 320_000_000)
+            let rStart = await queryRawCGI(cmd: 2015, par: 1, timeout: 2.5)
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            let xml2019 = await queryRawCGI(cmd: 2019, timeout: 2.2)
 
-        if let xml = await queryRawCGI(cmd: 2019),
+            let reachable = (rStop != nil || rMode != nil || rStart != nil || xml2019 != nil)
+            let diag = "重設 2015=0(\(rStop != nil ? "✓" : "×")) 3001=1(\(rMode != nil ? "✓" : "×")) 2015=1(\(rStart != nil ? "✓" : "×"))"
+            if let xml = xml2019,
+               let first = Self.extractRTSPLinks(from: xml).first,
+               let parsed = URL(string: first) {
+                let h = parsed.host ?? host
+                let p = UInt16(parsed.port ?? 554)
+                let path = parsed.path.isEmpty ? "/xxx.mov" : parsed.path
+                return (first, h, p, path, reachable, diag)
+            }
+            return ("rtsp://\(host)/xxx.mov", host, 554, "/xxx.mov", reachable, diag)
+        }
+
+        // Fast path: check 2019 first; if HTTP is alive, gently ensure LiveView 2015=1 without kicking mode 3001.
+        let xml2019 = await queryRawCGI(cmd: 2019, timeout: 2.0)
+        if let xml = xml2019,
            let first = Self.extractRTSPLinks(from: xml).first,
            let parsed = URL(string: first) {
+            let rStart = await queryRawCGI(cmd: 2015, par: 1, timeout: 2.0)
+            try? await Task.sleep(nanoseconds: 180_000_000)
             let h = parsed.host ?? host
             let p = UInt16(parsed.port ?? 554)
             let path = parsed.path.isEmpty ? "/xxx.mov" : parsed.path
-            return (first, h, p, path)
+            return (first, h, p, path, true, "快連 2019✓ 2015=1(\(rStart != nil ? "✓" : "×"))")
         }
-        return ("rtsp://\(host)/xxx.mov", host, 554, "/xxx.mov")
+
+        // Fallback quick activation if 2019 didn't return a link yet
+        let rMode = await queryRawCGI(cmd: 3001, par: 1, timeout: 2.2)
+        if rMode != nil {
+            try? await Task.sleep(nanoseconds: 260_000_000)
+            let rStart = await queryRawCGI(cmd: 2015, par: 1, timeout: 2.2)
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            if let xml = await queryRawCGI(cmd: 2019, timeout: 2.0),
+               let first = Self.extractRTSPLinks(from: xml).first,
+               let parsed = URL(string: first) {
+                let h = parsed.host ?? host
+                let p = UInt16(parsed.port ?? 554)
+                let path = parsed.path.isEmpty ? "/xxx.mov" : parsed.path
+                return (first, h, p, path, true, "啟用 3001=1✓ 2015=1(\(rStart != nil ? "✓" : "×"))")
+            }
+            return ("rtsp://\(host)/xxx.mov", host, 554, "/xxx.mov", true, "啟用 3001=1✓ 2015=1(\(rStart != nil ? "✓" : "×"))")
+        }
+
+        return ("rtsp://\(host)/xxx.mov", host, 554, "/xxx.mov", false, "眼鏡 HTTP :80 無回應")
     }
 
     /// Reads the device's current Wi-Fi (`en0`) IPv4 address using POSIX `getifaddrs`.
@@ -532,15 +575,16 @@ public final class BWNovatekClient: @unchecked Sendable {
         )
     }
 
-    private func queryRawCGI(cmd: Int, par: Int? = nil) async -> String? {
-        let resp = await fetchRawCGIBytes(cmd: cmd, par: par)
+    private func queryRawCGI(cmd: Int, par: Int? = nil, timeout: TimeInterval = 3.5) async -> String? {
+        let resp = await fetchRawCGIBytes(cmd: cmd, par: par, timeout: timeout)
         guard resp.statusCode == 200 else { return nil }
         return resp.utf8Preview
     }
 
     private func fetchRawCGIBytes(
         cmd: Int,
-        par: Int? = nil
+        par: Int? = nil,
+        timeout: TimeInterval = 3.5
     ) async -> (statusCode: Int?, data: Data?, utf8Preview: String?) {
         var components = URLComponents()
         components.scheme = "http"
@@ -559,7 +603,7 @@ public final class BWNovatekClient: @unchecked Sendable {
 
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
-        request.timeoutInterval = 3.5
+        request.timeoutInterval = timeout
         request.setValue("close", forHTTPHeaderField: "Connection")
 
         guard let (data, resp) = try? await session.data(for: request),

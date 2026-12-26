@@ -271,10 +271,16 @@ final class BridgeViewModel: ObservableObject {
 
     // MARK: - App Foreground Auto-Detection
 
+    /// Prevents background `cmd=3015` photo auto-sync from hijacking Novatek LiveView mode during/right after RTSP preview.
+    private var suppressAutoSyncUntil: Date = .distantPast
+
     /// Called whenever user switches back from iOS Wi-Fi Settings (or opens the app).
     func handleAppBecameActive() async {
         mediaStore.reloadVoiceSessions()
         ble.startAutoConnect(devicePrefix: bleDevicePrefix)
+        guard !showRTSPLivePreview, Date() >= suppressAutoSyncUntil else {
+            return
+        }
         // Silently probe 192.168.1.254 with short timeout to detect glasses Wi-Fi automatically.
         let quickProbeClient = makeQuickProbeClient()
         if let items = try? await quickProbeClient.fetchMediaList() {
@@ -796,12 +802,13 @@ final class BridgeViewModel: ObservableObject {
         ble.stopLivePreviewWiFi()
     }
 
-    /// Stage 2: Activate Novatek LiveView (`3001=1` -> `2015=1`, with optional `2015=0` reset first)
-    /// and start pure-Swift RTSP H.264 stream.
+    /// Stage 2: Activate Novatek LiveView (fast-path or full `2015=0 -> 3001=1 -> 2015=1` reset)
+    /// and start pure-Swift RTSP H.264 stream with auto-recovery + live diagnostics.
     func startRTSPLiveStream(forceResetLiveView: Bool = false) async {
         let attemptID = UUID()
         rtspConnectTaskID = attemptID
         rtspSnapshotFeedback = nil
+        suppressAutoSyncUntil = Date().addingTimeInterval(30)
         if !forceResetLiveView {
             rtspAutoResetAttempted = false
         }
@@ -811,6 +818,7 @@ final class BridgeViewModel: ObservableObject {
         rtspEngine.statusText = forceResetLiveView
             ? "正在重設眼鏡直播引擎（2015=0→1）..."
             : "正在啟動眼鏡 LiveView..."
+        rtspEngine.diagnosticText = forceResetLiveView ? "執行完整 CGI 重設..." : "探測眼鏡 HTTP :80..."
 
         rtspEngine.onHandshakeTimeout = { [weak self] reason in
             guard let self, self.showRTSPLivePreview, self.rtspConnectTaskID == attemptID else { return }
@@ -823,7 +831,33 @@ final class BridgeViewModel: ObservableObject {
             }
         }
 
-        let prep = await novatek.prepareLiveViewRTSP(resetFirst: forceResetLiveView)
+        rtspEngine.onStreamStalled = { [weak self] in
+            guard let self, self.showRTSPLivePreview, self.rtspConnectTaskID == attemptID else { return }
+            if !self.rtspAutoResetAttempted {
+                self.rtspAutoResetAttempted = true
+                Task { await self.startRTSPLiveStream(forceResetLiveView: true) }
+            }
+        }
+
+        var prep = await novatek.prepareLiveViewRTSP(resetFirst: forceResetLiveView)
+        guard rtspConnectTaskID == attemptID, showRTSPLivePreview else { return }
+        rtspEngine.diagnosticText = prep.diagnostic
+
+        // If HTTP :80 didn't respond at all (e.g. previous 0x67 00 turned off LiveView),
+        // auto-re-wake via BLE 0x67 30 if BLE is connected, then re-probe once!
+        if !prep.httpReachable && ble.isConnected && !forceResetLiveView {
+            rtspEngine.statusText = "眼鏡直播服務已休眠，正在透過藍牙自動喚醒（0x67）..."
+            rtspEngine.diagnosticText = "HTTP :80 無回應 → 藍牙補送 0x67 30"
+            _ = try? await ble.wakeLivePreviewWiFi(
+                devicePrefix: bleDevicePrefix,
+                fallbackSSID: fallbackSSID
+            )
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            guard rtspConnectTaskID == attemptID, showRTSPLivePreview else { return }
+            prep = await novatek.prepareLiveViewRTSP(resetFirst: false)
+            rtspEngine.diagnosticText = prep.diagnostic
+        }
+
         guard rtspConnectTaskID == attemptID, showRTSPLivePreview else { return }
         rtspEngine.start(host: prep.host, port: prep.port, path: prep.path)
     }
@@ -832,7 +866,9 @@ final class BridgeViewModel: ObservableObject {
     func stopRTSPLiveStream(alsoStopHotspot: Bool) {
         rtspConnectTaskID = nil
         rtspAutoResetAttempted = false
+        suppressAutoSyncUntil = Date().addingTimeInterval(20)
         rtspEngine.onHandshakeTimeout = nil
+        rtspEngine.onStreamStalled = nil
         if voice.isListening {
             _ = voice.stopListening()
             voice.onAutoCommitTranscript = nil
@@ -844,15 +880,11 @@ final class BridgeViewModel: ObservableObject {
         }
     }
 
-    /// Stage 3 (Dual-Path Live AI): Captures the current upright RTSP frame WITHOUT stopping glasses Wi-Fi,
-    /// sends it to Gemini strictly over iPhone 4G/5G cellular (`requiredInterfaceType = .cellular`),
+    /// Stage 3 (Dual-Path Live AI): Captures the current upright RTSP frame OFF the main thread WITHOUT stopping
+    /// glasses Wi-Fi, sends it to Gemini strictly over iPhone 4G/5G cellular (`requiredInterfaceType = .cellular`),
     /// and speaks the vivid Vision-Mode reply directly into the glasses earphones!
     func askLiveRTSPWithGemini(question: String? = nil, rotationDegrees: Int = 270) async {
         guard !isLiveRTSPAsking else { return }
-        guard let jpeg = rtspEngine.captureCurrentFrameJPEG(rotationDegrees: rotationDegrees), jpeg.count > 1024 else {
-            liveRTSPLastError = "尚未收到完整即時畫面，請稍候 1 秒再問。"
-            return
-        }
 
         let cleanedQ = question?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let prompt = cleanedQ.isEmpty ? selectedVisionMode.defaultLivePrompt : cleanedQ
@@ -864,6 +896,12 @@ final class BridgeViewModel: ObservableObject {
 
         let generator = UIImpactFeedbackGenerator(style: .light)
         generator.impactOccurred()
+
+        guard let jpeg = await rtspEngine.captureCurrentFrameJPEGAsync(rotationDegrees: rotationDegrees),
+              jpeg.count > 1024 else {
+            liveRTSPLastError = "尚未收到完整即時畫面，請稍候 1 秒再問。"
+            return
+        }
 
         do {
             let client = try makeGeminiClient(
@@ -900,7 +938,8 @@ final class BridgeViewModel: ObservableObject {
         }
     }
 
-    /// Toggles on-device offline speech recognition while connected to glasses Wi-Fi,
+    /// Toggles on-device offline speech recognition using iPhone mic + glasses A2DP earphones
+    /// (avoiding Bluetooth HFP call mode so BW1300 Wi-Fi/camera never freezes!),
     /// then automatically sends the spoken question + live glasses frame to Gemini over 4G/5G!
     func toggleLiveRTSPVoiceQuestion(rotationDegrees: Int = 270) async {
         if voice.isListening {
@@ -924,7 +963,8 @@ final class BridgeViewModel: ObservableObject {
             try await voice.startListening(
                 autoSendOnSilence: true,
                 preferOnDevice: true,
-                silenceSeconds: 1.8
+                silenceSeconds: 1.8,
+                avoidBluetoothHFP: true
             )
         } catch {
             voice.onAutoCommitTranscript = nil
@@ -943,7 +983,8 @@ final class BridgeViewModel: ObservableObject {
 
     /// Stage 2: Instant hardware-decoded HD JPEG snapshot from the live RTSP stream.
     func captureRTSPFrame(saveToPhotos: Bool, openInGemini: Bool, rotationDegrees: Int = 270) async {
-        guard let jpeg = rtspEngine.captureCurrentFrameJPEG(rotationDegrees: rotationDegrees), jpeg.count > 1024 else {
+        guard let jpeg = await rtspEngine.captureCurrentFrameJPEGAsync(rotationDegrees: rotationDegrees),
+              jpeg.count > 1024 else {
             rtspSnapshotFeedback = "尚未收到完整畫面，請稍候 1 秒再截圖。"
             return
         }
@@ -1882,6 +1923,7 @@ final class BridgeViewModel: ObservableObject {
         cfg.timeoutIntervalForRequest = 1.8
         cfg.timeoutIntervalForResource = 3.0
         cfg.waitsForConnectivity = false
+        cfg.allowsCellularAccess = false
         return BWNovatekClient(session: URLSession(configuration: cfg))
     }
 

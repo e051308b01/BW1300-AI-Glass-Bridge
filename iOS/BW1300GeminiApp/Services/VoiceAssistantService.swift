@@ -27,6 +27,7 @@ final class VoiceAssistantService: NSObject, ObservableObject {
         case none
         case playbackA2DP
         case voiceBidirectional
+        case liveStreamPhoneMicA2DP
     }
 
     @Published var isListening = false
@@ -69,6 +70,15 @@ final class VoiceAssistantService: NSObject, ObservableObject {
                 options: [.allowBluetooth, .allowBluetoothA2DP, .defaultToSpeaker]
             )
             try session.setActive(true)
+        case .liveStreamPhoneMicA2DP:
+            // Use iPhone mic + glasses A2DP earphones WITHOUT `.allowBluetooth` (HFP call mode),
+            // preventing BW1300 2.4GHz Wi-Fi/camera freezes during live RTSP streaming!
+            try session.setCategory(
+                .playAndRecord,
+                mode: .default,
+                options: [.allowBluetoothA2DP, .defaultToSpeaker, .mixWithOthers]
+            )
+            try session.setActive(true)
         case .none:
             break
         }
@@ -80,7 +90,8 @@ final class VoiceAssistantService: NSObject, ObservableObject {
     func startListening(
         autoSendOnSilence: Bool = false,
         preferOnDevice: Bool = false,
-        silenceSeconds: Double = 2.2
+        silenceSeconds: Double = 2.2,
+        avoidBluetoothHFP: Bool = false
     ) async throws {
         stopSpeaking()
         stopListening()
@@ -95,7 +106,7 @@ final class VoiceAssistantService: NSObject, ObservableObject {
             throw VoiceAssistantError.recognizerUnavailable
         }
 
-        try ensureAudioRoute(.voiceBidirectional)
+        try ensureAudioRoute(avoidBluetoothHFP ? .liveStreamPhoneMicA2DP : .voiceBidirectional)
 
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
@@ -107,7 +118,11 @@ final class VoiceAssistantService: NSObject, ObservableObject {
         self.silenceSeconds = max(1.0, silenceSeconds)
         liveTranscript = ""
         isListening = true
-        if preferOnDevice {
+        if avoidBluetoothHFP {
+            statusText = autoSendOnSilence
+                ? "即時語音提問聆聽中（手機收音防斷流，停頓即送出）..."
+                : "正在聆聽（手機收音＋眼鏡耳機播報）..."
+        } else if preferOnDevice {
             statusText = autoSendOnSilence
                 ? "即時語音提問聆聽中（離線辨識，停頓即自動送出）..."
                 : "正在離線聆聽（支援眼鏡藍牙麥克風）..."

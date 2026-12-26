@@ -102,6 +102,7 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
 
     @Published var state: StreamState = .idle
     @Published var statusText: String = "尚未連線"
+    @Published var diagnosticText: String = ""
     @Published var videoDimensionsText: String = ""
     @Published var transportModeLabel: String = "UDP"
     @Published var currentFPS: Int = 0
@@ -114,6 +115,8 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
     /// Invoked on the main queue when RTSP handshake stalls or LIVE555 rejects setup,
     /// allowing the caller to reset Novatek LiveView (`2015=0 -> 2015=1`) and retry once.
     var onHandshakeTimeout: ((String) -> Void)?
+    /// Invoked on the main queue if an active stream drops to 0 fps for 5 consecutive seconds.
+    var onStreamStalled: (() -> Void)?
 
     private enum RTSPPhase {
         case idle
@@ -142,6 +145,7 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
     private var rtcpReadSource: DispatchSourceRead?
     private var clientRTPPort: UInt16 = 0
     private var clientRTCPPort: UInt16 = 0
+    private var nextUDPPortCandidate: UInt16 = 56_000
     private var udpPacketsReceived: Int = 0
     private var udpReadScratch = [UInt8](repeating: 0, count: 65_536)
 
@@ -177,6 +181,7 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
     private var hasDecodedFirstIDR = false
 
     private var framesInCurrentSecond: Int = 0
+    private var consecutiveZeroFPSSeconds: Int = 0
     private var streamStartDate: Date?
 
     deinit {
@@ -214,11 +219,13 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
             self.lastRTPSequence = nil
             self.hasDecodedFirstIDR = false
             self.framesInCurrentSecond = 0
+            self.consecutiveZeroFPSSeconds = 0
             self.udpPacketsReceived = 0
             self.streamStartDate = nil
 
             DispatchQueue.main.async {
                 self.transportModeLabel = useUDP ? "UDP" : "TCP"
+                self.diagnosticText = "連線 \(host):\(port) (\(useUDP ? "UDP" : "TCP"))..."
             }
             self.publishState(.connecting, status: useUDP ? "正在連線眼鏡 RTSP（UDP 高速模式）..." : "正在連線眼鏡 RTSP（TCP 備援模式）...")
 
@@ -234,8 +241,16 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
             // trigger clean teardown + automatic Novatek 2015=0->1 reset instead of spinning forever.
             let watchdog = DispatchWorkItem { [weak self] in
                 guard let self, self.connection === conn, self.phase != .playing, self.phase != .idle else { return }
+                let stuckPhase: String
+                switch self.phase {
+                case .awaitingDescribe: stuckPhase = "DESCRIBE 無回應"
+                case .awaitingSetup: stuckPhase = "SETUP 無回應"
+                case .awaitingPlay: stuckPhase = "PLAY 無回應"
+                default: stuckPhase = "協商逾時"
+                }
                 self.teardownLocked(sendRTSPTeardown: false)
-                let reason = "眼鏡 RTSP 協商逾時（LIVE555 無回應），請確認仍連著眼鏡 Wi-Fi 後點「重連」。"
+                self.publishDiagnostic("逾時：\(stuckPhase)")
+                let reason = "眼鏡 RTSP 協商逾時（\(stuckPhase)），請確認仍連著眼鏡 Wi-Fi 後點「重連」。"
                 if let cb = self.onHandshakeTimeout {
                     DispatchQueue.main.async { cb(reason) }
                 } else {
@@ -249,14 +264,17 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
                 guard let self, self.connection === conn else { return }
                 switch newState {
                 case .ready:
+                    self.publishDiagnostic("TCP✓ → 送出 DESCRIBE")
                     self.publishState(.connecting, status: "已連上眼鏡，正在協商 H.264 串流...")
                     self.sendDescribeLocked()
                     self.receiveLoopLocked()
                 case .waiting(let err):
+                    self.publishDiagnostic("TCP 等待 Wi-Fi：\(err.localizedDescription)")
                     self.publishState(.connecting, status: "等待眼鏡 Wi-Fi 回應（\(err.localizedDescription)）...")
                 case .failed(let err):
                     let wasHandshaking = (self.phase != .playing && self.phase != .idle)
                     self.teardownLocked(sendRTSPTeardown: false)
+                    self.publishDiagnostic("TCP 失敗：\(err.localizedDescription)")
                     let reason = "RTSP 連線失敗：\(err.localizedDescription)"
                     if wasHandshaking, let cb = self.onHandshakeTimeout {
                         DispatchQueue.main.async { cb(reason) }
@@ -288,7 +306,16 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
         }
     }
 
-    /// On-demand hardware decode of the latest cached GOP into a crisp upright JPEG (zero cost during playback!).
+    /// Background-thread wrapper for `captureCurrentFrameJPEG` so taking a snapshot for Gemini
+    /// never blocks the MainActor or stalls the live `AVSampleBufferDisplayLayer`.
+    func captureCurrentFrameJPEGAsync(rotationDegrees: Int = 0) async -> Data? {
+        await Task.detached(priority: .userInitiated) { [weak self] in
+            self?.captureCurrentFrameJPEG(rotationDegrees: rotationDegrees)
+        }.value
+    }
+
+    /// On-demand hardware decode of the latest cached IDR/short-GOP into a crisp upright JPEG.
+    /// Caps decode work so it completes in <20ms without starving the live `AVSampleBufferDisplayLayer`.
     func captureCurrentFrameJPEG(rotationDegrees: Int = 0) -> Data? {
         gopLock.lock()
         let fmt = latestGOPFormat
@@ -296,6 +323,10 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
         gopLock.unlock()
 
         guard let formatDesc = fmt, !frames.isEmpty else { return nil }
+
+        // If the GOP has grown long (>16 frames), decode just the clean IDR keyframe (`frames[0]`, <1s old)
+        // so VideoToolbox finishes in ~8ms instead of competing with the live hardware renderer!
+        let decodeSequence = frames.count <= 16 ? frames : [frames[0]]
 
         let attrs: [CFString: Any] = [
             kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA,
@@ -315,7 +346,7 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
         defer { VTDecompressionSessionInvalidate(vt) }
 
         var decodedPixelBuffer: CVPixelBuffer?
-        for avcc in frames {
+        for avcc in decodeSequence {
             guard let sb = createSampleBuffer(fromAVCC: avcc, formatDescription: formatDesc) else { continue }
             _ = VTDecompressionSessionDecodeFrame(
                 vt,
@@ -346,29 +377,37 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
             return nil
         }
         let uiImage = UIImage(cgImage: cgImage)
-        return uiImage.jpegData(compressionQuality: 0.90)
+        return uiImage.jpegData(compressionQuality: 0.88)
     }
 
     // MARK: - POSIX UDP RTP / RTCP Receivers (Zero-Stall Novatek LIVE555 Mode)
 
     private func openUDPPairLocked() -> Bool {
         closeUDPPairLocked()
-        var candidate: UInt16 = 56_000
-        while candidate < 56_400 {
+        // Rotate client UDP port pair across reconnects so LIVE555 never collides with a closing session!
+        var attempts = 0
+        var candidate = nextUDPPortCandidate
+        while attempts < 200 {
+            if candidate < 56_000 || candidate >= 56_400 {
+                candidate = 56_000
+            }
             let rtpPort = candidate
             let rtcpPort = candidate + 1
+            candidate = (candidate + 2 >= 56_400) ? 56_000 : (candidate + 2)
+            attempts += 1
+
             if let fd1 = createBoundUDPSocket(port: rtpPort) {
                 if let fd2 = createBoundUDPSocket(port: rtcpPort) {
                     rtpSocketFD = fd1
                     rtcpSocketFD = fd2
                     clientRTPPort = rtpPort
                     clientRTCPPort = rtcpPort
+                    nextUDPPortCandidate = candidate
                     startUDPReadSourcesLocked()
                     return true
                 }
                 Darwin.close(fd1)
             }
-            candidate += 2
         }
         return false
     }
@@ -546,6 +585,28 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
             let fps = self.framesInCurrentSecond
             self.framesInCurrentSecond = 0
             let elapsed = self.streamStartDate.map { Int(Date().timeIntervalSince($0)) } ?? 0
+
+            if self.phase == .playing {
+                if fps > 0 {
+                    self.consecutiveZeroFPSSeconds = 0
+                } else if elapsed >= 3 {
+                    self.consecutiveZeroFPSSeconds += 1
+                    if self.consecutiveZeroFPSSeconds == 2 {
+                        // Proactively flush display layer in case audio/VT triggered silent stall
+                        self.hasDecodedFirstIDR = false
+                        DispatchQueue.main.async { [weak self] in
+                            self?.displayLayer?.sampleBufferRenderer.flush()
+                        }
+                        self.publishDiagnostic("畫面短暫停格，已自動重置解碼圖層...")
+                    } else if self.consecutiveZeroFPSSeconds == 5 {
+                        self.publishDiagnostic("連續 5 秒 0 fps，嘗試自動重連...")
+                        if let cb = self.onStreamStalled {
+                            DispatchQueue.main.async { cb() }
+                        }
+                    }
+                }
+            }
+
             DispatchQueue.main.async {
                 self.currentFPS = fps
                 self.elapsedSeconds = elapsed
@@ -559,6 +620,7 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
             let item = DispatchWorkItem { [weak self] in
                 guard let self, self.phase == .playing, self.preferUDP, self.udpPacketsReceived == 0 else { return }
                 // Automatic fallback to TCP interleaved if UDP was blocked
+                self.publishDiagnostic("UDP 2.8s 無封包 → 自動切換 TCP")
                 self.start(host: self.host, port: self.port, path: self.path, useUDP: false)
             }
             udpWatchdogWorkItem = item
@@ -571,6 +633,7 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
         udpWatchdogWorkItem = nil
         handshakeWatchdogWorkItem?.cancel()
         handshakeWatchdogWorkItem = nil
+        consecutiveZeroFPSSeconds = 0
 
         let oldConn = connection
         let oldSessionID = sessionID
@@ -746,6 +809,7 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
         if !firstLine.contains("200") {
             // If UDP SETUP was rejected (e.g. 461 Unsupported Transport), seamlessly retry with TCP!
             if phase == .awaitingSetup && preferUDP {
+                publishDiagnostic("UDP SETUP 被拒(\(firstLine)) → 改用 TCP")
                 closeUDPPairLocked()
                 preferUDP = false
                 sendSetupLocked()
@@ -753,6 +817,7 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
             }
             let wasHandshaking = (phase != .playing && phase != .idle)
             teardownLocked(sendRTSPTeardown: false)
+            publishDiagnostic("RTSP 拒絕：\(firstLine)")
             let reason = "RTSP 伺服器回應異常：\(firstLine)"
             if wasHandshaking, let cb = onHandshakeTimeout {
                 DispatchQueue.main.async { cb(reason) }
@@ -768,6 +833,7 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
                 contentBase = cb
             }
             parseVideoSDP(body)
+            publishDiagnostic("DESCRIBE 200✓ → 送出 SETUP")
             publishState(.connecting, status: "取得 H.264 SDP，建立串流通道...")
             sendSetupLocked()
 
@@ -794,6 +860,7 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
                     }
                 }
             }
+            publishDiagnostic(preferUDP ? "SETUP UDP:\(clientRTPPort)✓ → PLAY" : "SETUP TCP✓ → PLAY")
             sendPlayLocked()
 
         case .awaitingPlay:
@@ -802,6 +869,7 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
             phase = .playing
             streamStartDate = Date()
             startTimersLocked()
+            publishDiagnostic(preferUDP ? "PLAY 200✓ (UDP:\(clientRTPPort))" : "PLAY 200✓ (TCP)")
             publishState(.streaming, status: "眼鏡即時串流中")
 
         case .playing, .idle:
@@ -1054,7 +1122,7 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
 
         // Direct hardware rendering on Apple's media engine (AVSampleBufferDisplayLayer)
         if let renderer = displayLayer?.sampleBufferRenderer {
-            if renderer.status == .failed {
+            if renderer.status == .failed || renderer.requiresFlushToResumeDecoding {
                 renderer.flush()
                 if !isIDR {
                     hasDecodedFirstIDR = false
@@ -1136,6 +1204,12 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
         DispatchQueue.main.async {
             self.state = newState
             self.statusText = status
+        }
+    }
+
+    private func publishDiagnostic(_ text: String) {
+        DispatchQueue.main.async {
+            self.diagnosticText = text
         }
     }
 }
