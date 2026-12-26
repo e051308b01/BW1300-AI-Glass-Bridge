@@ -23,7 +23,7 @@ private struct GlassesSyncDashboard: View {
         NavigationStack {
             ScrollView(showsIndicators: false) {
                 VStack(spacing: 16) {
-                    deviceHeroCard
+                    deviceStatusCard
 
                     if !vm.hasGeminiAPIKey {
                         geminiKeyPromptCard
@@ -33,7 +33,9 @@ private struct GlassesSyncDashboard: View {
                         errorBanner(err)
                     }
 
-                    bentoActionGrid
+                    primaryActionsGrid
+
+                    quickUtilityList
 
                     if !mediaStore.records.isEmpty {
                         recentCapturesSection
@@ -46,33 +48,36 @@ private struct GlassesSyncDashboard: View {
                     Spacer(minLength: 92)
                 }
                 .padding(.horizontal, 16)
-                .padding(.top, 8)
+                .padding(.top, 6)
             }
-            .background(BWTheme.bgPrimary.ignoresSafeArea())
-            .navigationBarTitleDisplayMode(.inline)
+            .background(Color(.systemGroupedBackground))
+            .navigationTitle("BW1300")
             .toolbar {
-                ToolbarItem(placement: .principal) {
-                    HStack(spacing: 6) {
-                        Text("BW1300")
-                            .font(.headline.weight(.bold))
-                            .tracking(0.8)
-                            .foregroundStyle(BWTheme.textPrimary)
-                        Text("AI")
-                            .font(.caption2.weight(.heavy))
-                            .foregroundStyle(.black)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(BWTheme.gold, in: Capsule())
-                    }
-                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
-                        Task { await vm.handleAppBecameActive() }
+                        Task { await vm.checkBattery() }
                     } label: {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(BWTheme.textSecondary)
+                        HStack(spacing: 4) {
+                            if ble.isScanning {
+                                ProgressView()
+                                    .controlSize(.mini)
+                            } else {
+                                Image(systemName: batterySymbol)
+                                    .foregroundStyle(batteryColor)
+                            }
+                            if let b = ble.battery {
+                                Text("\(b.percent)%")
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                if b.isChargingCandidate {
+                                    Image(systemName: "bolt.fill")
+                                        .font(.caption2)
+                                        .foregroundStyle(.orange)
+                                }
+                            }
+                        }
                     }
+                    .disabled(ble.isScanning)
                 }
             }
             .refreshable {
@@ -81,190 +86,110 @@ private struct GlassesSyncDashboard: View {
         }
     }
 
-    // MARK: - 1. Flagship BW1300 Device Hero Card
+    // MARK: - 1. Clean Apple Device Card (AirPods / Find My style)
 
-    private var deviceHeroCard: some View {
-        VStack(spacing: 14) {
-            HStack(spacing: 14) {
+    private var deviceStatusCard: some View {
+        VStack(spacing: 12) {
+            HStack(spacing: 12) {
                 ZStack {
                     Circle()
-                        .fill(statusTint.opacity(0.16))
-                        .frame(width: 58, height: 58)
-                    Circle()
-                        .stroke(statusTint.opacity(0.38), lineWidth: 1.2)
-                        .frame(width: 58, height: 58)
+                        .fill(statusTint.opacity(0.12))
+                        .frame(width: 44, height: 44)
                     Image(systemName: vm.isOnGlassesWiFi ? "wifi" : "eyeglasses")
-                        .font(.system(size: 24, weight: .semibold))
+                        .font(.title3.weight(.medium))
                         .foregroundStyle(statusTint)
                 }
 
-                VStack(alignment: .leading, spacing: 5) {
+                VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
                         Circle()
                             .fill(statusTint)
                             .frame(width: 7, height: 7)
                         Text(statusHeadline)
-                            .font(.headline.weight(.semibold))
-                            .foregroundStyle(BWTheme.textPrimary)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
+                            .font(.headline)
+                            .foregroundStyle(.primary)
                     }
-
-                    Text(statusSubline)
-                        .font(.caption)
-                        .foregroundStyle(BWTheme.textSecondary)
+                    Text(statusShortSubline)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                         .lineLimit(1)
-
-                    if let b = ble.battery {
-                        HStack(spacing: 6) {
-                            GeometryReader { geo in
-                                ZStack(alignment: .leading) {
-                                    Capsule()
-                                        .fill(Color.white.opacity(0.1))
-                                    Capsule()
-                                        .fill(batteryColor)
-                                        .frame(width: max(8, geo.size.width * CGFloat(min(100, max(0, b.percent))) / 100.0))
-                                }
-                            }
-                            .frame(width: 66, height: 5)
-
-                            Text("\(b.percent)%")
-                                .font(.caption2.weight(.bold))
-                                .foregroundStyle(batteryColor)
-
-                            if b.isChargingCandidate {
-                                Image(systemName: "bolt.fill")
-                                    .font(.system(size: 10))
-                                    .foregroundStyle(BWTheme.gold)
-                            }
-                        }
-                        .padding(.top, 1)
-                    }
                 }
 
-                Spacer(minLength: 4)
+                Spacer(minLength: 8)
 
-                Button {
-                    Task { await vm.checkBattery() }
-                } label: {
-                    VStack(spacing: 3) {
-                        if ble.isScanning {
-                            ProgressView()
-                                .tint(BWTheme.gold)
-                                .controlSize(.small)
-                        } else {
-                            Image(systemName: batterySymbol)
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(ble.battery == nil ? BWTheme.gold : batteryColor)
-                        }
-                        Text(ble.battery == nil ? "電量" : "更新")
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(BWTheme.textSecondary)
+                if case .idle = vm.syncStage {
+                    Button {
+                        Task { await vm.startSmartSync() }
+                    } label: {
+                        Label(vm.isOnGlassesWiFi ? "抓原圖" : "同步原圖", systemImage: "arrow.down.circle")
+                            .font(.footnote.weight(.semibold))
+                            .fixedSize(horizontal: true, vertical: false)
                     }
-                    .frame(width: 48, height: 48)
-                    .background(BWTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .stroke(BWTheme.stroke, lineWidth: 1)
-                    )
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .tint(vm.isOnGlassesWiFi ? .green : .accentColor)
+                    .disabled(vm.isPipelineBusy)
                 }
-                .buttonStyle(.plain)
-                .disabled(ble.isScanning)
             }
 
-            Divider()
-                .overlay(BWTheme.stroke)
-
-            // Contextual Wi-Fi HD Sync Strip (compact when idle; expands cleanly only while syncing)
-            syncContextualFooter
+            if vm.syncStage != .idle {
+                Divider()
+                syncProgressBody
+            }
         }
         .padding(16)
-        .background {
-            ZStack {
-                LinearGradient(
-                    colors: [BWTheme.surfaceElevated.opacity(0.95), BWTheme.surface],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
-                RadialGradient(
-                    colors: [statusTint.opacity(0.14), .clear],
-                    center: .topLeading,
-                    startRadius: 10,
-                    endRadius: 180
-                )
-            }
-            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-        }
-        .overlay(
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .stroke(BWTheme.strokeHighlight, lineWidth: 1)
-        )
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
 
     @ViewBuilder
-    private var syncContextualFooter: some View {
+    private var syncProgressBody: some View {
         switch vm.syncStage {
         case .waitingForWiFi(let ssid):
             VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 10) {
+                HStack(spacing: 8) {
                     ProgressView()
-                        .tint(BWTheme.gold)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("眼鏡熱點「\(ssid)」已喚醒")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(BWTheme.textPrimary)
-                        Text("在系統 Wi-Fi 連上後回到 App 即自動下載原圖")
-                            .font(.caption2)
-                            .foregroundStyle(BWTheme.textSecondary)
-                    }
+                        .controlSize(.small)
+                    Text("眼鏡熱點「\(ssid)」已開啟")
+                        .font(.subheadline.weight(.medium))
+                    Spacer()
                 }
-
                 HStack(spacing: 10) {
                     if let url = URL(string: UIApplication.openSettingsURLString) {
                         Button {
                             UIApplication.shared.open(url)
                         } label: {
                             Label("開啟 Wi-Fi 設定", systemImage: "wifi")
-                                .font(.caption.weight(.bold))
-                                .foregroundStyle(.black)
+                                .font(.subheadline.weight(.semibold))
                                 .frame(maxWidth: .infinity)
-                                .padding(.vertical, 9)
-                                .background(BWTheme.gold, in: Capsule())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.regular)
                     }
-
-                    Button {
+                    Button("取消") {
                         vm.cancelWaitingForWiFi()
-                    } label: {
-                        Text("取消")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(BWTheme.textSecondary)
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 9)
-                            .background(Color.white.opacity(0.08), in: Capsule())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.bordered)
+                    .controlSize(.regular)
                 }
             }
 
         case .wakingWiFi:
             HStack(spacing: 10) {
                 ProgressView()
-                    .tint(BWTheme.gold)
-                Text("正在透過藍牙喚醒眼鏡 Wi-Fi 熱點...")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(BWTheme.textPrimary)
+                    .controlSize(.small)
+                Text("正在喚醒眼鏡 Wi-Fi...")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
                 Spacer()
             }
 
         case .syncing(let detail):
             HStack(spacing: 10) {
                 ProgressView()
-                    .tint(BWTheme.emerald)
+                    .controlSize(.small)
                 Text(detail)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(BWTheme.textPrimary)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
                     .lineLimit(1)
                 Spacer()
             }
@@ -272,349 +197,238 @@ private struct GlassesSyncDashboard: View {
         case .completed(let count, let latestID):
             HStack(spacing: 10) {
                 Image(systemName: "checkmark.circle.fill")
-                    .foregroundStyle(BWTheme.emerald)
-                Text(count > 0 ? "已下載 \(count) 張高清原圖" : "眼鏡照片皆已同步")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(BWTheme.textPrimary)
-                    .lineLimit(1)
+                    .foregroundStyle(.green)
+                Text(count > 0 ? "已下載 \(count) 張原圖" : "照片皆已同步")
+                    .font(.subheadline.weight(.medium))
                 Spacer()
                 if let id = latestID {
-                    Button {
+                    Button("查看") {
                         vm.openRecordInGemini(id)
-                    } label: {
-                        Text("看照片")
-                            .font(.caption2.weight(.bold))
-                            .foregroundStyle(.black)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .background(BWTheme.gold, in: Capsule())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
                 }
             }
 
         case .idle:
-            HStack(spacing: 10) {
-                HStack(spacing: 6) {
-                    Image(systemName: vm.isOnGlassesWiFi ? "wifi" : "camera.aperture")
-                        .font(.caption)
-                        .foregroundStyle(vm.isOnGlassesWiFi ? BWTheme.emerald : BWTheme.textSecondary)
-                    Text(
-                        vm.isOnGlassesWiFi
-                            ? (vm.uncachedGlassesPhotos.isEmpty ? "Wi-Fi 已連線・無未下載原圖" : "發現 \(vm.uncachedGlassesPhotos.count) 張 1300 萬高畫質原圖")
-                            : "需要 1300 萬高清原圖時再同步 Wi-Fi"
-                    )
-                    .font(.caption)
-                    .foregroundStyle(BWTheme.textSecondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
-                }
-
-                Spacer(minLength: 4)
-
-                Button {
-                    Task { await vm.startSmartSync() }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: vm.isOnGlassesWiFi ? "arrow.down.circle.fill" : "wifi")
-                            .font(.caption2.bold())
-                        Text(vm.isOnGlassesWiFi ? "抓原圖" : "同步原圖")
-                            .font(.caption2.weight(.bold))
-                            .fixedSize(horizontal: true, vertical: false)
-                    }
-                    .foregroundStyle(vm.isOnGlassesWiFi ? Color.black : BWTheme.goldSoft)
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 6)
-                    .background(
-                        vm.isOnGlassesWiFi ? BWTheme.emerald : BWTheme.gold.opacity(0.16),
-                        in: Capsule()
-                    )
-                }
-                .buttonStyle(.plain)
-                .disabled(vm.isPipelineBusy)
-            }
+            EmptyView()
         }
     }
 
-    // MARK: - 2. Flagship Bento Action Grid
+    // MARK: - 2. Apple Health / Home Style Primary Action Cards
 
-    private var bentoActionGrid: some View {
+    private var primaryActionsGrid: some View {
         VStack(spacing: 12) {
-            // Primary Hero Action: Look Through Glasses (BLE Zero-Wi-Fi Vision)
+            // Hero Wide Card: Look Through Glasses
             Button {
                 Task { await vm.captureThroughGlassesBLEAndAskGemini() }
             } label: {
                 HStack(spacing: 14) {
                     ZStack {
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .fill(BWTheme.emerald.opacity(0.18))
-                            .frame(width: 52, height: 52)
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(Color.blue.opacity(0.12))
+                            .frame(width: 48, height: 48)
                         if vm.isCapturingBLEPhoto {
                             ProgressView()
-                                .tint(BWTheme.emerald)
+                                .tint(.blue)
                         } else {
                             Image(systemName: "eye.fill")
-                                .font(.system(size: 22, weight: .semibold))
-                                .foregroundStyle(BWTheme.emerald)
+                                .font(.title3.weight(.semibold))
+                                .foregroundStyle(.blue)
                         }
                     }
 
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 6) {
-                            Text(vm.isCapturingBLEPhoto ? "正在直傳眼前畫面..." : "眼鏡看眼前")
-                                .font(.title3.weight(.bold))
-                                .foregroundStyle(BWTheme.textPrimary)
-                            if ble.isConnected && ble.hasPhotoChannel && !vm.isCapturingBLEPhoto {
-                                Text("實體鍵待命")
-                                    .font(.system(size: 10, weight: .bold))
-                                    .foregroundStyle(BWTheme.emerald)
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 2)
-                                    .background(BWTheme.emerald.opacity(0.16), in: Capsule())
-                            }
-                        }
-
-                        Text(
-                            ble.photoTransferProgress
-                                ?? "免切 Wi-Fi・藍牙拍下眼前交給 Gemini 耳機播報"
-                        )
-                        .font(.caption)
-                        .foregroundStyle(BWTheme.textSecondary)
-                        .lineLimit(1)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(vm.isCapturingBLEPhoto ? "讀取眼前畫面..." : "眼鏡看眼前")
+                            .font(.headline)
+                            .foregroundStyle(.primary)
+                        Text(ble.photoTransferProgress ?? "藍牙直拍・耳機播報")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
                     }
 
                     Spacer(minLength: 4)
 
-                    Image(systemName: "arrow.up.right")
-                        .font(.subheadline.weight(.bold))
-                        .foregroundStyle(BWTheme.emerald)
-                        .frame(width: 34, height: 34)
-                        .background(BWTheme.emerald.opacity(0.14), in: Circle())
+                    Image(systemName: "chevron.right")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.tertiary)
                 }
                 .padding(16)
-                .background(
-                    LinearGradient(
-                        colors: [BWTheme.emeraldSurface, BWTheme.surface],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    in: RoundedRectangle(cornerRadius: 22, style: .continuous)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 22, style: .continuous)
-                        .stroke(BWTheme.emerald.opacity(0.32), lineWidth: 1)
-                )
+                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
             }
             .buttonStyle(.plain)
             .disabled(vm.isCapturingBLEPhoto)
 
-            // Secondary Twin Square Bento Cards: Voice AI + Simultaneous Interpretation
+            // Twin Clean Square Tiles: Voice Chat + Simultaneous Interpretation
             HStack(spacing: 12) {
                 Button {
                     vm.openVoiceAssistant(startFresh: false)
                 } label: {
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack {
-                            ZStack {
-                                Circle()
-                                    .fill(BWTheme.indigo.opacity(0.22))
-                                    .frame(width: 42, height: 42)
-                                Image(systemName: "waveform.and.mic")
-                                    .font(.system(size: 18, weight: .semibold))
-                                    .foregroundStyle(BWTheme.indigo)
-                            }
-                            Spacer()
-                            Text("口袋連聊")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(BWTheme.indigo)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(BWTheme.indigo.opacity(0.16), in: Capsule())
+                    VStack(alignment: .leading, spacing: 14) {
+                        ZStack {
+                            Circle()
+                                .fill(Color.indigo.opacity(0.12))
+                                .frame(width: 42, height: 42)
+                            Image(systemName: "waveform")
+                                .font(.headline.weight(.semibold))
+                                .foregroundStyle(.indigo)
                         }
 
-                        Spacer(minLength: 10)
-
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("語音問 Gemini")
-                                .font(.headline.weight(.bold))
-                                .foregroundStyle(BWTheme.textPrimary)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.85)
-                            Text("免拍照・耳機隨時聊")
-                                .font(.caption2)
-                                .foregroundStyle(BWTheme.textSecondary)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("語音聊")
+                                .font(.headline)
+                                .foregroundStyle(.primary)
+                            Text("免手持耳機對話")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
                                 .lineLimit(1)
                         }
                     }
-                    .padding(15)
-                    .frame(maxWidth: .infinity, minHeight: 142, alignment: .leading)
-                    .background(
-                        LinearGradient(
-                            colors: [BWTheme.indigoSurface, BWTheme.surface],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
-                        in: RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 22, style: .continuous)
-                            .stroke(BWTheme.indigo.opacity(0.30), lineWidth: 1)
-                    )
+                    .padding(16)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
                 }
                 .buttonStyle(.plain)
 
                 Button {
                     vm.openInterpreter()
                 } label: {
-                    VStack(alignment: .leading, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 14) {
                         HStack {
                             ZStack {
                                 Circle()
-                                    .fill(BWTheme.gold.opacity(0.22))
+                                    .fill(Color.orange.opacity(0.13))
                                     .frame(width: 42, height: 42)
                                 Image(systemName: "captions.bubble.fill")
-                                    .font(.system(size: 18, weight: .semibold))
-                                    .foregroundStyle(BWTheme.gold)
+                                    .font(.headline.weight(.semibold))
+                                    .foregroundStyle(.orange)
                             }
                             Spacer()
-                            Text("\(vm.interpreterSource.shortName) → \(vm.interpreterTarget.shortName)")
-                                .font(.system(size: 10, weight: .bold))
-                                .foregroundStyle(.black)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(BWTheme.gold, in: Capsule())
+                            Text("\(vm.interpreterSource.shortName)→\(vm.interpreterTarget.shortName)")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.orange)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(Color.orange.opacity(0.12), in: Capsule())
                         }
 
-                        Spacer(minLength: 10)
-
-                        VStack(alignment: .leading, spacing: 3) {
+                        VStack(alignment: .leading, spacing: 2) {
                             Text("同聲傳譯")
-                                .font(.headline.weight(.bold))
-                                .foregroundStyle(BWTheme.textPrimary)
-                            Text("英韓日⇄繁中・耳機聽譯")
-                                .font(.caption2)
-                                .foregroundStyle(BWTheme.textSecondary)
+                                .font(.headline)
+                                .foregroundStyle(.primary)
+                            Text("即時字幕與播報")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
                                 .lineLimit(1)
-                                .minimumScaleFactor(0.85)
                         }
                     }
-                    .padding(15)
-                    .frame(maxWidth: .infinity, minHeight: 142, alignment: .leading)
-                    .background(
-                        LinearGradient(
-                            colors: [BWTheme.goldSurface, BWTheme.surface],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
-                        in: RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 22, style: .continuous)
-                            .stroke(BWTheme.gold.opacity(0.34), lineWidth: 1)
-                    )
+                    .padding(16)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
                 }
                 .buttonStyle(.plain)
-            }
-
-            // Slim Utility Pill Row (Secondary actions tucked neatly without visual noise)
-            HStack(spacing: 10) {
-                Button {
-                    vm.showQuickCamera = true
-                } label: {
-                    HStack(spacing: 7) {
-                        Image(systemName: "iphone.rear.camera")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(BWTheme.goldSoft)
-                        Text("手機快拍問 AI")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(BWTheme.textPrimary)
-                            .lineLimit(1)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 12)
-                    .padding(.horizontal, 12)
-                    .background(BWTheme.surface, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 15, style: .continuous)
-                            .stroke(BWTheme.stroke, lineWidth: 1)
-                    )
-                }
-                .buttonStyle(.plain)
-
-                if let latestSession = mediaStore.voiceSessions.first {
-                    Button {
-                        vm.openVoiceSession(latestSession.id)
-                    } label: {
-                        HStack(spacing: 7) {
-                            Image(systemName: latestSession.kind.systemImage)
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(latestSession.kind == .interpreter ? BWTheme.gold : BWTheme.indigo)
-                            Text("續看：\(latestSession.title)")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(BWTheme.textPrimary)
-                                .lineLimit(1)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
-                        .padding(.horizontal, 12)
-                        .background(BWTheme.surface, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 15, style: .continuous)
-                                .stroke(BWTheme.stroke, lineWidth: 1)
-                        )
-                    }
-                    .buttonStyle(.plain)
-                } else {
-                    Button {
-                        vm.selectedTab = .gallery
-                    } label: {
-                        HStack(spacing: 7) {
-                            Image(systemName: "sparkles.rectangle.stack")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(BWTheme.textSecondary)
-                            Text("瀏覽全部紀錄")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(BWTheme.textPrimary)
-                                .lineLimit(1)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
-                        .padding(.horizontal, 12)
-                        .background(BWTheme.surface, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 15, style: .continuous)
-                                .stroke(BWTheme.stroke, lineWidth: 1)
-                        )
-                    }
-                    .buttonStyle(.plain)
-                }
             }
         }
     }
 
-    // MARK: - 3. Recent Captures Visual Carousel
+    // MARK: - 3. Native Apple Grouped Utility List
 
-    private var recentCapturesSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("最近捕捉")
-                    .font(.subheadline.weight(.bold))
-                    .foregroundStyle(BWTheme.textPrimary)
-                Spacer()
-                Button {
-                    vm.selectedTab = .gallery
-                } label: {
-                    HStack(spacing: 3) {
-                        Text("查看全部")
-                        Image(systemName: "chevron.right")
-                            .font(.caption2.bold())
+    private var quickUtilityList: some View {
+        VStack(spacing: 0) {
+            Button {
+                vm.selectedTab = .pet
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: vm.viveeState.persona.badgeIcon)
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(.purple)
+                        .frame(width: 28)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("VIVEE 夥伴")
+                            .font(.body)
+                            .foregroundStyle(.primary)
+                        Text("\(vm.viveeState.persona.name) · Lv.\(vm.viveeState.level)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(BWTheme.gold)
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 13)
+            }
+            .buttonStyle(.plain)
+
+            Divider().padding(.leading, 56)
+
+            Button {
+                vm.showQuickCamera = true
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "camera")
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 28)
+                    Text("手機快拍問 AI")
+                        .font(.body)
+                        .foregroundStyle(.primary)
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 13)
+            }
+            .buttonStyle(.plain)
+
+            if let latestSession = mediaStore.voiceSessions.first {
+                Divider().padding(.leading, 56)
+
+                Button {
+                    vm.openVoiceSession(latestSession.id)
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "clock")
+                            .font(.body.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 28)
+                        Text("續聊：\(latestSession.title)")
+                            .font(.body)
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 13)
                 }
                 .buttonStyle(.plain)
             }
-            .padding(.horizontal, 2)
+        }
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+    }
+
+    // MARK: - 4. Apple Photos-Style Recent Captures Strip
+
+    private var recentCapturesSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("最近")
+                    .font(.title3.weight(.bold))
+                    .foregroundStyle(.primary)
+                Spacer()
+                Button("顯示全部") {
+                    vm.selectedTab = .gallery
+                }
+                .font(.subheadline)
+            }
+            .padding(.horizontal, 4)
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 12) {
@@ -622,53 +436,26 @@ private struct GlassesSyncDashboard: View {
                         Button {
                             vm.openRecordInGemini(rec.id)
                         } label: {
-                            ZStack(alignment: .bottomLeading) {
+                            VStack(alignment: .leading, spacing: 0) {
                                 thumbnail(for: rec)
-                                    .frame(width: 148, height: 158)
+                                    .frame(width: 146, height: 118)
                                     .clipped()
 
-                                LinearGradient(
-                                    colors: [.clear, .black.opacity(0.25), .black.opacity(0.86)],
-                                    startPoint: .top,
-                                    endPoint: .bottom
-                                )
-
-                                VStack(alignment: .leading, spacing: 4) {
-                                    HStack(spacing: 4) {
-                                        Text(rec.sourceBadge.label)
-                                            .font(.system(size: 9, weight: .bold))
-                                            .foregroundStyle(badgeForeground(rec.sourceBadge))
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 2)
-                                            .background(badgeBackground(rec.sourceBadge), in: Capsule())
-                                        Spacer()
-                                        if rec.analysis != nil || !rec.chatHistory.isEmpty {
-                                            Image(systemName: "sparkles")
-                                                .font(.system(size: 10, weight: .bold))
-                                                .foregroundStyle(BWTheme.gold)
-                                        }
-                                    }
-
-                                    Spacer()
-
+                                VStack(alignment: .leading, spacing: 3) {
                                     Text(rec.displayTitle)
                                         .font(.caption.weight(.semibold))
-                                        .foregroundStyle(.white)
-                                        .lineLimit(2)
-                                        .multilineTextAlignment(.leading)
-
-                                    Text(rec.shortTimeDisplay)
-                                        .font(.system(size: 10))
-                                        .foregroundStyle(.white.opacity(0.68))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                    Text("\(rec.sourceBadge.label) · \(rec.shortTimeDisplay)")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
                                 }
                                 .padding(10)
                             }
-                            .frame(width: 148, height: 158)
-                            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                    .stroke(BWTheme.stroke, lineWidth: 1)
-                            )
+                            .frame(width: 146)
+                            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                         }
                         .buttonStyle(.plain)
                     }
@@ -678,193 +465,148 @@ private struct GlassesSyncDashboard: View {
         .padding(.top, 4)
     }
 
-    // MARK: - 4. Missing API Key & Error Banners
+    // MARK: - 5. Missing API Key & Error Banners
 
     private var geminiKeyPromptCard: some View {
         HStack(spacing: 12) {
             Image(systemName: "key.fill")
                 .font(.title3)
-                .foregroundStyle(BWTheme.gold)
+                .foregroundStyle(.orange)
             VStack(alignment: .leading, spacing: 2) {
-                Text("尚未設定 Gemini API Key")
+                Text("尚未設定 Gemini 金鑰")
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(BWTheme.textPrimary)
-                Text("貼上金鑰後即可啟用視覺分析、語音問答與同聲傳譯")
-                    .font(.caption2)
-                    .foregroundStyle(BWTheme.textSecondary)
+                Text("設定後即可啟用所有 AI 功能")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
             Spacer()
-            Button {
+            Button("去設定") {
                 vm.selectedTab = .settings
-            } label: {
-                Text("去設定")
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(.black)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 7)
-                    .background(BWTheme.gold, in: Capsule())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
         }
         .padding(14)
-        .background(BWTheme.goldSurface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .stroke(BWTheme.gold.opacity(0.38), lineWidth: 1)
-        )
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
     private func errorBanner(_ err: String) -> some View {
         HStack(alignment: .top, spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill")
+            Image(systemName: "exclamationmark.circle.fill")
                 .foregroundStyle(.red)
-                .font(.caption)
-                .padding(.top, 2)
+                .font(.subheadline)
             Text(err)
                 .font(.caption)
-                .foregroundStyle(Color.white.opacity(0.9))
+                .foregroundStyle(.primary)
             Spacer(minLength: 4)
             Button {
                 vm.lastErrorMessage = nil
             } label: {
                 Image(systemName: "xmark")
                     .font(.caption2.bold())
-                    .foregroundStyle(BWTheme.textSecondary)
+                    .foregroundStyle(.secondary)
             }
             .buttonStyle(.plain)
         }
         .padding(12)
-        .background(Color.red.opacity(0.18), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(Color.red.opacity(0.35), lineWidth: 1)
-        )
+        .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
-    // MARK: - 5. Glasses Wi-Fi Album Card (only when connected to glasses AP)
+    // MARK: - 6. Glasses Wi-Fi Album Card (only when connected to glasses AP)
 
     private var glassesAlbumCard: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("眼鏡本機相簿（1300 萬原圖）")
-                        .font(.subheadline.weight(.bold))
-                        .foregroundStyle(BWTheme.textPrimary)
-                    Text("共 \(vm.glassesItems.count) 檔・未下載 \(vm.uncachedGlassesPhotos.count) 張")
-                        .font(.caption2)
-                        .foregroundStyle(BWTheme.textSecondary)
+                    Text("眼鏡本機相簿")
+                        .font(.headline)
+                    Text("共 \(vm.glassesItems.count) 檔 · 未下載 \(vm.uncachedGlassesPhotos.count) 張")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
                 Spacer()
                 if !vm.uncachedGlassesPhotos.isEmpty {
-                    Button {
+                    Button("全部下載") {
                         Task { await vm.downloadAllNewPhotos() }
-                    } label: {
-                        Text("全部下載")
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(.black)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .background(BWTheme.gold, in: Capsule())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
                     .disabled(vm.isPipelineBusy)
                 } else {
                     Button {
                         Task { await vm.fetchGlassesMediaList() }
                     } label: {
                         Image(systemName: "arrow.clockwise")
-                            .font(.caption.bold())
-                            .foregroundStyle(BWTheme.gold)
-                            .padding(8)
-                            .background(BWTheme.surfaceElevated, in: Circle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
                     .disabled(vm.isPipelineBusy)
                 }
             }
 
             Divider()
-                .overlay(BWTheme.stroke)
 
             ForEach(vm.glassesItems.prefix(12)) { item in
                 HStack(spacing: 10) {
-                    Image(systemName: item.kind == .photo ? "photo.fill" : "video.fill")
-                        .foregroundStyle(item.kind == .photo ? BWTheme.gold : BWTheme.textMuted)
+                    Image(systemName: item.kind == .photo ? "photo" : "video")
+                        .foregroundStyle(item.kind == .photo ? Color.accentColor : Color.secondary)
                         .frame(width: 24)
 
                     VStack(alignment: .leading, spacing: 2) {
                         Text(shortDate(item.recordedTime))
                             .font(.subheadline.weight(.medium))
-                            .foregroundStyle(BWTheme.textPrimary)
-                        Text("\(item.name) • \(ByteCountFormatter.string(fromByteCount: item.bytes, countStyle: .file))")
+                        Text(ByteCountFormatter.string(fromByteCount: item.bytes, countStyle: .file))
                             .font(.caption2)
-                            .foregroundStyle(BWTheme.textSecondary)
-                            .lineLimit(1)
+                            .foregroundStyle(.secondary)
                     }
 
                     Spacer()
 
                     if item.kind == .photo {
                         if let cached = mediaStore.existingRecord(matching: item) {
-                            Button {
+                            Button("查看") {
                                 vm.openRecordInGemini(cached.id)
-                            } label: {
-                                Text("看圖問 AI")
-                                    .font(.caption2.weight(.bold))
-                                    .foregroundStyle(.black)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 6)
-                                    .background(BWTheme.gold, in: Capsule())
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
                         } else {
-                            Button {
+                            Button("下載") {
                                 Task { await vm.downloadSingleGlassesPhoto(item) }
-                            } label: {
-                                Text("下載")
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(BWTheme.textPrimary)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 6)
-                                    .background(BWTheme.surfaceElevated, in: Capsule())
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
                             .disabled(vm.isPipelineBusy)
                         }
                     } else {
                         Text("影片")
                             .font(.caption2)
-                            .foregroundStyle(BWTheme.textMuted)
+                            .foregroundStyle(.secondary)
                     }
                 }
                 .padding(.vertical, 2)
             }
         }
         .padding(16)
-        .background(BWTheme.surface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .stroke(BWTheme.stroke, lineWidth: 1)
-        )
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
 
     // MARK: - Helpers
 
     private var statusTint: Color {
-        if vm.isOnGlassesWiFi || ble.isConnected { return BWTheme.emerald }
-        return BWTheme.gold
+        if vm.isOnGlassesWiFi || ble.isConnected { return .green }
+        return .secondary
     }
 
     private var statusHeadline: String {
-        if vm.isOnGlassesWiFi { return "眼鏡 Wi-Fi 已連線" }
-        if ble.isConnected { return "眼鏡藍牙已連線" }
-        return "正在尋找 BW1300…"
+        if vm.isOnGlassesWiFi { return "Wi-Fi 已連線" }
+        if ble.isConnected { return "藍牙已連線" }
+        return "尋找眼鏡中"
     }
 
-    private var statusSubline: String {
-        if vm.isOnGlassesWiFi { return "可抓 1300 萬高畫質原圖" }
-        if ble.isConnected { return "按眼鏡右鏡腳拍照鍵可直接問 Gemini" }
-        return ble.statusText
+    private var statusShortSubline: String {
+        if vm.isOnGlassesWiFi { return "可抓高清原圖" }
+        if ble.isConnected { return "實體鍵已就緒" }
+        return "戴上眼鏡自動連線"
     }
 
     private var batterySymbol: String {
@@ -879,26 +621,10 @@ private struct GlassesSyncDashboard: View {
     }
 
     private var batteryColor: Color {
-        guard let pct = ble.battery?.percent else { return BWTheme.textSecondary }
+        guard let pct = ble.battery?.percent else { return .secondary }
         if pct <= 15 { return .red }
-        if pct <= 30 { return BWTheme.gold }
-        return BWTheme.emerald
-    }
-
-    private func badgeBackground(_ badge: MediaSourceBadge) -> Color {
-        switch badge {
-        case .glassesBLE: return BWTheme.emerald.opacity(0.85)
-        case .glassesHD: return BWTheme.gold.opacity(0.92)
-        case .phoneQuick: return BWTheme.indigo.opacity(0.88)
-        case .imported: return Color.white.opacity(0.22)
-        }
-    }
-
-    private func badgeForeground(_ badge: MediaSourceBadge) -> Color {
-        switch badge {
-        case .glassesBLE, .glassesHD: return .black
-        case .phoneQuick, .imported: return .white
-        }
+        if pct <= 30 { return .orange }
+        return .green
     }
 
     @ViewBuilder
@@ -909,10 +635,10 @@ private struct GlassesSyncDashboard: View {
                 .resizable()
                 .scaledToFill()
         } else {
-            BWTheme.surfaceElevated
+            Color(.tertiarySystemGroupedBackground)
                 .overlay {
                     Image(systemName: "photo")
-                        .foregroundStyle(BWTheme.textMuted)
+                        .foregroundStyle(.secondary)
                 }
         }
     }

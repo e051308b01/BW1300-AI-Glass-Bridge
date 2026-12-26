@@ -27,15 +27,14 @@ private struct SettingsContent: View {
             Form {
                 Section {
                     HStack {
-                        Label("API Key", systemImage: "key.fill")
-                            .foregroundStyle(BWTheme.textPrimary)
+                        Text("API Key")
                         Spacer()
                         Label(
-                            vm.hasGeminiAPIKey ? "已安全儲存" : "未設定",
-                            systemImage: vm.hasGeminiAPIKey ? "checkmark.seal.fill" : "exclamationmark.circle"
+                            vm.hasGeminiAPIKey ? "已儲存" : "未設定",
+                            systemImage: vm.hasGeminiAPIKey ? "checkmark.circle.fill" : "exclamationmark.circle"
                         )
-                        .foregroundStyle(vm.hasGeminiAPIKey ? BWTheme.emerald : BWTheme.gold)
-                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(vm.hasGeminiAPIKey ? .green : .orange)
+                        .font(.subheadline)
                     }
 
                     SecureField("貼上 Gemini API Key", text: $geminiKeyInput)
@@ -75,98 +74,72 @@ private struct SettingsContent: View {
                 } header: {
                     Text("Gemini AI")
                 } footer: {
-                    Text("推薦使用 gemini-3.8-flash（視覺辨識最強，遇尖峰壅塞會自動備援）；同聲傳譯自動採用低延遲模型。金鑰僅存於本機 Keychain。")
+                    Text("推薦使用 gemini-3.8-flash；同聲傳譯自動採用低延遲模型。金鑰僅保存在 iPhone 本機 Keychain。")
                 }
-                .listRowBackground(BWTheme.surface)
 
                 Section {
-                    Toggle("按眼鏡拍照鍵自動問 Gemini", isOn: $vm.autoAskOnGlassesButtonPhoto)
-                    Toggle("眼鏡看眼前套用 VIVEE 夥伴人格與音調", isOn: $vm.viveeState.usePersonaForGlassesVision)
-                    Toggle("回覆自動透過眼鏡耳機朗讀", isOn: $vm.autoSpeakAnswers)
+                    Toggle("按眼鏡拍照鍵自動問 AI", isOn: $vm.autoAskOnGlassesButtonPhoto)
+                    Toggle("看眼前套用 VIVEE 夥伴語氣", isOn: $vm.viveeState.usePersonaForGlassesVision)
+                    Toggle("回覆自動由眼鏡耳機朗讀", isOn: $vm.autoSpeakAnswers)
                     Picker("同聲傳譯耳機語速", selection: $vm.interpreterSpeechRate) {
                         ForEach(InterpreterSpeechRate.allCases) { rate in
                             Text(rate.label).tag(rate)
                         }
                     }
                     Toggle("照片自動存入 iPhone 相簿", isOn: $vm.autoSaveToPhotosLibrary)
-                    Toggle("連上眼鏡 Wi-Fi 自動下載新照", isOn: $vm.autoDownloadOnWiFiDetected)
+                    Toggle("連上眼鏡 Wi-Fi 自動下載", isOn: $vm.autoDownloadOnWiFiDetected)
                     Toggle("提問時附帶本機 OCR 文字", isOn: $vm.attachOCRToGemini)
-                    Toggle("啟用 Google 即時搜尋（需 AI Studio 綁卡）", isOn: $vm.enableGoogleSearch)
+                    Toggle("Google 即時搜尋（需 AI Studio 綁卡）", isOn: $vm.enableGoogleSearch)
                 } header: {
-                    Text("眼鏡與語音體驗")
+                    Text("眼鏡與語音")
                 } footer: {
-                    Text("按下右鏡腳拍照鍵時：連著眼鏡 Wi-Fi 會直接抓 1300 萬高清原圖；平常外出則免切 Wi-Fi 走藍牙直傳，鎖螢幕也能播報。")
+                    Text("按下右鏡腳拍照鍵時：連著眼鏡 Wi-Fi 會抓高清原圖；外出時免切 Wi-Fi 走藍牙直傳，鎖螢幕也能播報。")
                 }
-                .listRowBackground(BWTheme.surface)
 
-                Section("自訂助理個性（System Prompt）") {
+                Section("自訂助理風格") {
                     TextEditor(text: $vm.geminiSystemPrompt)
-                        .frame(minHeight: 86)
+                        .frame(minHeight: 84)
                         .font(.subheadline)
-                        .scrollContentBackground(.hidden)
 
                     Button("重設為預設提示詞") {
                         vm.geminiSystemPrompt = BWGeminiConfiguration.defaultSystemInstruction
                     }
                     .font(.caption)
                 }
-                .listRowBackground(BWTheme.surface)
 
                 Section {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("鎖螢幕免開 App・在「捷徑」建立 2 個純中文口令：")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(BWTheme.textPrimary)
-                        Label("純語音：加入「問 Gemini」→ 改名「問我的AI」", systemImage: "1.circle.fill")
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("在「捷徑」建立 2 個純中文口令即可鎖螢幕喊 Siri：")
+                            .font(.subheadline.weight(.medium))
+                        Text("1. 加入「問 Gemini」→ 改名「問我的AI」")
                             .font(.caption)
-                            .foregroundStyle(BWTheme.textSecondary)
-                        Label("看眼前：加入「用眼鏡看眼前」→ 改名「看眼前」", systemImage: "2.circle.fill")
+                            .foregroundStyle(.secondary)
+                        Text("2. 加入「用眼鏡看眼前」→ 改名「看眼前」")
                             .font(.caption)
-                            .foregroundStyle(BWTheme.textSecondary)
-                        Text("完成後戴眼鏡喊「嘿 Siri，問我的AI」或「嘿 Siri，看眼前」，手機放口袋也能直接運作。")
-                            .font(.caption)
-                            .foregroundStyle(BWTheme.goldSoft)
+                            .foregroundStyle(.secondary)
                     }
-                    .padding(.vertical, 4)
+                    .padding(.vertical, 2)
                 } header: {
-                    Text("Siri 免開畫面口令")
+                    Text("Siri 口令")
                 }
-                .listRowBackground(BWTheme.surface)
 
                 Section {
                     NavigationLink {
                         DeveloperDiagnosticsView(vm: vm, ble: ble)
                     } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: "wrench.and.screwdriver.fill")
-                                .foregroundStyle(BWTheme.textSecondary)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("進階連線與開發者診斷")
-                                    .font(.subheadline.weight(.medium))
-                                    .foregroundStyle(BWTheme.textPrimary)
-                                Text("裝置前綴、Wi-Fi 熱點設定、自訂模型與 BLE 封包紀錄")
-                                    .font(.caption2)
-                                    .foregroundStyle(BWTheme.textSecondary)
-                            }
-                        }
-                        .padding(.vertical, 2)
+                        Label("進階連線與開發者診斷", systemImage: "wrench.and.screwdriver")
                     }
                 }
-                .listRowBackground(BWTheme.surface)
 
                 if !feedbackMessage.isEmpty {
                     Section {
                         Text(feedbackMessage)
                             .font(.caption)
-                            .foregroundStyle(BWTheme.emerald)
+                            .foregroundStyle(.secondary)
                     }
-                    .listRowBackground(BWTheme.surface)
                 }
             }
-            .scrollContentBackground(.hidden)
-            .background(BWTheme.bgPrimary.ignoresSafeArea())
             .navigationTitle("設定")
-            .navigationBarTitleDisplayMode(.inline)
         }
     }
 }
@@ -188,10 +161,9 @@ private struct DeveloperDiagnosticsView: View {
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
             }
-            .listRowBackground(BWTheme.surface)
 
             Section {
-                Toggle("啟用全自動 Wi-Fi 切換（需付費開發者帳號）", isOn: $vm.useHotspotAutoJoin)
+                Toggle("全自動 Wi-Fi 切換（需付費開發者帳號）", isOn: $vm.useHotspotAutoJoin)
 
                 if vm.useHotspotAutoJoin {
                     HStack {
@@ -199,9 +171,9 @@ private struct DeveloperDiagnosticsView: View {
                         Spacer()
                         Label(
                             vm.hasWiFiPassword ? "已儲存" : "未設定",
-                            systemImage: vm.hasWiFiPassword ? "checkmark.seal.fill" : "exclamationmark.circle"
+                            systemImage: vm.hasWiFiPassword ? "checkmark.circle.fill" : "exclamationmark.circle"
                         )
-                        .foregroundStyle(vm.hasWiFiPassword ? BWTheme.emerald : BWTheme.gold)
+                        .foregroundStyle(vm.hasWiFiPassword ? .green : .orange)
                         .font(.caption)
                     }
 
@@ -250,9 +222,8 @@ private struct DeveloperDiagnosticsView: View {
                         : "免費 Apple ID 請保持關閉；在 iPhone Wi-Fi 對眼鏡熱點開啟「自動加入」即可順暢同步。"
                 )
             }
-            .listRowBackground(BWTheme.surface)
 
-            Section("實驗性協定診斷") {
+            Section("協定診斷") {
                 Button {
                     Task { await vm.testLiveViewSnapshotAndRTSP() }
                 } label: {
@@ -271,7 +242,7 @@ private struct DeveloperDiagnosticsView: View {
                     Task { await vm.runLiveCameraProbe() }
                 } label: {
                     HStack {
-                        Label("偵測眼鏡即時鏡頭能力（Live View）", systemImage: "eye")
+                        Label("偵測眼鏡即時鏡頭能力", systemImage: "eye")
                         Spacer()
                         if vm.isLiveLooking {
                             ProgressView()
@@ -284,7 +255,7 @@ private struct DeveloperDiagnosticsView: View {
                 if let report = vm.liveCameraProbeReport {
                     Text(report)
                         .font(.caption.monospaced())
-                        .foregroundStyle(BWTheme.textSecondary)
+                        .foregroundStyle(.secondary)
                         .textSelection(.enabled)
                 }
 
@@ -292,7 +263,7 @@ private struct DeveloperDiagnosticsView: View {
                     if ble.eventLog.isEmpty {
                         Text("尚無 BLE 封包紀錄。")
                             .font(.caption)
-                            .foregroundStyle(BWTheme.textSecondary)
+                            .foregroundStyle(.secondary)
                     } else {
                         ForEach(ble.eventLog) { entry in
                             VStack(alignment: .leading, spacing: 2) {
@@ -302,11 +273,11 @@ private struct DeveloperDiagnosticsView: View {
                                     Spacer()
                                     Text(entry.timestamp, style: .time)
                                         .font(.caption2)
-                                        .foregroundStyle(BWTheme.textMuted)
+                                        .foregroundStyle(.secondary)
                                 }
                                 Text(entry.rawHex)
                                     .font(.caption2.monospaced())
-                                    .foregroundStyle(BWTheme.textSecondary)
+                                    .foregroundStyle(.secondary)
                                     .textSelection(.enabled)
                             }
                             .padding(.vertical, 2)
@@ -314,19 +285,15 @@ private struct DeveloperDiagnosticsView: View {
                     }
                 }
             }
-            .listRowBackground(BWTheme.surface)
 
             if !feedbackMessage.isEmpty {
                 Section {
                     Text(feedbackMessage)
                         .font(.caption)
-                        .foregroundStyle(BWTheme.emerald)
+                        .foregroundStyle(.secondary)
                 }
-                .listRowBackground(BWTheme.surface)
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(BWTheme.bgPrimary.ignoresSafeArea())
         .navigationTitle("進階與開發者診斷")
         .navigationBarTitleDisplayMode(.inline)
     }

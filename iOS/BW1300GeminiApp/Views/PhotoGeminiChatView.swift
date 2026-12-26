@@ -2,6 +2,8 @@ import SwiftUI
 import UIKit
 import BW1300SharedCore
 
+// MARK: - 1. Photo Gemini Chat View (Apple Native Style)
+
 struct PhotoGeminiChatView: View {
     @EnvironmentObject private var vm: BridgeViewModel
     let recordID: UUID
@@ -56,7 +58,7 @@ private struct PhotoGeminiChatContent: View {
                                     }
                                     .padding(12)
                                     .frame(maxWidth: .infinity, alignment: .leading)
-                                    .background(.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+                                    .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
                                 }
 
                                 if let savedMsg = vm.photoSaveFeedback {
@@ -69,7 +71,7 @@ private struct PhotoGeminiChatContent: View {
                                     }
                                     .padding(10)
                                     .frame(maxWidth: .infinity, alignment: .leading)
-                                    .background(.green.opacity(0.1), in: RoundedRectangle(cornerRadius: 12))
+                                    .background(Color.green.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
                                 }
 
                                 if let analysis = rec.analysis {
@@ -97,7 +99,7 @@ private struct PhotoGeminiChatContent: View {
 
                     inputBar(rec)
                 }
-                .background(BWTheme.bgPrimary.ignoresSafeArea())
+                .background(Color(.systemGroupedBackground))
                 .navigationTitle(rec.displayTitle)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar(.hidden, for: .tabBar)
@@ -141,7 +143,6 @@ private struct PhotoGeminiChatContent: View {
                                 }
                             } label: {
                                 Image(systemName: "ellipsis.circle")
-                                    .foregroundStyle(BWTheme.gold)
                             }
                         }
                     }
@@ -161,26 +162,22 @@ private struct PhotoGeminiChatContent: View {
                     .resizable()
                     .scaledToFit()
                     .frame(maxWidth: .infinity, maxHeight: collapsePhoto ? 116 : 264)
-                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                     .frame(maxWidth: .infinity)
-                    .background(BWTheme.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 18, style: .continuous)
-                            .stroke(BWTheme.stroke, lineWidth: 1)
-                    )
+                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
 
                 VStack {
                     HStack {
-                        HStack(spacing: 5) {
+                        HStack(spacing: 4) {
                             Image(systemName: rec.sourceBadge.systemImage)
-                                .font(.system(size: 10, weight: .bold))
-                            Text("\(rec.sourceBadge.label) ・ \(rec.shortTimeDisplay)")
-                                .font(.system(size: 11, weight: .semibold))
+                                .font(.caption2.bold())
+                            Text("\(rec.sourceBadge.label) · \(rec.shortTimeDisplay)")
+                                .font(.caption2.weight(.semibold))
                         }
                         .foregroundStyle(.white)
                         .padding(.horizontal, 9)
                         .padding(.vertical, 5)
-                        .background(.black.opacity(0.62), in: Capsule())
+                        .background(.black.opacity(0.58), in: Capsule())
                         Spacer()
                     }
                     Spacer()
@@ -195,7 +192,7 @@ private struct PhotoGeminiChatContent: View {
                                 .font(.caption.bold())
                                 .foregroundStyle(.white)
                                 .padding(8)
-                                .background(.black.opacity(0.62), in: Circle())
+                                .background(.black.opacity(0.55), in: Circle())
                         }
                     }
                 }
@@ -213,23 +210,22 @@ private struct PhotoGeminiChatContent: View {
                 HStack(spacing: 5) {
                     if vm.isAnalyzing {
                         ProgressView()
-                            .tint(.black)
+                            .tint(.white)
                             .controlSize(.small)
                     } else {
                         Image(systemName: "sparkles")
-                            .font(.footnote.bold())
+                            .font(.footnote)
                     }
                     Text(vm.isAnalyzing ? "分析中..." : "Gemini 分析")
-                        .font(.footnote.weight(.bold))
+                        .font(.footnote.weight(.semibold))
                         .lineLimit(1)
                         .minimumScaleFactor(0.75)
                 }
-                .foregroundStyle(.black)
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 10)
-                .background(BWTheme.gold, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .padding(.vertical, 6)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.borderedProminent)
+            .controlSize(.regular)
             .disabled(vm.isAnalyzing || vm.isAsking)
 
             Button {
@@ -238,27 +234,20 @@ private struct PhotoGeminiChatContent: View {
                 HStack(spacing: 4) {
                     if vm.isRunningOCR {
                         ProgressView()
-                            .tint(BWTheme.gold)
                             .controlSize(.small)
                     } else {
                         Image(systemName: "text.viewfinder")
                             .font(.footnote)
                     }
                     Text("OCR")
-                        .font(.footnote.weight(.semibold))
+                        .font(.footnote.weight(.medium))
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
                 }
-                .foregroundStyle(BWTheme.textPrimary)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-                .background(BWTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .stroke(BWTheme.stroke, lineWidth: 1)
-                )
+                .padding(.vertical, 6)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.bordered)
+            .controlSize(.regular)
             .fixedSize(horizontal: true, vertical: false)
             .disabled(vm.isRunningOCR)
 
@@ -268,30 +257,21 @@ private struct PhotoGeminiChatContent: View {
                 HStack(spacing: 4) {
                     if vm.isSavingToPhotos {
                         ProgressView()
-                            .tint(BWTheme.emerald)
                             .controlSize(.small)
                     } else {
                         Image(systemName: rec.isSavedToPhotos ? "checkmark" : "square.and.arrow.down")
-                            .font(.footnote.bold())
+                            .font(.footnote)
                     }
                     Text(rec.isSavedToPhotos ? "已存" : "存相簿")
-                        .font(.footnote.weight(.semibold))
+                        .font(.footnote.weight(.medium))
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
                 }
-                .foregroundStyle(rec.isSavedToPhotos ? BWTheme.emerald : BWTheme.textPrimary)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-                .background(
-                    rec.isSavedToPhotos ? BWTheme.emerald.opacity(0.14) : BWTheme.surface,
-                    in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .stroke(rec.isSavedToPhotos ? BWTheme.emerald.opacity(0.35) : BWTheme.stroke, lineWidth: 1)
-                )
+                .padding(.vertical, 6)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.bordered)
+            .controlSize(.regular)
+            .tint(rec.isSavedToPhotos ? .green : .accentColor)
             .fixedSize(horizontal: true, vertical: false)
             .disabled(vm.isSavingToPhotos)
         }
@@ -302,8 +282,8 @@ private struct PhotoGeminiChatContent: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Label("Gemini 場景分析", systemImage: "sparkles")
-                    .font(.subheadline.weight(.bold))
-                    .foregroundStyle(BWTheme.gold)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.blue)
                 Spacer()
                 Button {
                     if voice.isSpeaking {
@@ -313,41 +293,33 @@ private struct PhotoGeminiChatContent: View {
                     }
                 } label: {
                     Label(voice.isSpeaking ? "停止" : "朗讀", systemImage: voice.isSpeaking ? "stop.fill" : "speaker.wave.2.fill")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(voice.isSpeaking ? .red : BWTheme.goldSoft)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(BWTheme.surfaceElevated, in: Capsule())
+                        .font(.caption.weight(.medium))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
             }
 
             Text(analysis.observedDescription)
                 .font(.subheadline)
-                .foregroundStyle(BWTheme.textPrimary)
                 .lineSpacing(3)
                 .textSelection(.enabled)
 
             if !analysis.recognizedText.isEmpty {
                 Text("畫面文字：" + analysis.recognizedText.joined(separator: " / "))
                     .font(.caption)
-                    .foregroundStyle(BWTheme.textSecondary)
+                    .foregroundStyle(.secondary)
                     .textSelection(.enabled)
             }
 
             if !analysis.unverifiedClaims.isEmpty {
                 Text("不確定細節：" + analysis.unverifiedClaims.joined(separator: "；"))
                     .font(.caption)
-                    .foregroundStyle(BWTheme.textMuted)
+                    .foregroundStyle(.secondary)
             }
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(BWTheme.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .stroke(BWTheme.gold.opacity(0.25), lineWidth: 1)
-        )
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 
     @ViewBuilder
@@ -355,19 +327,14 @@ private struct PhotoGeminiChatContent: View {
         VStack(alignment: .leading, spacing: 6) {
             Label("本機 OCR 文字（\(lines.count) 行）", systemImage: "text.viewfinder")
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(BWTheme.textSecondary)
+                .foregroundStyle(.secondary)
             Text(lines.joined(separator: "\n"))
                 .font(.caption)
-                .foregroundStyle(BWTheme.textPrimary)
                 .textSelection(.enabled)
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(BWTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(BWTheme.stroke, lineWidth: 1)
-        )
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
     @ViewBuilder
@@ -380,13 +347,10 @@ private struct PhotoGeminiChatContent: View {
                             Task { await vm.askGemini(for: rec.id, question: prompt) }
                         }
                         .font(.caption.weight(.medium))
-                        .foregroundStyle(BWTheme.textPrimary)
+                        .foregroundStyle(.primary)
                         .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
-                        .background(BWTheme.surface, in: Capsule())
-                        .overlay(
-                            Capsule().stroke(BWTheme.stroke, lineWidth: 1)
-                        )
+                        .padding(.vertical, 7)
+                        .background(Color(.secondarySystemGroupedBackground), in: Capsule())
                         .buttonStyle(.plain)
                         .disabled(vm.isAsking)
                     }
@@ -399,7 +363,7 @@ private struct PhotoGeminiChatContent: View {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(turn.text)
                             .font(.subheadline)
-                            .foregroundStyle(turn.role == .user ? Color.black : BWTheme.textPrimary)
+                            .foregroundStyle(turn.role == .user ? Color.white : Color.primary)
                             .lineSpacing(3)
                             .textSelection(.enabled)
                         if turn.role == .model {
@@ -407,8 +371,7 @@ private struct PhotoGeminiChatContent: View {
                                 voice.speak(turn.text)
                             } label: {
                                 Label("耳機朗讀", systemImage: "speaker.wave.2")
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(BWTheme.gold)
+                                    .font(.caption2.weight(.medium))
                             }
                             .buttonStyle(.borderless)
                         }
@@ -417,13 +380,9 @@ private struct PhotoGeminiChatContent: View {
                     .padding(.vertical, 10)
                     .background(
                         turn.role == .user
-                            ? BWTheme.gold
-                            : BWTheme.surface,
-                        in: RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .stroke(turn.role == .user ? Color.clear : BWTheme.stroke, lineWidth: 1)
+                            ? Color.accentColor
+                            : Color(.secondarySystemGroupedBackground),
+                        in: RoundedRectangle(cornerRadius: 18, style: .continuous)
                     )
                     if turn.role == .model { Spacer(minLength: 40) }
                 }
@@ -432,11 +391,10 @@ private struct PhotoGeminiChatContent: View {
             if vm.isAsking {
                 HStack(spacing: 8) {
                     ProgressView()
-                        .tint(BWTheme.gold)
                         .controlSize(.small)
                     Text("Gemini 正在回答...")
                         .font(.caption)
-                        .foregroundStyle(BWTheme.textSecondary)
+                        .foregroundStyle(.secondary)
                 }
                 .padding(.vertical, 4)
             }
@@ -449,11 +407,11 @@ private struct PhotoGeminiChatContent: View {
             if voice.isListening {
                 HStack(spacing: 8) {
                     Circle()
-                        .fill(.red)
+                        .fill(Color.red)
                         .frame(width: 8, height: 8)
-                    Text(voice.liveTranscript.isEmpty ? "正在聆聽（支援眼鏡麥克風）..." : voice.liveTranscript)
+                    Text(voice.liveTranscript.isEmpty ? "正在聆聽..." : voice.liveTranscript)
                         .font(.caption)
-                        .foregroundStyle(BWTheme.textPrimary)
+                        .foregroundStyle(.primary)
                         .lineLimit(2)
                     Spacer()
                 }
@@ -467,14 +425,14 @@ private struct PhotoGeminiChatContent: View {
                 } label: {
                     Image(systemName: voice.isListening ? "stop.circle.fill" : "mic.circle.fill")
                         .font(.system(size: 32))
-                        .foregroundStyle(voice.isListening ? .red : BWTheme.gold)
+                        .foregroundStyle(voice.isListening ? Color.red : Color.accentColor)
                 }
                 .disabled(vm.isAsking)
 
                 TextField("說或輸入問題問 Gemini...", text: $inputQuestion)
                     .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .background(BWTheme.surfaceElevated, in: Capsule())
+                    .padding(.vertical, 9)
+                    .background(Color(.tertiarySystemGroupedBackground), in: Capsule())
                     .submitLabel(.send)
                     .onSubmit { sendQuestion(rec.id) }
                     .disabled(vm.isAsking)
@@ -484,21 +442,13 @@ private struct PhotoGeminiChatContent: View {
                 } label: {
                     Image(systemName: "arrow.up.circle.fill")
                         .font(.system(size: 30))
-                        .foregroundStyle(
-                            vm.isAsking || inputQuestion.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                ? BWTheme.textMuted
-                                : BWTheme.gold
-                        )
                 }
                 .disabled(vm.isAsking || inputQuestion.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
         }
-        .background(BWTheme.surface)
-        .overlay(alignment: .top) {
-            Divider().overlay(BWTheme.stroke)
-        }
+        .background(.ultraThinMaterial)
     }
 
     private func toggleVoice(for id: UUID) {
@@ -526,7 +476,7 @@ private struct PhotoGeminiChatContent: View {
     }
 }
 
-// MARK: - Pure Voice / Text Gemini Assistant Sheet (No Photo Required)
+// MARK: - 2. Pure Voice / Text Gemini Assistant Sheet (Apple Native Style)
 
 struct VoiceGeminiSheetView: View {
     @EnvironmentObject private var vm: BridgeViewModel
@@ -548,7 +498,7 @@ private struct VoiceGeminiSheetContent: View {
         "今天台灣天氣或穿搭建議？",
         "幫我把下一句翻譯成英文",
         "用三句話介紹量子電腦",
-        "幫我記一個待辦提醒清單"
+        "幫我整理待辦提醒清單"
     ]
 
     var body: some View {
@@ -557,8 +507,6 @@ private struct VoiceGeminiSheetContent: View {
                 ScrollViewReader { proxy in
                     ScrollView {
                         VStack(spacing: 14) {
-                            siriTipBanner
-
                             if vm.voiceChatHistory.isEmpty {
                                 emptyStateHeader
                             } else {
@@ -568,7 +516,7 @@ private struct VoiceGeminiSheetContent: View {
                                         VStack(alignment: .leading, spacing: 6) {
                                             Text(turn.text)
                                                 .font(.subheadline)
-                                                .foregroundStyle(turn.role == .user ? Color.black : BWTheme.textPrimary)
+                                                .foregroundStyle(turn.role == .user ? Color.white : Color.primary)
                                                 .lineSpacing(3)
                                                 .textSelection(.enabled)
                                             if turn.role == .model {
@@ -576,8 +524,7 @@ private struct VoiceGeminiSheetContent: View {
                                                     voice.speak(turn.text)
                                                 } label: {
                                                     Label("耳機重播", systemImage: "speaker.wave.2")
-                                                        .font(.caption2.weight(.semibold))
-                                                        .foregroundStyle(BWTheme.gold)
+                                                        .font(.caption2.weight(.medium))
                                                 }
                                                 .buttonStyle(.borderless)
                                             }
@@ -586,13 +533,9 @@ private struct VoiceGeminiSheetContent: View {
                                         .padding(.vertical, 10)
                                         .background(
                                             turn.role == .user
-                                                ? BWTheme.gold
-                                                : BWTheme.surface,
-                                            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                        )
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                                .stroke(turn.role == .user ? Color.clear : BWTheme.stroke, lineWidth: 1)
+                                                ? Color.accentColor
+                                                : Color(.secondarySystemGroupedBackground),
+                                            in: RoundedRectangle(cornerRadius: 18, style: .continuous)
                                         )
                                         if turn.role == .model { Spacer(minLength: 40) }
                                     }
@@ -602,11 +545,10 @@ private struct VoiceGeminiSheetContent: View {
                             if vm.isVoiceAsking {
                                 HStack(spacing: 8) {
                                     ProgressView()
-                                        .tint(BWTheme.gold)
                                         .controlSize(.small)
                                     Text("Gemini 思考中...")
                                         .font(.caption)
-                                        .foregroundStyle(BWTheme.textSecondary)
+                                        .foregroundStyle(.secondary)
                                 }
                                 .padding(.vertical, 6)
                             }
@@ -617,7 +559,7 @@ private struct VoiceGeminiSheetContent: View {
                                     .foregroundStyle(.red)
                                     .padding(10)
                                     .frame(maxWidth: .infinity, alignment: .leading)
-                                    .background(.red.opacity(0.14), in: RoundedRectangle(cornerRadius: 12))
+                                    .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
                             }
 
                             Color.clear
@@ -635,10 +577,9 @@ private struct VoiceGeminiSheetContent: View {
 
                 voiceControlDeck
             }
-            .background(BWTheme.bgPrimary.ignoresSafeArea())
-            .navigationTitle("語音問 Gemini")
+            .background(Color(.systemGroupedBackground))
+            .navigationTitle("語音聊")
             .navigationBarTitleDisplayMode(.inline)
-            .preferredColorScheme(.dark)
             .onAppear {
                 wireVoiceCallbacks()
             }
@@ -654,7 +595,6 @@ private struct VoiceGeminiSheetContent: View {
                         Button("新對話") {
                             vm.clearVoiceChat()
                         }
-                        .foregroundStyle(BWTheme.gold)
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -663,51 +603,31 @@ private struct VoiceGeminiSheetContent: View {
                         voice.resetAudioRoute()
                         dismiss()
                     }
-                    .foregroundStyle(BWTheme.gold)
                 }
             }
         }
-    }
-
-    private var siriTipBanner: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "waveform.badge.mic")
-                .foregroundStyle(BWTheme.indigo)
-            Text("想鎖螢幕用眼鏡喊 Siri？到「捷徑」建立「問我的AI」（詳見設定頁）。")
-                .font(.caption)
-                .foregroundStyle(BWTheme.textSecondary)
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .background(BWTheme.surface, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12)
-                .stroke(BWTheme.stroke, lineWidth: 1)
-        )
     }
 
     private var emptyStateHeader: some View {
         VStack(spacing: 14) {
             ZStack {
                 Circle()
-                    .fill(BWTheme.indigo.opacity(0.18))
-                    .frame(width: 72, height: 72)
-                Image(systemName: "waveform.and.mic")
-                    .font(.system(size: 30, weight: .semibold))
-                    .foregroundStyle(BWTheme.indigo)
+                    .fill(Color.indigo.opacity(0.12))
+                    .frame(width: 68, height: 68)
+                Image(systemName: "waveform")
+                    .font(.system(size: 28, weight: .semibold))
+                    .foregroundStyle(.indigo)
             }
-            .padding(.top, 8)
+            .padding(.top, 12)
 
             Text("免拍照，直接用語音問 Gemini")
                 .font(.headline)
-                .foregroundStyle(BWTheme.textPrimary)
 
-            Text("開啟「口袋免手持連聊」後，說完停頓 2 秒自動送出、念完自動再聽下一句，手機放口袋也能一路聊。")
+            Text("開啟「口袋連聊」後，說完停頓 2 秒會自動送出並透過眼鏡耳機回覆。")
                 .font(.caption)
-                .foregroundStyle(BWTheme.textSecondary)
+                .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-                .padding(.horizontal, 12)
+                .padding(.horizontal, 16)
 
             VStack(spacing: 8) {
                 ForEach(starterPrompts, id: \.self) { prompt in
@@ -717,19 +637,15 @@ private struct VoiceGeminiSheetContent: View {
                         HStack {
                             Text(prompt)
                                 .font(.subheadline)
-                                .foregroundStyle(BWTheme.textPrimary)
+                                .foregroundStyle(.primary)
                             Spacer()
                             Image(systemName: "arrow.up.right")
                                 .font(.caption)
-                                .foregroundStyle(BWTheme.gold)
+                                .foregroundStyle(.secondary)
                         }
                         .padding(.horizontal, 14)
                         .padding(.vertical, 12)
-                        .background(BWTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .stroke(BWTheme.stroke, lineWidth: 1)
-                        )
+                        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     }
                     .buttonStyle(.plain)
                     .disabled(vm.isVoiceAsking)
@@ -744,13 +660,12 @@ private struct VoiceGeminiSheetContent: View {
             Toggle(isOn: $continuousPocketMode) {
                 HStack(spacing: 6) {
                     Image(systemName: "infinity")
-                        .foregroundStyle(continuousPocketMode ? BWTheme.emerald : BWTheme.textSecondary)
-                    Text("口袋免手持連聊（停頓 2 秒自動送出）")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(BWTheme.textPrimary)
+                        .foregroundStyle(continuousPocketMode ? Color.green : Color.secondary)
+                    Text("口袋連聊（說完自動送出）")
+                        .font(.footnote.weight(.medium))
                 }
             }
-            .tint(BWTheme.emerald)
+            .tint(.green)
             .padding(.horizontal, 16)
             .padding(.top, 10)
             .onChange(of: continuousPocketMode) { _, enabled in
@@ -774,29 +689,26 @@ private struct VoiceGeminiSheetContent: View {
             if voice.isListening {
                 HStack(spacing: 8) {
                     Circle()
-                        .fill(.red)
+                        .fill(Color.red)
                         .frame(width: 8, height: 8)
                     Text(voice.liveTranscript.isEmpty ? voice.statusText : voice.liveTranscript)
                         .font(.subheadline)
-                        .foregroundStyle(BWTheme.textPrimary)
                         .lineLimit(3)
                     Spacer()
                 }
                 .padding(.horizontal, 16)
             }
 
-            HStack(spacing: 14) {
+            HStack(spacing: 12) {
                 if voice.isSpeaking {
                     Button {
                         voice.stopSpeaking()
                     } label: {
-                        Label("停止朗讀", systemImage: "speaker.slash.fill")
-                            .font(.caption.weight(.semibold))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 10)
-                            .background(.red.opacity(0.18), in: Capsule())
-                            .foregroundStyle(.red)
+                        Label("停止", systemImage: "speaker.slash.fill")
+                            .font(.subheadline.weight(.semibold))
                     }
+                    .buttonStyle(.bordered)
+                    .tint(.red)
                 }
 
                 Button {
@@ -804,15 +716,15 @@ private struct VoiceGeminiSheetContent: View {
                 } label: {
                     HStack(spacing: 8) {
                         Image(systemName: voice.isListening ? "stop.fill" : "mic.fill")
-                            .font(.title3)
+                            .font(.headline)
                         Text(voice.isListening ? "說完了，送出" : "按一下開始說話")
-                            .font(.headline.weight(.bold))
+                            .font(.headline)
                     }
-                    .foregroundStyle(voice.isListening ? Color.white : Color.black)
+                    .foregroundStyle(.white)
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 14)
+                    .padding(.vertical, 13)
                     .background(
-                        voice.isListening ? Color.red : BWTheme.gold,
+                        voice.isListening ? Color.red : Color.accentColor,
                         in: Capsule()
                     )
                 }
@@ -821,10 +733,10 @@ private struct VoiceGeminiSheetContent: View {
             .padding(.horizontal, 16)
 
             HStack(spacing: 8) {
-                TextField("也可以直接打字問 Gemini...", text: $inputText)
+                TextField("也可以直接打字...", text: $inputText)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 9)
-                    .background(BWTheme.surfaceElevated, in: Capsule())
+                    .background(Color(.tertiarySystemGroupedBackground), in: Capsule())
                     .submitLabel(.send)
                     .onSubmit { sendTypedQuestion() }
                     .disabled(vm.isVoiceAsking)
@@ -834,21 +746,13 @@ private struct VoiceGeminiSheetContent: View {
                 } label: {
                     Image(systemName: "arrow.up.circle.fill")
                         .font(.system(size: 30))
-                        .foregroundStyle(
-                            vm.isVoiceAsking || inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                ? BWTheme.textMuted
-                                : BWTheme.gold
-                        )
                 }
                 .disabled(vm.isVoiceAsking || inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 12)
         }
-        .background(BWTheme.surface)
-        .overlay(alignment: .top) {
-            Divider().overlay(BWTheme.stroke)
-        }
+        .background(.ultraThinMaterial)
     }
 
     private func wireVoiceCallbacks() {
@@ -861,7 +765,7 @@ private struct VoiceGeminiSheetContent: View {
             guard continuousPocketMode, !vm.isVoiceAsking else { return }
             Task {
                 try? await Task.sleep(nanoseconds: 650_000_000)
-                guard continuousPocketMode, !voice.isListening, !voice.isSpeaking, !vm.isVoiceAsking else { return }
+                guard !Task.isCancelled, continuousPocketMode, !voice.isListening, !voice.isSpeaking, !vm.isVoiceAsking else { return }
                 try? await voice.startListening(autoSendOnSilence: true)
             }
         }
@@ -893,7 +797,7 @@ private struct VoiceGeminiSheetContent: View {
     }
 }
 
-// MARK: - Native iPhone Camera Capture Sheet for 2-Second "Look & Ask Gemini"
+// MARK: - 3. Native iPhone Camera Capture Sheet
 
 struct QuickCameraPicker: UIViewControllerRepresentable {
     let onCapture: (Data) -> Void
@@ -936,7 +840,7 @@ struct QuickCameraPicker: UIViewControllerRepresentable {
     }
 }
 
-// MARK: - Split-Screen Simultaneous Interpretation View (英 / 韓 / 日 ⇄ 繁中)
+// MARK: - 4. Split-Screen Simultaneous Interpretation View (Light Default + 1-Tap Cinema Dark Mode)
 
 struct SimultaneousInterpreterSheetView: View {
     @EnvironmentObject private var vm: BridgeViewModel
@@ -949,10 +853,35 @@ struct SimultaneousInterpreterSheetView: View {
 private struct SimultaneousInterpreterContent: View {
     @ObservedObject var vm: BridgeViewModel
     @ObservedObject var interpreter: LiveInterpreterEngine
+    @AppStorage("bw1300.ios.interpreterDarkMode") private var darkMode = false
 
-    private let topBackground = Color(red: 0.075, green: 0.08, blue: 0.095)
-    private let bottomBackground = Color(red: 0.19, green: 0.165, blue: 0.075)
-    private let accentGold = Color(red: 0.89, green: 0.67, blue: 0.17)
+    private var topBackground: Color {
+        darkMode ? Color(red: 0.075, green: 0.08, blue: 0.095) : Color(.systemBackground)
+    }
+
+    private var bottomBackground: Color {
+        darkMode ? Color(red: 0.19, green: 0.165, blue: 0.075) : Color(red: 0.975, green: 0.96, blue: 0.925)
+    }
+
+    private var primaryInk: Color {
+        darkMode ? .white : Color(.label)
+    }
+
+    private var secondaryInk: Color {
+        darkMode ? Color.white.opacity(0.68) : Color(.secondaryLabel)
+    }
+
+    private var mutedInk: Color {
+        darkMode ? Color.white.opacity(0.42) : Color(.tertiaryLabel)
+    }
+
+    private var chipBackground: Color {
+        darkMode ? Color.white.opacity(0.11) : Color(.secondarySystemFill)
+    }
+
+    private var accentColor: Color {
+        darkMode ? Color(red: 0.89, green: 0.67, blue: 0.17) : Color.orange
+    }
 
     private let quickPresets: [(label: String, source: InterpreterLanguage, target: InterpreterLanguage)] = [
         ("英 → 繁中", .english, .traditionalChinese),
@@ -966,20 +895,14 @@ private struct SimultaneousInterpreterContent: View {
             topHeaderBar
             quickPresetStrip
 
-            // Top Half: Live Source Speech
             sourcePane
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(topBackground)
 
-            // Warm Amber Accent Divider
-            LinearGradient(
-                colors: [accentGold.opacity(0.35), accentGold, accentGold.opacity(0.35)],
-                startPoint: .leading,
-                endPoint: .trailing
-            )
-            .frame(height: 2)
+            Rectangle()
+                .fill(darkMode ? accentColor.opacity(0.65) : Color(.separator).opacity(0.45))
+                .frame(height: darkMode ? 2 : 1)
 
-            // Bottom Half: Real-Time Translation + Floating Controls
             ZStack(alignment: .bottom) {
                 translationPane
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -991,7 +914,7 @@ private struct SimultaneousInterpreterContent: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(topBackground.ignoresSafeArea())
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(darkMode ? .dark : .light)
         .onChange(of: interpreter.isRunning) { _, running in
             UIApplication.shared.isIdleTimerDisabled = running
         }
@@ -1001,22 +924,20 @@ private struct SimultaneousInterpreterContent: View {
         }
     }
 
-    // MARK: - Top Language Selector Bar
-
     private var topHeaderBar: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             Button {
                 vm.closeInterpreter()
             } label: {
                 Image(systemName: "chevron.left")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 36, height: 36)
-                    .background(Color.white.opacity(0.1), in: Circle())
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(primaryInk)
+                    .frame(width: 34, height: 34)
+                    .background(chipBackground, in: Circle())
             }
             .buttonStyle(.plain)
 
-            Spacer(minLength: 4)
+            Spacer(minLength: 2)
 
             HStack(spacing: 6) {
                 Menu {
@@ -1039,22 +960,22 @@ private struct SimultaneousInterpreterContent: View {
                             .fixedSize(horizontal: true, vertical: false)
                         Image(systemName: "chevron.down")
                             .font(.caption2.bold())
-                            .foregroundStyle(.white.opacity(0.75))
+                            .foregroundStyle(secondaryInk)
                     }
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(Color.white.opacity(0.12), in: Capsule())
+                    .foregroundStyle(primaryInk)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 7)
+                    .background(chipBackground, in: Capsule())
                 }
 
                 Button {
                     vm.swapInterpreterLanguages()
                 } label: {
                     Image(systemName: "arrow.left.arrow.right")
-                        .font(.subheadline.weight(.bold))
-                        .foregroundStyle(accentGold)
-                        .frame(width: 34, height: 34)
-                        .background(accentGold.opacity(0.16), in: Circle())
+                        .font(.footnote.weight(.bold))
+                        .foregroundStyle(accentColor)
+                        .frame(width: 32, height: 32)
+                        .background(accentColor.opacity(0.14), in: Circle())
                 }
                 .buttonStyle(.plain)
 
@@ -1078,16 +999,29 @@ private struct SimultaneousInterpreterContent: View {
                             .fixedSize(horizontal: true, vertical: false)
                         Image(systemName: "chevron.down")
                             .font(.caption2.bold())
-                            .foregroundStyle(.white.opacity(0.75))
+                            .foregroundStyle(secondaryInk)
                     }
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(Color.white.opacity(0.12), in: Capsule())
+                    .foregroundStyle(primaryInk)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 7)
+                    .background(chipBackground, in: Capsule())
                 }
             }
 
-            Spacer(minLength: 4)
+            Spacer(minLength: 2)
+
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    darkMode.toggle()
+                }
+            } label: {
+                Image(systemName: darkMode ? "sun.max.fill" : "moon.fill")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(accentColor)
+                    .frame(width: 34, height: 34)
+                    .background(chipBackground, in: Circle())
+            }
+            .buttonStyle(.plain)
 
             Menu {
                 Menu {
@@ -1141,13 +1075,13 @@ private struct SimultaneousInterpreterContent: View {
                 .disabled(vm.interpreterSegments.isEmpty)
             } label: {
                 Image(systemName: "ellipsis")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 36, height: 36)
-                    .background(Color.white.opacity(0.1), in: Circle())
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(primaryInk)
+                    .frame(width: 34, height: 34)
+                    .background(chipBackground, in: Circle())
             }
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 14)
         .padding(.top, 10)
         .padding(.bottom, 8)
         .background(topBackground)
@@ -1163,11 +1097,11 @@ private struct SimultaneousInterpreterContent: View {
                     } label: {
                         Text(preset.label)
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(isSelected ? Color.black : Color.white.opacity(0.82))
+                            .foregroundStyle(isSelected ? Color.white : secondaryInk)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 6)
                             .background(
-                                isSelected ? accentGold : Color.white.opacity(0.09),
+                                isSelected ? accentColor : chipBackground,
                                 in: Capsule()
                             )
                     }
@@ -1180,25 +1114,23 @@ private struct SimultaneousInterpreterContent: View {
         .background(topBackground)
     }
 
-    // MARK: - Top Pane: Live Source Transcript
-
     private var sourcePane: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 6) {
                 Circle()
-                    .fill(interpreter.isRunning ? Color.green : Color.gray.opacity(0.6))
+                    .fill(interpreter.isRunning ? Color.green : Color.gray.opacity(0.45))
                     .frame(width: 8, height: 8)
                 Text(interpreter.statusText)
                     .font(.caption2.weight(.medium))
-                    .foregroundStyle(.white.opacity(0.68))
+                    .foregroundStyle(secondaryInk)
                     .lineLimit(1)
                 Spacer()
                 Text(interpreter.usePhoneMicWithGlassesA2DP ? "手機收音" : "眼鏡收音")
                     .font(.caption2.weight(.semibold))
-                    .foregroundStyle(accentGold.opacity(0.9))
+                    .foregroundStyle(accentColor)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
-                    .background(accentGold.opacity(0.14), in: Capsule())
+                    .background(accentColor.opacity(0.14), in: Capsule())
             }
             .padding(.horizontal, 18)
             .padding(.top, 6)
@@ -1211,18 +1143,18 @@ private struct SimultaneousInterpreterContent: View {
                             VStack(alignment: .leading, spacing: 8) {
                                 Text("原文（\(vm.interpreterSource.displayName)）")
                                     .font(.headline)
-                                    .foregroundStyle(.white.opacity(0.5))
-                                Text("點擊下方 ▶ 開始同聲傳譯。看外語影片、聽演講或與外國人聊天時，建議用預設「手機收音 → 眼鏡耳機聽」，收音清晰且零提示音。")
+                                    .foregroundStyle(secondaryInk)
+                                Text("點下方 ▶ 開始同聲傳譯。預設由手機收音、翻譯直接從 BW1300 眼鏡耳機播放。")
                                     .font(.subheadline)
-                                    .foregroundStyle(.white.opacity(0.42))
+                                    .foregroundStyle(mutedInk)
                                     .lineSpacing(4)
                             }
-                            .padding(.top, 12)
+                            .padding(.top, 10)
                         } else {
                             ForEach(vm.interpreterSegments) { seg in
                                 Text(seg.sourceText)
                                     .font(.system(size: 19, weight: .regular))
-                                    .foregroundStyle(.white.opacity(0.9))
+                                    .foregroundStyle(primaryInk)
                                     .lineSpacing(4)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .textSelection(.enabled)
@@ -1232,12 +1164,12 @@ private struct SimultaneousInterpreterContent: View {
                                 HStack(alignment: .top, spacing: 6) {
                                     Image(systemName: "waveform")
                                         .font(.caption)
-                                        .foregroundStyle(accentGold)
+                                        .foregroundStyle(accentColor)
                                         .padding(.top, 5)
                                     Text(interpreter.livePartialText)
                                         .font(.system(size: 19, weight: .regular))
                                         .italic()
-                                        .foregroundStyle(accentGold.opacity(0.92))
+                                        .foregroundStyle(accentColor)
                                         .lineSpacing(4)
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                 }
@@ -1263,14 +1195,12 @@ private struct SimultaneousInterpreterContent: View {
         }
     }
 
-    // MARK: - Bottom Pane: Real-Time Translation
-
     private var translationPane: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 Text(vm.interpreterTarget.displayName)
                     .font(.caption.weight(.bold))
-                    .foregroundStyle(accentGold)
+                    .foregroundStyle(accentColor)
 
                 Button {
                     vm.cycleInterpreterSpeechRate()
@@ -1281,10 +1211,10 @@ private struct SimultaneousInterpreterContent: View {
                         Text(vm.interpreterSpeechRate.label)
                             .font(.system(size: 11, weight: .semibold))
                     }
-                    .foregroundStyle(.white.opacity(0.86))
+                    .foregroundStyle(primaryInk.opacity(0.85))
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
-                    .background(Color.white.opacity(0.11), in: Capsule())
+                    .background(chipBackground, in: Capsule())
                 }
                 .buttonStyle(.plain)
 
@@ -1297,7 +1227,7 @@ private struct SimultaneousInterpreterContent: View {
                         HStack(spacing: 4) {
                             if vm.isSummarizingInterpreter {
                                 ProgressView()
-                                    .tint(.black)
+                                    .tint(.white)
                                     .controlSize(.mini)
                             } else {
                                 Image(systemName: "sparkles")
@@ -1306,10 +1236,10 @@ private struct SimultaneousInterpreterContent: View {
                             Text(vm.isSummarizingInterpreter ? "整理中..." : "AI 重點")
                                 .font(.system(size: 11, weight: .bold))
                         }
-                        .foregroundStyle(.black)
-                        .padding(.horizontal, 9)
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 10)
                         .padding(.vertical, 4)
-                        .background(accentGold, in: Capsule())
+                        .background(accentColor, in: Capsule())
                     }
                     .buttonStyle(.plain)
                     .disabled(vm.isSummarizingInterpreter)
@@ -1324,7 +1254,7 @@ private struct SimultaneousInterpreterContent: View {
                         )
                         .font(.caption2.weight(.medium))
                     }
-                    .foregroundStyle(vm.interpreterMuted ? Color.white.opacity(0.5) : accentGold.opacity(0.95))
+                    .foregroundStyle(vm.interpreterMuted ? mutedInk : accentColor)
                 }
             }
             .padding(.horizontal, 18)
@@ -1338,11 +1268,11 @@ private struct SimultaneousInterpreterContent: View {
                         .font(.caption)
                     Text(err)
                         .font(.caption)
-                        .foregroundStyle(.white)
+                        .foregroundStyle(primaryInk)
                     Spacer(minLength: 0)
                 }
                 .padding(10)
-                .background(Color.red.opacity(0.28), in: RoundedRectangle(cornerRadius: 12))
+                .background(Color.red.opacity(0.14), in: RoundedRectangle(cornerRadius: 12))
                 .padding(.horizontal, 16)
                 .padding(.bottom, 8)
             }
@@ -1354,12 +1284,12 @@ private struct SimultaneousInterpreterContent: View {
                         .font(.caption)
                     Text(notice)
                         .font(.caption.weight(.medium))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(primaryInk)
                     Spacer()
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
-                .background(Color.green.opacity(0.24), in: RoundedRectangle(cornerRadius: 10))
+                .background(Color.green.opacity(0.14), in: RoundedRectangle(cornerRadius: 10))
                 .padding(.horizontal, 16)
                 .padding(.bottom, 8)
             }
@@ -1372,17 +1302,17 @@ private struct SimultaneousInterpreterContent: View {
                                 HStack {
                                     Label("Gemini 重點摘要", systemImage: "sparkles")
                                         .font(.caption.weight(.bold))
-                                        .foregroundStyle(accentGold)
+                                        .foregroundStyle(accentColor)
                                     Spacer()
                                     Button {
                                         vm.speakInterpreterSummary()
                                     } label: {
                                         Label("耳機朗讀", systemImage: "speaker.wave.2.fill")
                                             .font(.caption2.weight(.semibold))
-                                            .foregroundStyle(.black)
+                                            .foregroundStyle(.white)
                                             .padding(.horizontal, 9)
                                             .padding(.vertical, 4)
-                                            .background(accentGold, in: Capsule())
+                                            .background(accentColor, in: Capsule())
                                     }
                                     .buttonStyle(.plain)
 
@@ -1391,44 +1321,43 @@ private struct SimultaneousInterpreterContent: View {
                                     } label: {
                                         Image(systemName: "xmark")
                                             .font(.caption2.bold())
-                                            .foregroundStyle(.white.opacity(0.65))
+                                            .foregroundStyle(secondaryInk)
                                             .padding(6)
-                                            .background(Color.white.opacity(0.1), in: Circle())
+                                            .background(chipBackground, in: Circle())
                                     }
                                     .buttonStyle(.plain)
                                 }
 
                                 Text(summary)
                                     .font(.subheadline)
-                                    .foregroundStyle(.white.opacity(0.95))
+                                    .foregroundStyle(primaryInk)
                                     .lineSpacing(4)
                                     .textSelection(.enabled)
                             }
                             .padding(14)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Color.black.opacity(0.36), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                    .stroke(accentGold.opacity(0.45), lineWidth: 1)
+                            .background(
+                                darkMode ? Color.black.opacity(0.32) : Color.white,
+                                in: RoundedRectangle(cornerRadius: 16, style: .continuous)
                             )
                         }
 
                         if vm.interpreterSegments.isEmpty {
-                            Text("翻譯結果（\(vm.interpreterTarget.displayName)）將即時顯示在這裡，並自動透過 BW1300 眼鏡耳機朗讀。點選任一句譯文可單獨重播。")
+                            Text("譯文（\(vm.interpreterTarget.displayName)）會即時顯示在這裡並從耳機播報，點選任一句可單獨重播。")
                                 .font(.subheadline)
-                                .foregroundStyle(.white.opacity(0.48))
+                                .foregroundStyle(mutedInk)
                                 .lineSpacing(4)
-                                .padding(.top, 12)
+                                .padding(.top, 10)
                         } else {
                             ForEach(vm.interpreterSegments) { seg in
                                 if seg.isTranslating {
                                     HStack(spacing: 8) {
                                         ProgressView()
-                                            .tint(accentGold)
+                                            .tint(accentColor)
                                             .controlSize(.small)
-                                        Text("即時翻譯中...")
+                                        Text("翻譯中...")
                                             .font(.subheadline)
-                                            .foregroundStyle(accentGold.opacity(0.85))
+                                            .foregroundStyle(accentColor)
                                     }
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                 } else if let translated = seg.translatedText {
@@ -1437,7 +1366,7 @@ private struct SimultaneousInterpreterContent: View {
                                     } label: {
                                         Text(translated)
                                             .font(.system(size: 20, weight: .medium))
-                                            .foregroundStyle(.white)
+                                            .foregroundStyle(primaryInk)
                                             .lineSpacing(5)
                                             .multilineTextAlignment(.leading)
                                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1467,60 +1396,49 @@ private struct SimultaneousInterpreterContent: View {
         }
     }
 
-    // MARK: - Bottom Floating Control Deck
-
     private var floatingControlDeck: some View {
-        HStack(spacing: 32) {
-            // Left: Mute / Unmute Earphone Readout
+        HStack(spacing: 30) {
             Button {
                 vm.toggleInterpreterMute()
             } label: {
                 Image(systemName: vm.interpreterMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                    .font(.system(size: 20, weight: .semibold))
-                    .foregroundStyle(vm.interpreterMuted ? Color.red.opacity(0.95) : .white)
-                    .frame(width: 54, height: 54)
-                    .background(Color.black.opacity(0.45), in: Circle())
-                    .overlay(
-                        Circle()
-                            .stroke(Color.white.opacity(0.16), lineWidth: 1)
-                    )
+                    .font(.system(size: 19, weight: .semibold))
+                    .foregroundStyle(vm.interpreterMuted ? Color.red : primaryInk)
+                    .frame(width: 52, height: 52)
+                    .background(darkMode ? Color.black.opacity(0.45) : Color.white, in: Circle())
+                    .shadow(color: Color.black.opacity(darkMode ? 0.25 : 0.10), radius: 8, x: 0, y: 3)
             }
             .buttonStyle(.plain)
 
-            // Center: Primary Play / Pause Live Interpretation
             Button {
                 Task { await vm.toggleInterpreter() }
             } label: {
                 ZStack {
                     Circle()
-                        .fill(accentGold)
-                        .frame(width: 72, height: 72)
-                        .shadow(color: accentGold.opacity(0.45), radius: 12, x: 0, y: 4)
+                        .fill(accentColor)
+                        .frame(width: 70, height: 70)
+                        .shadow(color: accentColor.opacity(0.35), radius: 10, x: 0, y: 4)
                     Image(systemName: interpreter.isRunning ? "pause.fill" : "play.fill")
-                        .font(.system(size: 28, weight: .bold))
+                        .font(.system(size: 26, weight: .bold))
                         .foregroundStyle(.white)
                         .offset(x: interpreter.isRunning ? 0 : 2)
                 }
             }
             .buttonStyle(.plain)
 
-            // Right: Save Bilingual Transcript to Voice History
             Button {
                 vm.saveInterpreterToVoiceHistory()
             } label: {
                 Image(systemName: vm.interpreterSaveNotice != nil ? "checkmark" : "tray.and.arrow.down.fill")
-                    .font(.system(size: 20, weight: .semibold))
+                    .font(.system(size: 19, weight: .semibold))
                     .foregroundStyle(
                         vm.interpreterSegments.isEmpty
-                            ? Color.white.opacity(0.32)
-                            : (vm.interpreterSaveNotice != nil ? Color.green : .white)
+                            ? mutedInk
+                            : (vm.interpreterSaveNotice != nil ? Color.green : primaryInk)
                     )
-                    .frame(width: 54, height: 54)
-                    .background(Color.black.opacity(0.45), in: Circle())
-                    .overlay(
-                        Circle()
-                            .stroke(Color.white.opacity(0.16), lineWidth: 1)
-                    )
+                    .frame(width: 52, height: 52)
+                    .background(darkMode ? Color.black.opacity(0.45) : Color.white, in: Circle())
+                    .shadow(color: Color.black.opacity(darkMode ? 0.25 : 0.10), radius: 8, x: 0, y: 3)
             }
             .buttonStyle(.plain)
             .disabled(vm.interpreterSegments.isEmpty)
@@ -1529,7 +1447,7 @@ private struct SimultaneousInterpreterContent: View {
     }
 }
 
-// MARK: - VIVEE Pocket AI Companion Tab (Ported from ai-pocket-pet + BW1300 Glasses Synergy)
+// MARK: - 5. VIVEE Pocket AI Companion Tab (Bright Apple AirPods-Ceramic Aesthetic)
 
 struct VIVEEPetTabView: View {
     @EnvironmentObject private var vm: BridgeViewModel
@@ -1553,10 +1471,10 @@ private struct VIVEEPetTabContent: View {
 
     private var auraColor: Color {
         switch vm.viveeState.shellTheme {
-        case .champagneGold: return BWTheme.gold
-        case .auroraCyan: return Color(red: 0.22, green: 0.78, blue: 0.96)
-        case .nebulaViolet: return Color(red: 0.65, green: 0.48, blue: 1.0)
-        case .sakuraPink: return Color(red: 0.98, green: 0.52, blue: 0.72)
+        case .champagneGold: return Color.orange
+        case .auroraCyan: return Color.blue
+        case .nebulaViolet: return Color.indigo
+        case .sakuraPink: return Color.pink
         }
     }
 
@@ -1571,24 +1489,24 @@ private struct VIVEEPetTabContent: View {
         NavigationStack {
             VStack(spacing: 0) {
                 ScrollView(showsIndicators: false) {
-                    VStack(spacing: 16) {
+                    VStack(spacing: 14) {
                         personaAndAffinityHeader
-                        petInteractiveStage
+                        petInteractiveStageCard
                         speechBubbleCard
                         visionLinkageStrip
 
                         if let err = vm.viveeError {
                             HStack(alignment: .top, spacing: 8) {
-                                Image(systemName: "exclamationmark.triangle.fill")
+                                Image(systemName: "exclamationmark.circle.fill")
                                     .foregroundStyle(.red)
                                     .font(.caption)
                                 Text(err)
                                     .font(.caption)
-                                    .foregroundStyle(.white.opacity(0.92))
+                                    .foregroundStyle(.red)
                                 Spacer(minLength: 0)
                             }
                             .padding(11)
-                            .background(Color.red.opacity(0.20), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                         }
 
                         if !vm.viveeChatHistory.isEmpty {
@@ -1596,39 +1514,26 @@ private struct VIVEEPetTabContent: View {
                         }
                     }
                     .padding(.horizontal, 16)
-                    .padding(.top, 8)
+                    .padding(.top, 6)
                     .padding(.bottom, 14)
                 }
 
                 viveeControlDock
             }
-            .background(BWTheme.bgPrimary.ignoresSafeArea())
+            .background(Color(.systemGroupedBackground))
+            .navigationTitle("VIVEE 夥伴")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .principal) {
-                    HStack(spacing: 6) {
-                        Text("VIVEE")
-                            .font(.headline.weight(.bold))
-                            .tracking(1.0)
-                            .foregroundStyle(BWTheme.textPrimary)
-                        Text("夥伴")
-                            .font(.caption2.weight(.heavy))
-                            .foregroundStyle(.black)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(auraColor, in: Capsule())
-                    }
-                }
                 ToolbarItem(placement: .topBarTrailing) {
-                    HStack(spacing: 10) {
+                    HStack(spacing: 12) {
                         Button {
                             vm.cycleVIVEEShellTheme()
                         } label: {
                             Circle()
                                 .fill(auraColor)
-                                .frame(width: 20, height: 20)
+                                .frame(width: 18, height: 18)
                                 .overlay(
-                                    Circle().stroke(Color.white.opacity(0.5), lineWidth: 1.5)
+                                    Circle().stroke(Color(.separator), lineWidth: 1)
                                 )
                         }
                         .buttonStyle(.plain)
@@ -1638,15 +1543,12 @@ private struct VIVEEPetTabContent: View {
                         } label: {
                             HStack(spacing: 3) {
                                 Image(systemName: "brain.head.profile")
-                                    .font(.subheadline.weight(.semibold))
                                 if !vm.viveeState.memories.isEmpty {
                                     Text("\(vm.viveeState.memories.count)")
                                         .font(.caption2.weight(.bold))
                                 }
                             }
-                            .foregroundStyle(auraColor)
                         }
-                        .buttonStyle(.plain)
                     }
                 }
             }
@@ -1668,8 +1570,6 @@ private struct VIVEEPetTabContent: View {
         }
     }
 
-    // MARK: - 1. Persona Blind-Box & Affinity Bar
-
     private var personaAndAffinityHeader: some View {
         HStack(spacing: 10) {
             Menu {
@@ -1690,78 +1590,60 @@ private struct VIVEEPetTabContent: View {
                         .font(.caption.bold())
                         .foregroundStyle(auraColor)
                     Text(vm.viveeState.persona.name)
-                        .font(.subheadline.weight(.bold))
-                        .foregroundStyle(BWTheme.textPrimary)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
                         .lineLimit(1)
                     Image(systemName: "chevron.down")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(BWTheme.textSecondary)
+                        .font(.caption2.bold())
+                        .foregroundStyle(.secondary)
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
-                .background(BWTheme.surface, in: Capsule())
-                .overlay(Capsule().stroke(auraColor.opacity(0.35), lineWidth: 1))
+                .background(Color(.secondarySystemGroupedBackground), in: Capsule())
             }
 
             Button {
                 vm.rollVIVEEBlindBox()
             } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "dice.fill")
-                        .font(.caption)
-                    Text("盲盒")
-                        .font(.caption.weight(.bold))
-                }
-                .foregroundStyle(.black)
-                .padding(.horizontal, 11)
-                .padding(.vertical, 8)
-                .background(auraColor, in: Capsule())
+                Label("盲盒", systemImage: "dice.fill")
+                    .font(.caption.weight(.semibold))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.borderedProminent)
+            .tint(auraColor)
+            .controlSize(.small)
 
             Spacer(minLength: 4)
 
             VStack(alignment: .trailing, spacing: 3) {
                 Text("Lv.\(vm.viveeState.level) \(vm.viveeState.levelTitle)")
-                    .font(.caption2.weight(.bold))
+                    .font(.caption2.weight(.semibold))
                     .foregroundStyle(auraColor)
                 HStack(spacing: 5) {
                     GeometryReader { geo in
                         ZStack(alignment: .leading) {
-                            Capsule().fill(Color.white.opacity(0.10))
+                            Capsule().fill(Color(.systemFill))
                             Capsule()
                                 .fill(auraColor)
                                 .frame(width: max(6, geo.size.width * CGFloat(vm.viveeState.levelProgress)))
                         }
                     }
-                    .frame(width: 54, height: 5)
+                    .frame(width: 50, height: 5)
                     Text("\(vm.viveeState.affinity)")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(BWTheme.textSecondary)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
                 }
             }
         }
     }
 
-    // MARK: - 2. Animated Interactive VIVEE Stage
-
-    private var petInteractiveStage: some View {
-        VStack(spacing: 8) {
+    private var petInteractiveStageCard: some View {
+        VStack(spacing: 6) {
             ZStack {
-                // Soft ambient radial glow behind VIVEE
-                RadialGradient(
-                    colors: [auraColor.opacity(0.24), auraColor.opacity(0.05), .clear],
-                    center: .center,
-                    startRadius: 16,
-                    endRadius: 120
-                )
-                .frame(width: 240, height: 220)
-
                 VIVEEAnimatedAvatar(
                     mood: effectiveMood,
                     auraColor: auraColor
                 )
-                .frame(width: 190, height: 190)
+                .frame(width: 184, height: 184)
                 .contentShape(Circle())
                 .onTapGesture {
                     vm.petVIVEEHead()
@@ -1786,45 +1668,45 @@ private struct VIVEEPetTabContent: View {
                         }
                 )
 
-                // Floating Heart Burst Overlay when petted or affinity increases
                 if heartFloatActive {
                     HStack(spacing: 14) {
                         Image(systemName: "heart.fill")
                             .font(.system(size: 16))
-                            .foregroundStyle(Color.pink)
-                            .offset(y: -76)
+                            .foregroundStyle(.pink)
+                            .offset(y: -74)
                         Text("+2")
                             .font(.caption.weight(.heavy))
                             .foregroundStyle(auraColor)
-                            .offset(y: -88)
+                            .offset(y: -86)
                         Image(systemName: "heart.fill")
                             .font(.system(size: 14))
                             .foregroundStyle(auraColor)
-                            .offset(y: -72)
+                            .offset(y: -70)
                     }
                     .transition(.asymmetric(
                         insertion: .scale(scale: 0.6).combined(with: .opacity),
-                        removal: .offset(y: -26).combined(with: .opacity)
+                        removal: .offset(y: -24).combined(with: .opacity)
                     ))
                     .allowsHitTesting(false)
                 }
             }
-            .frame(height: 204)
+            .frame(height: 192)
 
-            Text("輕點摸頭加親密度 • 快速左右晃會頭暈")
+            Text("輕點摸頭加親密度 · 左右晃會頭暈")
                 .font(.caption2)
-                .foregroundStyle(BWTheme.textMuted)
+                .foregroundStyle(.tertiary)
         }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 12)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
     }
 
-    // MARK: - 3. VIVEE Speech Bubble
-
     private var speechBubbleCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 10) {
                 Text(vm.viveeBubble)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(BWTheme.textPrimary)
+                    .font(.subheadline)
+                    .foregroundStyle(.primary)
                     .lineSpacing(4)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .textSelection(.enabled)
@@ -1840,7 +1722,7 @@ private struct VIVEEPetTabContent: View {
                         .font(.caption.bold())
                         .foregroundStyle(voice.isSpeaking ? Color.red : auraColor)
                         .frame(width: 32, height: 32)
-                        .background(BWTheme.surfaceElevated, in: Circle())
+                        .background(auraColor.opacity(0.12), in: Circle())
                 }
                 .buttonStyle(.plain)
             }
@@ -1848,7 +1730,7 @@ private struct VIVEEPetTabContent: View {
             if voice.isListening {
                 HStack(spacing: 6) {
                     Circle().fill(Color.red).frame(width: 7, height: 7)
-                    Text(voice.liveTranscript.isEmpty ? "正在聆聽你說的話..." : voice.liveTranscript)
+                    Text(voice.liveTranscript.isEmpty ? "正在聆聽..." : voice.liveTranscript)
                         .font(.caption)
                         .foregroundStyle(auraColor)
                         .lineLimit(2)
@@ -1856,53 +1738,35 @@ private struct VIVEEPetTabContent: View {
             }
         }
         .padding(14)
-        .background(BWTheme.surface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .stroke(auraColor.opacity(0.28), lineWidth: 1)
-        )
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
-
-    // MARK: - 4. BW1300 Glasses Vision Linkage Strip
 
     private var visionLinkageStrip: some View {
         Toggle(isOn: $vm.viveeState.usePersonaForGlassesVision) {
-            HStack(spacing: 8) {
-                Image(systemName: "eyeglasses")
-                    .font(.caption.bold())
-                    .foregroundStyle(BWTheme.emerald)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("眼鏡實體鍵拍照也套用 VIVEE 人格與記憶")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(BWTheme.textPrimary)
-                    Text("開啟後，按右鏡腳拍照會用「\(vm.viveeState.persona.name)」的語氣和音調播報")
-                        .font(.caption2)
-                        .foregroundStyle(BWTheme.textSecondary)
-                }
+            VStack(alignment: .leading, spacing: 2) {
+                Text("眼鏡拍照套用夥伴語氣")
+                    .font(.subheadline.weight(.medium))
+                Text("按右鏡腳時用「\(vm.viveeState.persona.name)」回應")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
         }
-        .tint(BWTheme.emerald)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 11)
-        .background(BWTheme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(BWTheme.stroke, lineWidth: 1)
-        )
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
     private var recentVIVEEHistoryStrip: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text("本次對話")
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(BWTheme.textSecondary)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
                 Spacer()
-                Button("新對話") {
+                Button("清除") {
                     vm.clearVIVEEChat()
                 }
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(auraColor)
+                .font(.caption)
             }
 
             ForEach(Array(vm.viveeChatHistory.suffix(4))) { turn in
@@ -1910,26 +1774,20 @@ private struct VIVEEPetTabContent: View {
                     if turn.role == .user { Spacer(minLength: 32) }
                     Text(turn.text)
                         .font(.caption)
-                        .foregroundStyle(turn.role == .user ? Color.black : BWTheme.textPrimary)
+                        .foregroundStyle(turn.role == .user ? Color.white : Color.primary)
                         .padding(.horizontal, 11)
                         .padding(.vertical, 8)
                         .background(
-                            turn.role == .user ? auraColor : BWTheme.surfaceElevated,
-                            in: RoundedRectangle(cornerRadius: 13, style: .continuous)
+                            turn.role == .user ? auraColor : Color(.tertiarySystemGroupedBackground),
+                            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
                         )
                     if turn.role == .model { Spacer(minLength: 32) }
                 }
             }
         }
-        .padding(12)
-        .background(BWTheme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(BWTheme.stroke, lineWidth: 1)
-        )
+        .padding(14)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
-
-    // MARK: - 5. Interactive Action & Voice Dock
 
     private var viveeControlDock: some View {
         VStack(spacing: 9) {
@@ -1937,13 +1795,12 @@ private struct VIVEEPetTabContent: View {
                 HStack(spacing: 6) {
                     Image(systemName: "infinity")
                         .font(.caption)
-                        .foregroundStyle(continuousCallLoop ? BWTheme.emerald : BWTheme.textSecondary)
-                    Text("口袋通話連聊（講完停頓 2 秒自動回覆＋繼續聽）")
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(BWTheme.textSecondary)
+                        .foregroundStyle(continuousCallLoop ? Color.green : Color.secondary)
+                    Text("口袋連聊（說完自動回覆）")
+                        .font(.footnote.weight(.medium))
                 }
             }
-            .tint(BWTheme.emerald)
+            .tint(.green)
             .padding(.horizontal, 16)
             .padding(.top, 9)
             .onChange(of: continuousCallLoop) { _, enabled in
@@ -1971,24 +1828,19 @@ private struct VIVEEPetTabContent: View {
                     HStack(spacing: 6) {
                         if vm.isCapturingBLEPhoto {
                             ProgressView()
-                                .tint(BWTheme.emerald)
                                 .controlSize(.small)
                         } else {
                             Image(systemName: "eye.fill")
-                                .font(.subheadline.bold())
+                                .font(.subheadline)
                         }
-                        Text(vm.isCapturingBLEPhoto ? "看眼前中..." : "給 VIVEE 看眼前")
-                            .font(.subheadline.weight(.bold))
+                        Text(vm.isCapturingBLEPhoto ? "看眼前中..." : "給牠看眼前")
+                            .font(.subheadline.weight(.semibold))
                             .lineLimit(1)
-                            .minimumScaleFactor(0.8)
                     }
-                    .foregroundStyle(BWTheme.emerald)
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 12)
-                    .background(BWTheme.emeraldSurface, in: Capsule())
-                    .overlay(Capsule().stroke(BWTheme.emerald.opacity(0.40), lineWidth: 1))
+                    .padding(.vertical, 6)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.bordered)
                 .disabled(vm.isVIVEETalking || vm.isCapturingBLEPhoto)
 
                 Button {
@@ -1996,28 +1848,25 @@ private struct VIVEEPetTabContent: View {
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: voice.isListening ? "stop.fill" : "mic.fill")
-                            .font(.subheadline.bold())
-                        Text(voice.isListening ? "說完了" : "對 VIVEE 說話")
-                            .font(.subheadline.weight(.bold))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
+                            .font(.subheadline)
+                        Text(voice.isListening ? "說完了" : "說話")
+                            .font(.subheadline.weight(.semibold))
                     }
-                    .foregroundStyle(voice.isListening ? Color.white : Color.black)
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 12)
-                    .background(voice.isListening ? Color.red : auraColor, in: Capsule())
+                    .padding(.vertical, 6)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.borderedProminent)
+                .tint(voice.isListening ? .red : auraColor)
                 .disabled(vm.isVIVEETalking)
             }
             .padding(.horizontal, 16)
 
             HStack(spacing: 8) {
-                TextField("跟 VIVEE 聊天（試試「我喜歡…」讓牠記住你）", text: $inputText)
+                TextField("跟 VIVEE 聊天（試試「我喜歡…」）", text: $inputText)
                     .font(.subheadline)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 9)
-                    .background(BWTheme.surfaceElevated, in: Capsule())
+                    .background(Color(.tertiarySystemGroupedBackground), in: Capsule())
                     .submitLabel(.send)
                     .onSubmit { sendTypedToVIVEE() }
                     .disabled(vm.isVIVEETalking)
@@ -2027,21 +1876,14 @@ private struct VIVEEPetTabContent: View {
                 } label: {
                     Image(systemName: "arrow.up.circle.fill")
                         .font(.system(size: 30))
-                        .foregroundStyle(
-                            vm.isVIVEETalking || inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                ? BWTheme.textMuted
-                                : auraColor
-                        )
                 }
+                .tint(auraColor)
                 .disabled(vm.isVIVEETalking || inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 10)
         }
-        .background(BWTheme.surface)
-        .overlay(alignment: .top) {
-            Divider().overlay(BWTheme.stroke)
-        }
+        .background(.ultraThinMaterial)
     }
 
     private func triggerHeartBurst() {
@@ -2102,7 +1944,7 @@ private struct VIVEEPetTabContent: View {
     }
 }
 
-// MARK: - 30fps Native SwiftUI Animated VIVEE Cyber-Pet Avatar
+// MARK: - 30fps Apple Ceramic-Pod Animated VIVEE Avatar
 
 private struct VIVEEAnimatedAvatar: View {
     let mood: VIVEEMood
@@ -2111,69 +1953,56 @@ private struct VIVEEAnimatedAvatar: View {
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
             let t = timeline.date.timeIntervalSinceReferenceDate
-            let bobY = CGFloat(sin(t * 2.2) * 5.5)
-            let wobbleDeg = mood == .dizzy ? sin(t * 14.0) * 8.0 : sin(t * 1.1) * 1.8
-            let pulseScale: CGFloat = mood == .listen ? CGFloat(1.0 + sin(t * 6.0) * 0.05) : 1.0
+            let bobY = CGFloat(sin(t * 2.2) * 5.0)
+            let wobbleDeg = mood == .dizzy ? sin(t * 14.0) * 8.0 : sin(t * 1.1) * 1.6
+            let pulseScale: CGFloat = mood == .listen ? CGFloat(1.0 + sin(t * 6.0) * 0.04) : 1.0
 
             ZStack {
-                // Listening sonar rings
                 if mood == .listen {
                     Circle()
-                        .stroke(auraColor.opacity(0.35), lineWidth: 2)
-                        .frame(width: 172, height: 172)
-                        .scaleEffect(CGFloat(0.95 + (sin(t * 5.0) + 1.0) * 0.09))
+                        .stroke(auraColor.opacity(0.30), lineWidth: 2)
+                        .frame(width: 168, height: 168)
+                        .scaleEffect(CGFloat(0.95 + (sin(t * 5.0) + 1.0) * 0.08))
                 }
 
-                // Cute glowing pod ears
-                HStack(spacing: 88) {
+                // Soft pastel ears
+                HStack(spacing: 84) {
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(auraColor.opacity(0.75))
-                        .frame(width: 24, height: 34)
+                        .fill(auraColor.opacity(0.82))
+                        .frame(width: 24, height: 32)
                         .rotationEffect(.degrees(-22))
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(auraColor.opacity(0.75))
-                        .frame(width: 24, height: 34)
+                        .fill(auraColor.opacity(0.82))
+                        .frame(width: 24, height: 32)
                         .rotationEffect(.degrees(22))
                 }
-                .offset(y: -58)
+                .offset(y: -56)
 
-                // Dark metallic cyber-pod body
-                RoundedRectangle(cornerRadius: 56, style: .continuous)
+                // Bright AirPods-inspired pearl ceramic shell
+                RoundedRectangle(cornerRadius: 54, style: .continuous)
                     .fill(
                         LinearGradient(
-                            colors: [Color(red: 0.16, green: 0.175, blue: 0.21), Color(red: 0.06, green: 0.065, blue: 0.085)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
+                            colors: [Color.white, Color(red: 0.94, green: 0.95, blue: 0.97)],
+                            startPoint: .top,
+                            endPoint: .bottom
                         )
                     )
-                    .frame(width: 156, height: 142)
+                    .frame(width: 152, height: 138)
                     .overlay(
-                        RoundedRectangle(cornerRadius: 56, style: .continuous)
-                            .stroke(
-                                LinearGradient(
-                                    colors: [auraColor.opacity(0.75), auraColor.opacity(0.18)],
-                                    startPoint: .topLeading,
-                                    endPoint: .bottomTrailing
-                                ),
-                                lineWidth: 2
-                            )
+                        RoundedRectangle(cornerRadius: 54, style: .continuous)
+                            .stroke(auraColor.opacity(0.28), lineWidth: 1.5)
                     )
-                    .shadow(color: auraColor.opacity(0.30), radius: 18, x: 0, y: 8)
+                    .shadow(color: Color.black.opacity(0.10), radius: 14, x: 0, y: 8)
 
-                // Glossy inner obsidian face visor
-                RoundedRectangle(cornerRadius: 42, style: .continuous)
-                    .fill(Color(red: 0.03, green: 0.035, blue: 0.045))
-                    .frame(width: 128, height: 102)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 42, style: .continuous)
-                            .stroke(Color.white.opacity(0.10), lineWidth: 1)
-                    )
+                // Clean sleek Apple-Watch-like glossy face visor
+                RoundedRectangle(cornerRadius: 40, style: .continuous)
+                    .fill(Color(red: 0.11, green: 0.12, blue: 0.15))
+                    .frame(width: 124, height: 98)
 
-                // Animated Expressive Face Canvas
                 Canvas { context, size in
                     drawVIVEEFace(context: &context, size: size, t: t)
                 }
-                .frame(width: 120, height: 92)
+                .frame(width: 116, height: 90)
             }
             .scaleEffect(pulseScale)
             .rotationEffect(.degrees(wobbleDeg))
@@ -2184,11 +2013,10 @@ private struct VIVEEAnimatedAvatar: View {
     private func drawVIVEEFace(context: inout GraphicsContext, size: CGSize, t: Double) {
         let midX = size.width * 0.5
         let eyeY = size.height * 0.44
-        let eyeSpacing: CGFloat = 28
+        let eyeSpacing: CGFloat = 27
         let leftEyeX = midX - eyeSpacing
         let rightEyeX = midX + eyeSpacing
 
-        // Natural periodic blink (~140ms every 3.8s)
         let cycle = t.truncatingRemainder(dividingBy: 3.8)
         let isBlinking = (mood == .normal || mood == .speak) && cycle > 3.64
         let glanceX: CGFloat = mood == .think ? 6.0 : (mood == .normal ? CGFloat(sin(t * 0.7) * 3.0) : 0)
@@ -2196,9 +2024,8 @@ private struct VIVEEAnimatedAvatar: View {
 
         let eyeColor = auraColor
 
-        // Cheek blush for happy & shy moods
         if mood == .happy || mood == .shy {
-            let blushOpacity = mood == .shy ? 0.55 : 0.35
+            let blushOpacity = mood == .shy ? 0.58 : 0.38
             let blushColor = Color.pink.opacity(blushOpacity)
             context.fill(
                 Path(ellipseIn: CGRect(x: leftEyeX - 18, y: eyeY + 12, width: 18, height: 9)),
@@ -2210,7 +2037,6 @@ private struct VIVEEAnimatedAvatar: View {
             )
         }
 
-        // Eyes by mood
         switch mood {
         case .happy:
             for cx in [leftEyeX, rightEyeX] {
@@ -2249,8 +2075,8 @@ private struct VIVEEAnimatedAvatar: View {
                     context.stroke(line, with: .color(eyeColor), style: StrokeStyle(lineWidth: 4.0, lineCap: .round))
                 }
             } else {
-                let h: CGFloat = mood == .listen ? 24 : 20
-                let w: CGFloat = mood == .listen ? 17 : 15
+                let h: CGFloat = mood == .listen ? 23 : 19
+                let w: CGFloat = mood == .listen ? 16 : 15
                 for cx in [leftEyeX, rightEyeX] {
                     let rect = CGRect(
                         x: cx - w * 0.5 + glanceX,
@@ -2260,12 +2086,11 @@ private struct VIVEEAnimatedAvatar: View {
                     )
                     context.fill(Path(roundedRect: rect, cornerRadius: w * 0.48), with: .color(eyeColor))
                     let shine = CGRect(x: rect.minX + 3, y: rect.minY + 3, width: 4.5, height: 4.5)
-                    context.fill(Path(ellipseIn: shine), with: .color(.white.opacity(0.85)))
+                    context.fill(Path(ellipseIn: shine), with: .color(.white.opacity(0.9)))
                 }
             }
         }
 
-        // Mouth by mood
         let mouthY = size.height * 0.72
         switch mood {
         case .speak:
@@ -2299,7 +2124,7 @@ private struct VIVEEAnimatedAvatar: View {
     }
 }
 
-// MARK: - VIVEE Memory Wall Sheet
+// MARK: - 6. VIVEE Memory Wall Sheet (Apple Native Style)
 
 private struct VIVEEMemorySheet: View {
     @ObservedObject var vm: BridgeViewModel
@@ -2317,8 +2142,7 @@ private struct VIVEEMemorySheet: View {
                             vm.addVIVEEMemory(newMemoryText)
                             newMemoryText = ""
                         }
-                        .font(.subheadline.weight(.bold))
-                        .foregroundStyle(auraColor)
+                        .font(.subheadline.weight(.semibold))
                         .disabled(newMemoryText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                 } header: {
@@ -2326,13 +2150,12 @@ private struct VIVEEMemorySheet: View {
                 } footer: {
                     Text("平常聊天提到「我喜歡…／我愛吃…／我住在…／我是…」也會自動收錄進來。")
                 }
-                .listRowBackground(BWTheme.surface)
 
-                Section("VIVEE 的記憶牆（\(vm.viveeState.memories.count)）") {
+                Section("記憶牆（\(vm.viveeState.memories.count)）") {
                     if vm.viveeState.memories.isEmpty {
-                        Text("還沒有記憶喔！試著跟 VIVEE 說「我喜歡吃拉麵」吧。")
+                        Text("還沒有記憶，試著跟 VIVEE 說「我喜歡吃拉麵」吧。")
                             .font(.caption)
-                            .foregroundStyle(BWTheme.textSecondary)
+                            .foregroundStyle(.secondary)
                     } else {
                         ForEach(vm.viveeState.memories, id: \.self) { item in
                             HStack(spacing: 8) {
@@ -2341,7 +2164,6 @@ private struct VIVEEMemorySheet: View {
                                     .foregroundStyle(auraColor)
                                 Text(item)
                                     .font(.subheadline)
-                                    .foregroundStyle(BWTheme.textPrimary)
                             }
                         }
                         .onDelete { offsets in
@@ -2349,21 +2171,14 @@ private struct VIVEEMemorySheet: View {
                         }
                     }
                 }
-                .listRowBackground(BWTheme.surface)
             }
-            .scrollContentBackground(.hidden)
-            .background(BWTheme.bgPrimary.ignoresSafeArea())
             .navigationTitle("VIVEE 記憶牆")
             .navigationBarTitleDisplayMode(.inline)
-            .preferredColorScheme(.dark)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("完成") { dismiss() }
-                        .foregroundStyle(auraColor)
                 }
             }
         }
     }
 }
-
-
