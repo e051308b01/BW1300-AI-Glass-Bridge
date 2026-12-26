@@ -1448,7 +1448,7 @@ private struct SimultaneousInterpreterContent: View {
     }
 }
 
-// MARK: - 5. VIVEE Pocket AI Companion Tab (True 3D SceneKit EVE Silhouette + 360° Drag Rotation)
+// MARK: - 5. VIVEE Pocket AI Companion Tab (Seasonal Scenic 3D EVE + Headwear + Edge-Peek + Proactive Chat)
 
 struct VIVEEPetTabView: View {
     @EnvironmentObject private var vm: BridgeViewModel
@@ -1467,6 +1467,7 @@ private struct VIVEEPetTabContent: View {
     @State private var continuousCallLoop = false
     @State private var showMemorySheet = false
     @State private var heartFloatActive = false
+    @State private var interactionToken = 0
 
     private var auraColor: Color {
         switch vm.viveeState.shellTheme {
@@ -1565,6 +1566,7 @@ private struct VIVEEPetTabContent: View {
             }
             .onAppear {
                 wireVIVEEVoiceCallbacks()
+                interactionToken += 1
             }
             .onDisappear {
                 continuousCallLoop = false
@@ -1575,6 +1577,16 @@ private struct VIVEEPetTabContent: View {
             .onChange(of: vm.viveeHeartBurstID) { _, _ in
                 triggerHeartBurst()
             }
+            // Proactive companion loop: when idle on the Pet tab, VIVEE naturally comes up with fresh topics!
+            .task(id: interactionToken) {
+                try? await Task.sleep(nanoseconds: 28_000_000_000)
+                guard !Task.isCancelled,
+                      vm.selectedTab == .pet,
+                      !vm.isVIVEETalking,
+                      !voice.isListening,
+                      !voice.isSpeaking else { return }
+                await vm.generateProactiveVIVEETopic(speakResult: false)
+            }
         }
     }
 
@@ -1584,6 +1596,7 @@ private struct VIVEEPetTabContent: View {
             Menu {
                 ForEach(VIVEEPersona.allCases) { persona in
                     Button {
+                        interactionToken += 1
                         vm.selectVIVEEPersona(persona, announceAsBlindBox: false)
                     } label: {
                         if vm.viveeState.persona == persona {
@@ -1615,6 +1628,7 @@ private struct VIVEEPetTabContent: View {
             Spacer(minLength: 6)
 
             Button {
+                interactionToken += 1
                 vm.rollVIVEEBlindBox()
             } label: {
                 Label("開盲盒", systemImage: "dice.fill")
@@ -1627,76 +1641,145 @@ private struct VIVEEPetTabContent: View {
         }
     }
 
-    // Real 3D SceneKit Stage with EVE rounded capsule + 360° touch rotation & spring bounce
+    // Rich Seasonal Scenic 3D Stage Card (deep contrast so pearl-white 3D EVE pops!)
     private var pet3DStageCard: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Text("Lv.\(vm.viveeState.level) \(vm.viveeState.levelTitle)")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(auraColor)
-                Spacer()
-                HStack(spacing: 6) {
-                    GeometryReader { geo in
-                        ZStack(alignment: .leading) {
-                            Capsule().fill(Color(.systemFill))
-                            Capsule()
-                                .fill(auraColor)
-                                .frame(width: max(6, geo.size.width * CGFloat(vm.viveeState.levelProgress)))
+        ZStack {
+            // Animated Seasonal Scenic Backdrop (Christmas tree + falling snow in Dec, Sakura in Spring, etc.)
+            VIVEESeasonalBackdropView(season: vm.viveeState.activeSeason)
+
+            // True 3D SceneKit EVE with seasonal 3D headwear + 360° rotation + edge-peek idle
+            VIVEESceneKit3DView(
+                mood: effectiveMood,
+                accentUIColor: auraUIColor,
+                accessory: vm.viveeState.activeAccessory,
+                isBusy: vm.isVIVEETalking || voice.isListening || voice.isSpeaking,
+                onTapPet: {
+                    interactionToken += 1
+                    vm.petVIVEEHead()
+                },
+                onSpinDizzy: {
+                    interactionToken += 1
+                    vm.makeVIVEEDizzy()
+                },
+                onPeekOut: {
+                    vm.handleVIVEEPeekOut()
+                }
+            )
+            .frame(maxWidth: .infinity)
+            .frame(height: 288)
+
+            // Top overlay: Affinity pill (left) + Season & 3D Headwear Wardrobe menu (right)
+            VStack {
+                HStack(spacing: 8) {
+                    HStack(spacing: 6) {
+                        Text("Lv.\(vm.viveeState.level)")
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(.white)
+                        GeometryReader { geo in
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(Color.white.opacity(0.24))
+                                Capsule()
+                                    .fill(auraColor)
+                                    .frame(width: max(5, geo.size.width * CGFloat(vm.viveeState.levelProgress)))
+                            }
                         }
+                        .frame(width: 44, height: 5)
+                        Text("\(vm.viveeState.affinity)")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.85))
                     }
-                    .frame(width: 56, height: 5)
-                    Text("\(vm.viveeState.affinity)")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .padding(.horizontal, 16)
-            .padding(.top, 12)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(Color.black.opacity(0.32), in: Capsule())
 
-            ZStack {
-                VIVEESceneKit3DView(
-                    mood: effectiveMood,
-                    accentUIColor: auraUIColor,
-                    onTapPet: { vm.petVIVEEHead() },
-                    onSpinDizzy: { vm.makeVIVEEDizzy() }
-                )
-                .frame(maxWidth: .infinity)
-                .frame(height: 236)
+                    Spacer()
 
-                if heartFloatActive {
-                    HStack(spacing: 14) {
-                        Image(systemName: "heart.fill")
-                            .font(.system(size: 16))
-                            .foregroundStyle(.pink)
-                            .offset(y: -86)
-                        Text("+2")
-                            .font(.caption.weight(.heavy))
-                            .foregroundStyle(auraColor)
-                            .offset(y: -98)
-                        Image(systemName: "heart.fill")
-                            .font(.system(size: 14))
-                            .foregroundStyle(auraColor)
-                            .offset(y: -82)
+                    Menu {
+                        Section("季節場景") {
+                            ForEach(VIVEESeason.allCases) { s in
+                                Button {
+                                    vm.viveeState.seasonSetting = s
+                                } label: {
+                                    if vm.viveeState.seasonSetting == s {
+                                        Label(s.label, systemImage: "checkmark")
+                                    } else {
+                                        Label(s.label, systemImage: s.systemImage)
+                                    }
+                                }
+                            }
+                        }
+                        Section("頭飾裝扮") {
+                            ForEach(VIVEEAccessory.allCases) { acc in
+                                Button {
+                                    vm.viveeState.accessorySetting = acc
+                                } label: {
+                                    if vm.viveeState.accessorySetting == acc {
+                                        Label(acc.label, systemImage: "checkmark")
+                                    } else {
+                                        Text(acc.label)
+                                    }
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: vm.viveeState.activeSeason.systemImage)
+                                .font(.caption2.bold())
+                            Text("\(vm.viveeState.activeSeason.label) · 裝扮")
+                                .font(.caption2.weight(.semibold))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(Color.black.opacity(0.34), in: Capsule())
                     }
-                    .transition(.asymmetric(
-                        insertion: .scale(scale: 0.6).combined(with: .opacity),
-                        removal: .offset(y: -24).combined(with: .opacity)
-                    ))
-                    .allowsHitTesting(false)
                 }
+                .padding(.horizontal, 12)
+                .padding(.top, 12)
+
+                Spacer()
+
+                Text("拖曳 360° 旋轉 · 輕點彈跳 · 久等會偷躲到邊邊探頭")
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.white.opacity(0.76))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 5)
+                    .background(Color.black.opacity(0.24), in: Capsule())
+                    .padding(.bottom, 10)
             }
 
-            Text("拖曳可 360° 旋轉 · 輕點互動彈跳 · 快轉會頭暈")
-                .font(.caption2)
-                .foregroundStyle(.tertiary)
-                .padding(.bottom, 12)
+            if heartFloatActive {
+                HStack(spacing: 14) {
+                    Image(systemName: "heart.fill")
+                        .font(.system(size: 16))
+                        .foregroundStyle(.pink)
+                        .offset(y: -86)
+                    Text("+2")
+                        .font(.caption.weight(.heavy))
+                        .foregroundStyle(.white)
+                        .offset(y: -98)
+                    Image(systemName: "heart.fill")
+                        .font(.system(size: 14))
+                        .foregroundStyle(auraColor)
+                        .offset(y: -82)
+                }
+                .transition(.asymmetric(
+                    insertion: .scale(scale: 0.6).combined(with: .opacity),
+                    removal: .offset(y: -24).combined(with: .opacity)
+                ))
+                .allowsHitTesting(false)
+            }
         }
         .frame(maxWidth: .infinity)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .frame(height: 288)
+        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .shadow(color: Color.black.opacity(0.12), radius: 12, x: 0, y: 6)
     }
 
     private var speechBubbleCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 10) {
                 Text(vm.viveeBubble)
                     .font(.subheadline)
@@ -1721,14 +1804,43 @@ private struct VIVEEPetTabContent: View {
                 .buttonStyle(.plain)
             }
 
-            if voice.isListening {
-                HStack(spacing: 6) {
+            HStack(spacing: 8) {
+                if voice.isListening {
                     Circle().fill(Color.red).frame(width: 7, height: 7)
                     Text(voice.liveTranscript.isEmpty ? "正在聆聽..." : voice.liveTranscript)
                         .font(.caption)
                         .foregroundStyle(auraColor)
-                        .lineLimit(2)
+                        .lineLimit(1)
+                } else {
+                    Text("主動陪聊中")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
                 }
+
+                Spacer()
+
+                Button {
+                    interactionToken += 1
+                    Task { await vm.generateProactiveVIVEETopic(speakResult: true) }
+                } label: {
+                    HStack(spacing: 4) {
+                        if vm.isVIVEETalking {
+                            ProgressView()
+                                .controlSize(.mini)
+                        } else {
+                            Image(systemName: "sparkles")
+                                .font(.caption2.bold())
+                        }
+                        Text("想個話題")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .foregroundStyle(auraColor)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(auraColor.opacity(0.12), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(vm.isVIVEETalking || voice.isListening)
             }
         }
         .padding(14)
@@ -1798,6 +1910,7 @@ private struct VIVEEPetTabContent: View {
             .padding(.horizontal, 16)
             .padding(.top, 9)
             .onChange(of: continuousCallLoop) { _, enabled in
+                interactionToken += 1
                 if enabled {
                     wireVIVEEVoiceCallbacks()
                     if !voice.isListening && !voice.isSpeaking && !vm.isVIVEETalking {
@@ -1817,6 +1930,7 @@ private struct VIVEEPetTabContent: View {
 
             HStack(spacing: 10) {
                 Button {
+                    interactionToken += 1
                     Task { await vm.lookThroughGlassesWithVIVEE() }
                 } label: {
                     HStack(spacing: 6) {
@@ -1838,6 +1952,7 @@ private struct VIVEEPetTabContent: View {
                 .disabled(vm.isVIVEETalking || vm.isCapturingBLEPhoto)
 
                 Button {
+                    interactionToken += 1
                     toggleVIVEEVoice()
                 } label: {
                     HStack(spacing: 6) {
@@ -1895,6 +2010,7 @@ private struct VIVEEPetTabContent: View {
 
     private func wireVIVEEVoiceCallbacks() {
         voice.onAutoCommitTranscript = { spoken in
+            interactionToken += 1
             Task {
                 await vm.askVIVEE(spoken)
             }
@@ -1903,6 +2019,7 @@ private struct VIVEEPetTabContent: View {
             if vm.viveeMood == .speak {
                 vm.viveeMood = .normal
             }
+            interactionToken += 1
             guard continuousCallLoop, !vm.isVIVEETalking else { return }
             Task {
                 try? await Task.sleep(nanoseconds: 650_000_000)
@@ -1934,20 +2051,233 @@ private struct VIVEEPetTabContent: View {
         let q = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return }
         inputText = ""
+        interactionToken += 1
         Task { await vm.askVIVEE(q) }
     }
 }
 
-// MARK: - True 3D SceneKit EVE-Style VIVEE Companion (Ported 1:1 from ai-pocket-pet Three.js)
+// MARK: - Animated Seasonal Scenic Backdrop (Christmas Tree & Snow, Sakura, Summer Stars, Autumn Maple, Winter Aurora)
+
+private struct VIVEESeasonalBackdropView: View {
+    let season: VIVEESeason
+
+    private var skyColors: [Color] {
+        switch season.resolved() {
+        case .christmas:
+            return [
+                Color(red: 0.06, green: 0.12, blue: 0.22),
+                Color(red: 0.11, green: 0.21, blue: 0.33),
+                Color(red: 0.15, green: 0.27, blue: 0.34)
+            ]
+        case .spring:
+            return [
+                Color(red: 0.19, green: 0.15, blue: 0.27),
+                Color(red: 0.33, green: 0.22, blue: 0.37),
+                Color(red: 0.48, green: 0.31, blue: 0.43)
+            ]
+        case .summer:
+            return [
+                Color(red: 0.05, green: 0.13, blue: 0.26),
+                Color(red: 0.09, green: 0.25, blue: 0.41),
+                Color(red: 0.12, green: 0.37, blue: 0.49)
+            ]
+        case .autumn:
+            return [
+                Color(red: 0.18, green: 0.11, blue: 0.10),
+                Color(red: 0.34, green: 0.18, blue: 0.14),
+                Color(red: 0.50, green: 0.28, blue: 0.18)
+            ]
+        case .winter, .auto:
+            return [
+                Color(red: 0.07, green: 0.14, blue: 0.25),
+                Color(red: 0.12, green: 0.24, blue: 0.39),
+                Color(red: 0.18, green: 0.34, blue: 0.48)
+            ]
+        }
+    }
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 24.0)) { timeline in
+            let t = timeline.date.timeIntervalSinceReferenceDate
+            ZStack {
+                LinearGradient(colors: skyColors, startPoint: .top, endPoint: .bottom)
+
+                Canvas { context, size in
+                    drawSeasonalScene(context: &context, size: size, t: t)
+                }
+            }
+        }
+    }
+
+    private func drawSeasonalScene(context: inout GraphicsContext, size: CGSize, t: Double) {
+        let resolved = season.resolved()
+
+        // Soft glowing bokeh orbs for depth behind EVE
+        for i in 0..<7 {
+            let fx = CGFloat((i * 37 + 13) % 100) / 100.0
+            let fy = CGFloat((i * 29 + 17) % 68) / 100.0
+            let radius = CGFloat(14 + (i % 3) * 10)
+            let pulse = 0.06 + 0.04 * sin(t * 1.4 + Double(i))
+            let color: Color = resolved == .christmas
+                ? (i % 2 == 0 ? Color.yellow : Color.orange)
+                : (resolved == .spring ? Color.pink : Color.cyan)
+            let rect = CGRect(x: size.width * fx - radius, y: size.height * fy - radius, width: radius * 2, height: radius * 2)
+            context.fill(Path(ellipseIn: rect), with: .color(color.opacity(pulse)))
+        }
+
+        // Christmas-specific decorative trees, glowing star, ornaments & snowy hills
+        if resolved == .christmas {
+            // Soft snowy ground hills
+            var hill = Path()
+            hill.move(to: CGPoint(x: 0, y: size.height))
+            hill.addLine(to: CGPoint(x: 0, y: size.height * 0.86))
+            hill.addQuadCurve(
+                to: CGPoint(x: size.width, y: size.height * 0.84),
+                control: CGPoint(x: size.width * 0.45, y: size.height * 0.76)
+            )
+            hill.addLine(to: CGPoint(x: size.width, y: size.height))
+            hill.closeSubpath()
+            context.fill(hill, with: .color(Color.white.opacity(0.14)))
+
+            // Right-side decorated Christmas tree
+            drawChristmasTree(context: &context, baseX: size.width * 0.84, baseY: size.height * 0.88, scale: 1.0, t: t)
+            // Smaller background pine tree on the left
+            drawChristmasTree(context: &context, baseX: size.width * 0.14, baseY: size.height * 0.87, scale: 0.68, t: t + 1.2)
+        } else if resolved == .winter {
+            // Soft aurora ribbon wave
+            var wave = Path()
+            wave.move(to: CGPoint(x: 0, y: size.height * 0.28))
+            wave.addCurve(
+                to: CGPoint(x: size.width, y: size.height * 0.22),
+                control1: CGPoint(x: size.width * 0.35, y: size.height * (0.14 + 0.05 * sin(t * 0.8))),
+                control2: CGPoint(x: size.width * 0.68, y: size.height * (0.36 + 0.05 * cos(t * 0.8)))
+            )
+            context.stroke(wave, with: .color(Color.teal.opacity(0.22)), style: StrokeStyle(lineWidth: 28, lineCap: .round))
+        }
+
+        // Seasonal falling / floating particles
+        let count = 26
+        for i in 0..<count {
+            let seed = Double(i)
+            let speed = 14.0 + Double(i % 5) * 6.0
+            let startX = Double((i * 53 + 11) % 100) / 100.0 * Double(size.width)
+            let startY = Double((i * 41 + 7) % 100) / 100.0 * Double(size.height)
+
+            switch resolved {
+            case .christmas, .winter, .auto:
+                let y = (startY + t * speed).truncatingRemainder(dividingBy: Double(size.height + 16)) - 8
+                let x = startX + sin(t * 1.3 + seed) * 14.0
+                let r = CGFloat(1.8 + Double(i % 4) * 0.9)
+                let alpha = 0.45 + 0.40 * sin(t * 2.0 + seed)
+                context.fill(
+                    Path(ellipseIn: CGRect(x: x - Double(r), y: y - Double(r), width: Double(r * 2), height: Double(r * 2))),
+                    with: .color(Color.white.opacity(alpha))
+                )
+
+            case .spring:
+                let y = (startY + t * (speed * 0.85)).truncatingRemainder(dividingBy: Double(size.height + 18)) - 9
+                let x = (startX + t * 10.0 + sin(t * 1.8 + seed) * 18.0).truncatingRemainder(dividingBy: Double(size.width + 20)) - 10
+                let w: CGFloat = CGFloat(6 + (i % 3) * 2)
+                let h: CGFloat = w * 0.58
+                context.fill(
+                    Path(ellipseIn: CGRect(x: x, y: y, width: Double(w), height: Double(h))),
+                    with: .color(Color(red: 1.0, green: 0.72, blue: 0.82).opacity(0.68))
+                )
+
+            case .summer:
+                let twinkle = 0.25 + 0.70 * abs(sin(t * (1.2 + Double(i % 3) * 0.5) + seed))
+                let x = startX + sin(t * 0.6 + seed) * 6.0
+                let y = startY * 0.78 + cos(t * 0.7 + seed) * 6.0
+                let r = CGFloat(1.4 + Double(i % 3) * 0.9)
+                let col: Color = i % 3 == 0 ? Color.yellow : Color.white
+                context.fill(
+                    Path(ellipseIn: CGRect(x: x, y: y, width: Double(r * 2), height: Double(r * 2))),
+                    with: .color(col.opacity(twinkle))
+                )
+
+            case .autumn:
+                let y = (startY + t * (speed * 0.9)).truncatingRemainder(dividingBy: Double(size.height + 20)) - 10
+                let x = startX + sin(t * 1.5 + seed) * 22.0
+                let w: CGFloat = CGFloat(7 + (i % 3) * 2)
+                let col: Color = i % 2 == 0
+                    ? Color(red: 0.96, green: 0.58, blue: 0.20)
+                    : Color(red: 0.86, green: 0.32, blue: 0.18)
+                context.fill(
+                    Path(roundedRect: CGRect(x: x, y: y, width: Double(w), height: Double(w * 0.65)), cornerRadius: 3),
+                    with: .color(col.opacity(0.70))
+                )
+            }
+        }
+    }
+
+    private func drawChristmasTree(context: inout GraphicsContext, baseX: CGFloat, baseY: CGFloat, scale: CGFloat, t: Double) {
+        let trunkW = 10 * scale
+        let trunkH = 16 * scale
+        context.fill(
+            Path(roundedRect: CGRect(x: baseX - trunkW * 0.5, y: baseY - trunkH, width: trunkW, height: trunkH), cornerRadius: 2),
+            with: .color(Color(red: 0.36, green: 0.22, blue: 0.14).opacity(0.75))
+        )
+
+        let treeGreen = Color(red: 0.10, green: 0.36, blue: 0.25).opacity(0.78)
+        let tiers: [(yOffset: CGFloat, halfW: CGFloat, h: CGFloat)] = [
+            (14, 42, 46),
+            (46, 33, 42),
+            (74, 24, 38)
+        ]
+        for tier in tiers {
+            var tri = Path()
+            let bottomY = baseY - tier.yOffset * scale
+            let topY = bottomY - tier.h * scale
+            tri.move(to: CGPoint(x: baseX, y: topY))
+            tri.addLine(to: CGPoint(x: baseX - tier.halfW * scale, y: bottomY))
+            tri.addLine(to: CGPoint(x: baseX + tier.halfW * scale, y: bottomY))
+            tri.closeSubpath()
+            context.fill(tri, with: .color(treeGreen))
+        }
+
+        // Glowing golden star on top of tree
+        let starY = baseY - 114 * scale
+        let starPulse = 0.72 + 0.28 * sin(t * 3.0)
+        context.fill(
+            Path(ellipseIn: CGRect(x: baseX - 11 * scale, y: starY - 11 * scale, width: 22 * scale, height: 22 * scale)),
+            with: .color(Color.yellow.opacity(0.24 * starPulse))
+        )
+        context.fill(
+            Path(ellipseIn: CGRect(x: baseX - 4.5 * scale, y: starY - 4.5 * scale, width: 9 * scale, height: 9 * scale)),
+            with: .color(Color(red: 1.0, green: 0.88, blue: 0.35).opacity(starPulse))
+        )
+
+        // Twinkling ornaments / fairy lights
+        let lights: [(dx: CGFloat, dy: CGFloat, color: Color)] = [
+            (-16, 26, .red), (14, 30, .yellow), (0, 48, .white),
+            (-12, 60, .yellow), (11, 66, .red), (-4, 86, .yellow)
+        ]
+        for (idx, l) in lights.enumerated() {
+            let blink = 0.45 + 0.55 * abs(sin(t * 2.4 + Double(idx) * 1.1))
+            let lx = baseX + l.dx * scale
+            let ly = baseY - l.dy * scale
+            let r = 2.8 * scale
+            context.fill(
+                Path(ellipseIn: CGRect(x: lx - r, y: ly - r, width: r * 2, height: r * 2)),
+                with: .color(l.color.opacity(blink))
+            )
+        }
+    }
+}
+
+// MARK: - True 3D SceneKit EVE-Style VIVEE Companion (3D Headwear + 360° Rotation + Edge-Hide & Peek-Out)
 
 private struct VIVEESceneKit3DView: UIViewRepresentable {
     let mood: VIVEEMood
     let accentUIColor: UIColor
+    let accessory: VIVEEAccessory
+    let isBusy: Bool
     let onTapPet: () -> Void
     let onSpinDizzy: () -> Void
+    let onPeekOut: () -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onTapPet: onTapPet, onSpinDizzy: onSpinDizzy)
+        Coordinator(onTapPet: onTapPet, onSpinDizzy: onSpinDizzy, onPeekOut: onPeekOut)
     }
 
     func makeUIView(context: Context) -> SCNView {
@@ -1959,9 +2289,10 @@ private struct VIVEESceneKit3DView: UIViewRepresentable {
         scnView.rendersContinuously = true
 
         let coordinator = context.coordinator
-        coordinator.setupScene(in: scnView, accentColor: accentUIColor)
+        coordinator.setupScene(in: scnView, accentColor: accentUIColor, accessory: accessory)
         coordinator.mood = mood
         coordinator.accentColor = accentUIColor
+        coordinator.isBusy = isBusy
         coordinator.startLoop()
 
         let pan = UIPanGestureRecognizer(target: coordinator, action: #selector(Coordinator.handlePan(_:)))
@@ -1974,10 +2305,17 @@ private struct VIVEESceneKit3DView: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: SCNView, context: Context) {
-        context.coordinator.mood = mood
-        context.coordinator.updateAccentColor(accentUIColor)
-        context.coordinator.onTapPet = onTapPet
-        context.coordinator.onSpinDizzy = onSpinDizzy
+        let c = context.coordinator
+        c.mood = mood
+        c.isBusy = isBusy
+        c.updateAccentColor(accentUIColor)
+        c.updateAccessory(accessory)
+        c.onTapPet = onTapPet
+        c.onSpinDizzy = onSpinDizzy
+        c.onPeekOut = onPeekOut
+        if isBusy {
+            c.recallToCenter()
+        }
     }
 
     static func dismantleUIView(_ uiView: SCNView, coordinator: Coordinator) {
@@ -1985,18 +2323,28 @@ private struct VIVEESceneKit3DView: UIViewRepresentable {
     }
 
     final class Coordinator: NSObject {
+        private enum IdlePeekPhase {
+            case center
+            case hidingToEdge
+            case peekingFromEdge
+        }
+
         var mood: VIVEEMood = .normal
         var accentColor: UIColor = UIColor(red: 0.22, green: 0.74, blue: 0.97, alpha: 1.0)
+        var isBusy: Bool = false
         var onTapPet: () -> Void
         var onSpinDizzy: () -> Void
+        var onPeekOut: () -> Void
 
         private let petNode = SCNNode()
+        private let accessoryContainer = SCNNode()
         private let shadowNode = SCNNode()
         private let rimLightNode = SCNNode()
         private let faceMaterial = SCNMaterial()
+        private var currentAccessory: VIVEEAccessory = .none
         private var displayLink: CADisplayLink?
 
-        // 3D rotation & spring physics (ported directly from ai-pocket-pet)
+        // 3D rotation, bounce & edge-peek physics
         private var isDragging = false
         private var lastPanPoint: CGPoint = .zero
         private var targetRotY: Float = 0
@@ -2008,6 +2356,13 @@ private struct VIVEESceneKit3DView: UIViewRepresentable {
         private var velX: Float = 0
         private var bounceY: Float = 0
         private var bounceVel: Float = 0
+
+        // Idle hide-and-peek state machine
+        private var idlePeekPhase: IdlePeekPhase = .center
+        private var peekSide: Float = 1.0
+        private var curPosX: Float = 0
+        private var targetPosX: Float = 0
+        private var phaseStartTime: CFTimeInterval = CACurrentMediaTime()
         private var lastInteractTime: CFTimeInterval = CACurrentMediaTime()
         private var lastDizzyTriggerTime: CFTimeInterval = 0
 
@@ -2024,9 +2379,10 @@ private struct VIVEESceneKit3DView: UIViewRepresentable {
         private let faceSize = CGSize(width: 384, height: 288)
         private lazy var faceRenderer = UIGraphicsImageRenderer(size: faceSize)
 
-        init(onTapPet: @escaping () -> Void, onSpinDizzy: @escaping () -> Void) {
+        init(onTapPet: @escaping () -> Void, onSpinDizzy: @escaping () -> Void, onPeekOut: @escaping () -> Void) {
             self.onTapPet = onTapPet
             self.onSpinDizzy = onSpinDizzy
+            self.onPeekOut = onPeekOut
             super.init()
         }
 
@@ -2034,54 +2390,54 @@ private struct VIVEESceneKit3DView: UIViewRepresentable {
             displayLink?.invalidate()
         }
 
-        func setupScene(in scnView: SCNView, accentColor: UIColor) {
+        func setupScene(in scnView: SCNView, accentColor: UIColor, accessory: VIVEEAccessory) {
             let scene = SCNScene()
             scnView.scene = scene
 
-            // Camera (matches Three.js PerspectiveCamera fov 36 @ z=4.4)
+            // Camera framed slightly wider so tall 3D Santa Hat / Reindeer Antlers & edge-peek fit gracefully
             let cameraNode = SCNNode()
             let camera = SCNCamera()
-            camera.fieldOfView = 35
+            camera.fieldOfView = 38
             camera.zNear = 0.1
             camera.zFar = 50
             cameraNode.camera = camera
-            cameraNode.position = SCNVector3(Float(0), Float(0.06), Float(4.55))
+            cameraNode.position = SCNVector3(Float(0), Float(0.24), Float(5.15))
             scene.rootNode.addChildNode(cameraNode)
 
-            // Studio 3-point + bottom fill lighting for sculpted Eve 3D ceramic depth
+            // Studio 3-point + warm fill lighting for rich 3D ceramic gloss against seasonal skies
             let ambientNode = SCNNode()
             let ambient = SCNLight()
             ambient.type = .ambient
             ambient.color = UIColor.white
-            ambient.intensity = 420
+            ambient.intensity = 460
             ambientNode.light = ambient
             scene.rootNode.addChildNode(ambientNode)
 
             let keyNode = SCNNode()
             let keyLight = SCNLight()
             keyLight.type = .directional
-            keyLight.color = UIColor(red: 1.0, green: 0.99, blue: 0.97, alpha: 1.0)
-            keyLight.intensity = 1180
+            keyLight.color = UIColor(red: 1.0, green: 0.99, blue: 0.96, alpha: 1.0)
+            keyLight.intensity = 1220
             keyNode.light = keyLight
-            keyNode.position = SCNVector3(Float(3.0), Float(5.0), Float(4.5))
+            keyNode.position = SCNVector3(Float(3.0), Float(5.2), Float(4.5))
             keyNode.look(at: SCNVector3(Float(0), Float(0), Float(0)))
             scene.rootNode.addChildNode(keyNode)
 
             let rim = SCNLight()
             rim.type = .omni
             rim.color = accentColor
-            rim.intensity = 1150
+            rim.intensity = 1250
             rim.attenuationStartDistance = 1.0
             rim.attenuationEndDistance = 10.0
             rimLightNode.light = rim
-            rimLightNode.position = SCNVector3(Float(-2.6), Float(1.6), Float(-2.0))
+            rimLightNode.position = SCNVector3(Float(-2.6), Float(1.7), Float(-2.0))
             scene.rootNode.addChildNode(rimLightNode)
 
             let fillNode = SCNNode()
             let fillLight = SCNLight()
             fillLight.type = .omni
-            fillLight.color = UIColor(red: 0.88, green: 0.93, blue: 1.0, alpha: 1.0)
-            fillLight.intensity = 460
+            fillLight.color = UIColor(red: 0.90, green: 0.94, blue: 1.0, alpha: 1.0)
+            fillLight.intensity = 500
             fillNode.light = fillLight
             fillNode.position = SCNVector3(Float(0.4), Float(-3.4), Float(2.8))
             scene.rootNode.addChildNode(fillNode)
@@ -2091,11 +2447,11 @@ private struct VIVEESceneKit3DView: UIViewRepresentable {
             bodyGeom.segmentCount = 72
             let bodyMat = SCNMaterial()
             bodyMat.lightingModel = .physicallyBased
-            bodyMat.diffuse.contents = UIColor(red: 0.97, green: 0.98, blue: 0.995, alpha: 1.0)
-            bodyMat.roughness.contents = NSNumber(value: 0.16)
+            bodyMat.diffuse.contents = UIColor(red: 0.975, green: 0.982, blue: 0.996, alpha: 1.0)
+            bodyMat.roughness.contents = NSNumber(value: 0.15)
             bodyMat.metalness.contents = NSNumber(value: 0.10)
-            bodyMat.clearCoat.contents = NSNumber(value: 0.90)
-            bodyMat.clearCoatRoughness.contents = NSNumber(value: 0.06)
+            bodyMat.clearCoat.contents = NSNumber(value: 0.92)
+            bodyMat.clearCoatRoughness.contents = NSNumber(value: 0.05)
             bodyGeom.materials = [bodyMat]
 
             let bodyNode = SCNNode(geometry: bodyGeom)
@@ -2120,7 +2476,7 @@ private struct VIVEESceneKit3DView: UIViewRepresentable {
             petNode.addChildNode(visorNode)
 
             // Glowing LED Face Plane hugging the front of the black visor
-            let facePlane = SCNPlane(width: 1.32, height: 0.98)
+            let facePlane = SCNPlane(width: 1.26, height: 0.94)
             faceMaterial.lightingModel = .constant
             faceMaterial.blendMode = .alpha
             faceMaterial.writesToDepthBuffer = false
@@ -2128,14 +2484,18 @@ private struct VIVEESceneKit3DView: UIViewRepresentable {
             facePlane.materials = [faceMaterial]
 
             let faceNode = SCNNode(geometry: facePlane)
-            faceNode.position = SCNVector3(Float(0), Float(0.02), Float(1.075))
+            faceNode.position = SCNVector3(Float(0), Float(0.02), Float(1.068))
             petNode.addChildNode(faceNode)
 
-            petNode.position = SCNVector3(Float(0), Float(0.08), Float(0))
+            // 3D Seasonal Headwear Container (rotates & peeks in 3D together with EVE!)
+            petNode.addChildNode(accessoryContainer)
+            updateAccessory(accessory)
+
+            petNode.position = SCNVector3(Float(0), Float(0.0), Float(0))
             scene.rootNode.addChildNode(petNode)
 
-            // Soft floating contact shadow underneath EVE for grounded 3D feel
-            let shadowPlane = SCNPlane(width: 1.95, height: 1.95)
+            // Soft floating contact shadow underneath EVE
+            let shadowPlane = SCNPlane(width: 2.0, height: 2.0)
             let shadowMat = SCNMaterial()
             shadowMat.lightingModel = .constant
             shadowMat.diffuse.contents = makeSoftShadowImage()
@@ -2144,16 +2504,225 @@ private struct VIVEESceneKit3DView: UIViewRepresentable {
 
             shadowNode.geometry = shadowPlane
             shadowNode.eulerAngles = SCNVector3(Float(-Double.pi / 2.0), Float(0), Float(0))
-            shadowNode.position = SCNVector3(Float(0), Float(-1.14), Float(0))
+            shadowNode.position = SCNVector3(Float(0), Float(-1.18), Float(0))
             scene.rootNode.addChildNode(shadowNode)
 
-            // Draw initial face immediately so first frame is never blank
             faceMaterial.diffuse.contents = renderFaceImage(t: 0, now: CACurrentMediaTime())
         }
 
         func updateAccentColor(_ color: UIColor) {
             accentColor = color
             rimLightNode.light?.color = color
+        }
+
+        func updateAccessory(_ accessory: VIVEEAccessory) {
+            guard accessory != currentAccessory else { return }
+            currentAccessory = accessory
+            accessoryContainer.childNodes.forEach { $0.removeFromParentNode() }
+
+            switch accessory {
+            case .santaHat:
+                build3DSantaHat(in: accessoryContainer)
+            case .reindeerAntlers:
+                build3DReindeerAntlers(in: accessoryContainer)
+            case .sakuraClip:
+                build3DSakuraClip(in: accessoryContainer)
+            case .sunglasses:
+                build3DSunglasses(in: accessoryContainer)
+            case .none, .auto:
+                break
+            }
+        }
+
+        func recallToCenter() {
+            if idlePeekPhase != .center {
+                idlePeekPhase = .center
+                targetPosX = 0
+                bounceVel = 0.12
+            }
+            lastInteractTime = CACurrentMediaTime()
+        }
+
+        // MARK: - 3D Seasonal Headwear Builders
+
+        private func build3DSantaHat(in parent: SCNNode) {
+            let plushMat = SCNMaterial()
+            plushMat.lightingModel = .physicallyBased
+            plushMat.diffuse.contents = UIColor(red: 0.98, green: 0.98, blue: 0.99, alpha: 1.0)
+            plushMat.roughness.contents = NSNumber(value: 0.78)
+            plushMat.metalness.contents = NSNumber(value: 0.02)
+
+            let redMat = SCNMaterial()
+            redMat.lightingModel = .physicallyBased
+            redMat.diffuse.contents = UIColor(red: 0.85, green: 0.11, blue: 0.16, alpha: 1.0)
+            redMat.roughness.contents = NSNumber(value: 0.42)
+            redMat.metalness.contents = NSNumber(value: 0.05)
+
+            let hatGroup = SCNNode()
+            hatGroup.position = SCNVector3(Float(0), Float(0.84), Float(0.02))
+            hatGroup.eulerAngles = SCNVector3(Float(-0.08), Float(0), Float(-0.14))
+
+            let brim = SCNTorus(ringRadius: 0.62, pipeRadius: 0.15)
+            brim.materials = [plushMat]
+            hatGroup.addChildNode(SCNNode(geometry: brim))
+
+            let cone = SCNCone(topRadius: 0.05, bottomRadius: 0.57, height: 1.02)
+            cone.materials = [redMat]
+            let coneNode = SCNNode(geometry: cone)
+            coneNode.position = SCNVector3(Float(0.08), Float(0.50), Float(-0.02))
+            coneNode.eulerAngles = SCNVector3(Float(-0.12), Float(0), Float(-0.20))
+            hatGroup.addChildNode(coneNode)
+
+            let pom = SCNSphere(radius: 0.17)
+            pom.materials = [plushMat]
+            let pomNode = SCNNode(geometry: pom)
+            pomNode.position = SCNVector3(Float(0.24), Float(0.98), Float(-0.10))
+            hatGroup.addChildNode(pomNode)
+
+            parent.addChildNode(hatGroup)
+        }
+
+        private func build3DReindeerAntlers(in parent: SCNNode) {
+            let bandMat = SCNMaterial()
+            bandMat.lightingModel = .physicallyBased
+            bandMat.diffuse.contents = UIColor(red: 0.82, green: 0.14, blue: 0.18, alpha: 1.0)
+            bandMat.roughness.contents = NSNumber(value: 0.35)
+
+            let antlerMat = SCNMaterial()
+            antlerMat.lightingModel = .physicallyBased
+            antlerMat.diffuse.contents = UIColor(red: 0.60, green: 0.37, blue: 0.19, alpha: 1.0)
+            antlerMat.roughness.contents = NSNumber(value: 0.45)
+
+            let berryMat = SCNMaterial()
+            berryMat.lightingModel = .physicallyBased
+            berryMat.diffuse.contents = UIColor(red: 0.92, green: 0.12, blue: 0.18, alpha: 1.0)
+            berryMat.roughness.contents = NSNumber(value: 0.2)
+
+            let leafMat = SCNMaterial()
+            leafMat.lightingModel = .physicallyBased
+            leafMat.diffuse.contents = UIColor(red: 0.12, green: 0.56, blue: 0.26, alpha: 1.0)
+            leafMat.roughness.contents = NSNumber(value: 0.35)
+
+            // Headband arching vertically over EVE's smooth head
+            let band = SCNTorus(ringRadius: 0.96, pipeRadius: 0.065)
+            band.materials = [bandMat]
+            let bandNode = SCNNode(geometry: band)
+            bandNode.position = SCNVector3(Float(0), Float(0.14), Float(0.02))
+            bandNode.eulerAngles = SCNVector3(Float(Double.pi / 2.0), Float(0), Float(0))
+            parent.addChildNode(bandNode)
+
+            // Left & Right sculpted 3D branching antlers
+            for side in [-1.0, 1.0] {
+                let s = Float(side)
+                let antlerGroup = SCNNode()
+                antlerGroup.position = SCNVector3(s * 0.48, Float(0.92), Float(0.02))
+                antlerGroup.eulerAngles = SCNVector3(Float(0), Float(0), -s * 0.32)
+
+                let mainStalk = SCNCapsule(capRadius: 0.068, height: 0.82)
+                mainStalk.materials = [antlerMat]
+                let stalkNode = SCNNode(geometry: mainStalk)
+                stalkNode.position = SCNVector3(Float(0), Float(0.36), Float(0))
+                antlerGroup.addChildNode(stalkNode)
+
+                let innerBranch = SCNCapsule(capRadius: 0.052, height: 0.38)
+                innerBranch.materials = [antlerMat]
+                let innerNode = SCNNode(geometry: innerBranch)
+                innerNode.position = SCNVector3(-s * 0.14, Float(0.42), Float(0.02))
+                innerNode.eulerAngles = SCNVector3(Float(0), Float(0), s * 0.68)
+                antlerGroup.addChildNode(innerNode)
+
+                let outerBranch = SCNCapsule(capRadius: 0.048, height: 0.34)
+                outerBranch.materials = [antlerMat]
+                let outerNode = SCNNode(geometry: outerBranch)
+                outerNode.position = SCNVector3(s * 0.13, Float(0.56), Float(0))
+                outerNode.eulerAngles = SCNVector3(Float(0), Float(0), -s * 0.58)
+                antlerGroup.addChildNode(outerNode)
+
+                parent.addChildNode(antlerGroup)
+            }
+
+            // Festive holly berries & leaves at top center
+            let berryL = SCNNode(geometry: SCNSphere(radius: 0.075))
+            berryL.geometry?.materials = [berryMat]
+            berryL.position = SCNVector3(Float(-0.06), Float(1.09), Float(0.14))
+            parent.addChildNode(berryL)
+
+            let berryR = SCNNode(geometry: SCNSphere(radius: 0.075))
+            berryR.geometry?.materials = [berryMat]
+            berryR.position = SCNVector3(Float(0.06), Float(1.09), Float(0.14))
+            parent.addChildNode(berryR)
+
+            for side in [-1.0, 1.0] {
+                let leaf = SCNNode(geometry: SCNSphere(radius: 0.10))
+                leaf.geometry?.materials = [leafMat]
+                leaf.scale = SCNVector3(Float(1.4), Float(0.55), Float(0.35))
+                leaf.position = SCNVector3(Float(side) * 0.16, Float(1.07), Float(0.11))
+                leaf.eulerAngles = SCNVector3(Float(0), Float(0), Float(side) * -0.35)
+                parent.addChildNode(leaf)
+            }
+        }
+
+        private func build3DSakuraClip(in parent: SCNNode) {
+            let petalMat = SCNMaterial()
+            petalMat.lightingModel = .physicallyBased
+            petalMat.diffuse.contents = UIColor(red: 1.0, green: 0.72, blue: 0.83, alpha: 1.0)
+            petalMat.roughness.contents = NSNumber(value: 0.35)
+
+            let centerMat = SCNMaterial()
+            centerMat.lightingModel = .physicallyBased
+            centerMat.diffuse.contents = UIColor(red: 1.0, green: 0.84, blue: 0.28, alpha: 1.0)
+
+            let flower = SCNNode()
+            flower.position = SCNVector3(Float(0.66), Float(0.76), Float(0.46))
+            flower.eulerAngles = SCNVector3(Float(-0.35), Float(0.55), Float(-0.35))
+
+            for i in 0..<5 {
+                let angle = Float(i) * (Float.pi * 2.0 / 5.0)
+                let p = SCNNode(geometry: SCNSphere(radius: 0.14))
+                p.geometry?.materials = [petalMat]
+                p.scale = SCNVector3(Float(1.1), Float(0.75), Float(0.35))
+                p.position = SCNVector3(cos(angle) * 0.16, sin(angle) * 0.16, Float(0))
+                flower.addChildNode(p)
+            }
+
+            let center = SCNNode(geometry: SCNSphere(radius: 0.08))
+            center.geometry?.materials = [centerMat]
+            center.position = SCNVector3(Float(0), Float(0), Float(0.04))
+            flower.addChildNode(center)
+            parent.addChildNode(flower)
+        }
+
+        private func build3DSunglasses(in parent: SCNNode) {
+            let lensMat = SCNMaterial()
+            lensMat.lightingModel = .physicallyBased
+            lensMat.diffuse.contents = UIColor(red: 0.05, green: 0.08, blue: 0.14, alpha: 0.92)
+            lensMat.roughness.contents = NSNumber(value: 0.06)
+            lensMat.metalness.contents = NSNumber(value: 0.65)
+
+            let frameMat = SCNMaterial()
+            frameMat.lightingModel = .physicallyBased
+            frameMat.diffuse.contents = UIColor(red: 0.92, green: 0.70, blue: 0.22, alpha: 1.0)
+            frameMat.roughness.contents = NSNumber(value: 0.22)
+            frameMat.metalness.contents = NSNumber(value: 0.75)
+
+            let glasses = SCNNode()
+            glasses.position = SCNVector3(Float(0), Float(0.08), Float(1.11))
+
+            for side in [-1.0, 1.0] {
+                let lens = SCNBox(width: 0.48, height: 0.30, length: 0.05, chamferRadius: 0.10)
+                lens.materials = [lensMat]
+                let lensNode = SCNNode(geometry: lens)
+                lensNode.position = SCNVector3(Float(side) * 0.30, Float(0), Float(0))
+                glasses.addChildNode(lensNode)
+            }
+
+            let bridge = SCNBox(width: 0.18, height: 0.05, length: 0.05, chamferRadius: 0.02)
+            bridge.materials = [frameMat]
+            let bridgeNode = SCNNode(geometry: bridge)
+            bridgeNode.position = SCNVector3(Float(0), Float(0.04), Float(0.01))
+            glasses.addChildNode(bridgeNode)
+
+            parent.addChildNode(glasses)
         }
 
         func startLoop() {
@@ -2175,7 +2744,7 @@ private struct VIVEESceneKit3DView: UIViewRepresentable {
             case .began:
                 isDragging = true
                 lastPanPoint = loc
-                lastInteractTime = now
+                recallToCenter()
             case .changed:
                 let dx = loc.x - lastPanPoint.x
                 let dy = loc.y - lastPanPoint.y
@@ -2200,7 +2769,7 @@ private struct VIVEESceneKit3DView: UIViewRepresentable {
 
         @objc func handleTap(_ gesture: UITapGestureRecognizer) {
             guard gesture.state == .ended else { return }
-            lastInteractTime = CACurrentMediaTime()
+            recallToCenter()
             bounceVel = 0.16
             onTapPet()
         }
@@ -2209,15 +2778,58 @@ private struct VIVEESceneKit3DView: UIViewRepresentable {
             let now = CACurrentMediaTime()
             let t = now
 
+            // 1. Edge-Hide & Peek-Out Idle State Machine
+            let idleDuration = now - lastInteractTime
+            if isDragging || isBusy || mood == .listen || mood == .think || mood == .speak || mood == .dizzy {
+                if idlePeekPhase != .center {
+                    idlePeekPhase = .center
+                    targetPosX = 0
+                }
+            } else {
+                switch idlePeekPhase {
+                case .center:
+                    targetPosX = 0
+                    if idleDuration > 13.0 {
+                        peekSide = Bool.random() ? 1.0 : -1.0
+                        idlePeekPhase = .hidingToEdge
+                        phaseStartTime = now
+                        targetPosX = peekSide * 3.15
+                    }
+                case .hidingToEdge:
+                    targetPosX = peekSide * 3.15
+                    if now - phaseStartTime > 1.8 {
+                        idlePeekPhase = .peekingFromEdge
+                        phaseStartTime = now
+                        targetPosX = peekSide * 1.98
+                        onPeekOut()
+                    }
+                case .peekingFromEdge:
+                    targetPosX = peekSide * 1.98
+                    if now - phaseStartTime > 8.5 {
+                        idlePeekPhase = .center
+                        targetPosX = 0
+                        lastInteractTime = now - 3.0
+                    }
+                }
+            }
+
+            // 2. Rotation & spring physics
             if !isDragging {
                 targetRotY += velY
                 targetRotX = max(-0.60, min(0.60, targetRotX + velX))
                 velY *= 0.92
                 velX *= 0.92
 
-                // After 2 seconds of idle, gently spring back toward front-facing
-                if now - lastInteractTime > 2.0 {
-                    // Normalize targetRotY to nearest multiple of 2*pi so full 360° spins settle cleanly
+                if idlePeekPhase == .hidingToEdge {
+                    let desiredY = peekSide * 0.45
+                    targetRotY += (desiredY - targetRotY) * 0.08
+                    targetRotX += (0 - targetRotX) * 0.08
+                } else if idlePeekPhase == .peekingFromEdge {
+                    // Turn head inward toward center to peek curiously at the user!
+                    let desiredY = -peekSide * 0.42
+                    targetRotY += (desiredY - targetRotY) * 0.10
+                    targetRotX += (Float(0.06) - targetRotX) * 0.10
+                } else if idleDuration > 2.0 {
                     let twoPi = Float.pi * 2.0
                     let nearestZero = round(targetRotY / twoPi) * twoPi
                     targetRotY += (nearestZero - targetRotY) * 0.055
@@ -2231,24 +2843,35 @@ private struct VIVEESceneKit3DView: UIViewRepresentable {
 
             let speakBob: Float = mood == .speak ? Float(abs(sin(t * 9.0)) * 0.065) : 0
             let floatY = Float(sin(t * 2.2) * 0.075) + speakBob
+            let baseY: Float = (currentAccessory == .santaHat || currentAccessory == .reindeerAntlers) ? -0.10 : 0.04
+
             let targetZ: Float
-            switch mood {
-            case .think, .curious: targetZ = -0.13
-            case .speak: targetZ = Float(sin(t * 6.0) * 0.065)
-            case .dizzy: targetZ = Float(sin(t * 14.0) * 0.12)
-            default: targetZ = Float(sin(t * 1.1) * 0.03)
+            if idlePeekPhase == .peekingFromEdge {
+                // Cute sideways peek lean from edge!
+                targetZ = peekSide * 0.36
+            } else if idlePeekPhase == .hidingToEdge {
+                targetZ = -peekSide * 0.18
+            } else {
+                switch mood {
+                case .think, .curious: targetZ = -0.13
+                case .speak: targetZ = Float(sin(t * 6.0) * 0.065)
+                case .dizzy: targetZ = Float(sin(t * 14.0) * 0.12)
+                default: targetZ = Float(sin(t * 1.1) * 0.03)
+                }
             }
 
-            curRotY += (targetRotY - curRotY) * 0.18
-            curRotX += (targetRotX - curRotX) * 0.18
-            curRotZ += (targetZ - curRotZ) * 0.12
+            curPosX += (targetPosX - curPosX) * 0.085
+            curRotY += (targetRotY - curRotY) * 0.16
+            curRotX += (targetRotX - curRotX) * 0.16
+            curRotZ += (targetZ - curRotZ) * 0.10
 
             SCNTransaction.begin()
             SCNTransaction.disableActions = true
-            petNode.position = SCNVector3(Float(0), Float(0.08) + floatY + bounceY, Float(0))
+            petNode.position = SCNVector3(curPosX, baseY + floatY + bounceY, Float(0))
             petNode.eulerAngles = SCNVector3(curRotX, curRotY, curRotZ)
 
             let shadowScale = max(0.72, 1.0 - (floatY + bounceY) * 0.45)
+            shadowNode.position = SCNVector3(curPosX, Float(-1.18), Float(0))
             shadowNode.scale = SCNVector3(shadowScale, shadowScale, Float(1))
             SCNTransaction.commit()
 
@@ -2265,7 +2888,6 @@ private struct VIVEESceneKit3DView: UIViewRepresentable {
                 nextGlanceTime = now + Double.random(in: 2.6...5.2)
             }
 
-            // Redraw glowing LED face at ~30fps
             frameCounter += 1
             if frameCounter % 2 == 0 {
                 faceMaterial.diffuse.contents = renderFaceImage(t: t, now: now)
@@ -2273,15 +2895,27 @@ private struct VIVEESceneKit3DView: UIViewRepresentable {
         }
 
         private func renderFaceImage(t: Double, now: CFTimeInterval) -> UIImage {
-            let destX: CGFloat = mood == .think ? 18 : (mood == .speak ? CGFloat(sin(t * 2.5) * 6) : targetLookX)
-            let destY: CGFloat = mood == .think ? -14 : (mood == .speak ? -3 : targetLookY)
+            let destX: CGFloat
+            let destY: CGFloat
+            if idlePeekPhase == .peekingFromEdge {
+                // Eyes glance playfully inward toward the user while peeking!
+                destX = CGFloat(-peekSide * 20.0)
+                destY = -4
+            } else if mood == .think {
+                destX = 18; destY = -14
+            } else if mood == .speak {
+                destX = CGFloat(sin(t * 2.5) * 6); destY = -3
+            } else {
+                destX = targetLookX; destY = targetLookY
+            }
             lookX += (destX - lookX) * 0.16
             lookY += (destY - lookY) * 0.16
 
-            let isBlinking = now < blinkEndTime && mood != .dizzy && mood != .happy && mood != .love
+            let displayMood: VIVEEMood = (idlePeekPhase == .peekingFromEdge && mood == .normal) ? .curious : mood
+            let isBlinking = now < blinkEndTime && displayMood != .dizzy && displayMood != .happy && displayMood != .love
 
             let eyeColor: UIColor = {
-                switch mood {
+                switch displayMood {
                 case .listen: return UIColor(red: 0.14, green: 0.82, blue: 0.44, alpha: 1.0)
                 case .dizzy: return UIColor(red: 0.98, green: 0.80, blue: 0.12, alpha: 1.0)
                 case .love: return UIColor(red: 0.96, green: 0.45, blue: 0.71, alpha: 1.0)
@@ -2300,10 +2934,9 @@ private struct VIVEESceneKit3DView: UIViewRepresentable {
                 let leftX = midX - 66
                 let rightX = midX + 66
 
-                // Soft glowing cheek blush for happy / shy / love
-                if mood == .happy || mood == .shy || mood == .love {
+                if displayMood == .happy || displayMood == .shy || displayMood == .love {
                     ctx.saveGState()
-                    let blushAlpha: CGFloat = mood == .shy ? 0.55 : 0.36
+                    let blushAlpha: CGFloat = displayMood == .shy ? 0.55 : 0.36
                     ctx.setFillColor(UIColor(red: 1.0, green: 0.45, blue: 0.68, alpha: blushAlpha).cgColor)
                     ctx.setShadow(offset: .zero, blur: 12, color: UIColor.systemPink.withAlphaComponent(0.5).cgColor)
                     ctx.fillEllipse(in: CGRect(x: leftX - 38 + lookX * 0.5, y: eyeY + 34 + lookY * 0.5, width: 38, height: 18))
@@ -2311,7 +2944,6 @@ private struct VIVEESceneKit3DView: UIViewRepresentable {
                     ctx.restoreGState()
                 }
 
-                // Glow setup for EVE LED eyes
                 ctx.saveGState()
                 ctx.setShadow(offset: .zero, blur: 18, color: eyeColor.cgColor)
                 ctx.setFillColor(eyeColor.cgColor)
@@ -2326,19 +2958,19 @@ private struct VIVEESceneKit3DView: UIViewRepresentable {
                         ctx.move(to: CGPoint(x: -22, y: 0))
                         ctx.addLine(to: CGPoint(x: 22, y: 0))
                         ctx.strokePath()
-                    } else if self.mood == .happy {
+                    } else if displayMood == .happy {
                         ctx.setLineWidth(10.5)
                         ctx.addArc(center: CGPoint(x: 0, y: 12), radius: 24, startAngle: .pi * 1.15, endAngle: .pi * 1.85, clockwise: false)
                         ctx.strokePath()
-                    } else if self.mood == .wink && isRight {
+                    } else if displayMood == .wink && isRight {
                         ctx.setLineWidth(9.5)
                         ctx.move(to: CGPoint(x: -20, y: -7))
                         ctx.addLine(to: CGPoint(x: 15, y: 1))
                         ctx.addLine(to: CGPoint(x: -20, y: 10))
                         ctx.strokePath()
-                    } else if self.mood == .love {
+                    } else if displayMood == .love {
                         self.drawHeart(in: ctx, size: 24)
-                    } else if self.mood == .dizzy {
+                    } else if displayMood == .dizzy {
                         ctx.setLineWidth(9)
                         ctx.rotate(by: CGFloat(t * 7.0) * (isRight ? -1 : 1))
                         ctx.move(to: CGPoint(x: -18, y: -18))
@@ -2347,25 +2979,23 @@ private struct VIVEESceneKit3DView: UIViewRepresentable {
                         ctx.addLine(to: CGPoint(x: -18, y: 18))
                         ctx.strokePath()
                     } else {
-                        // Signature Wall-E EVE tall rounded luminous eyes
                         var rx: CGFloat = 22
                         var ry: CGFloat = 37
-                        if self.mood == .shy { ry = 21 }
-                        else if self.mood == .think { ry = 27 }
-                        else if self.mood == .curious {
+                        if displayMood == .shy { ry = 21 }
+                        else if displayMood == .think { ry = 27 }
+                        else if displayMood == .curious {
                             rx = isRight ? 25 : 18
                             ry = isRight ? 42 : 28
-                        } else if self.mood == .listen {
+                        } else if displayMood == .listen {
                             rx = 24
                             ry = 41
-                        } else if self.mood == .speak {
+                        } else if displayMood == .speak {
                             ry = 34 + CGFloat(sin(t * 10.0) * 4.5)
                         }
 
                         let eyeRect = CGRect(x: -rx, y: -ry, width: rx * 2, height: ry * 2)
                         ctx.fillEllipse(in: eyeRect)
 
-                        // Crisp inner glass sparkle reflection
                         ctx.saveGState()
                         ctx.setShadow(offset: .zero, blur: 0, color: nil)
                         ctx.setFillColor(UIColor.white.withAlphaComponent(0.75).cgColor)
@@ -2378,12 +3008,11 @@ private struct VIVEESceneKit3DView: UIViewRepresentable {
                 drawEye(leftX, eyeY, false)
                 drawEye(rightX, eyeY, true)
 
-                // Expressive LED mouth
                 let mouthY = faceSize.height * 0.74
                 let mx = midX + lookX * 0.4
                 let my = mouthY + lookY * 0.4
 
-                switch mood {
+                switch displayMood {
                 case .speak:
                     let h = CGFloat(8.0 + abs(sin(t * 13.0)) * 18.0)
                     let rect = CGRect(x: mx - 18, y: my - h * 0.5, width: 36, height: h)
@@ -2409,7 +3038,7 @@ private struct VIVEESceneKit3DView: UIViewRepresentable {
                     ctx.strokePath()
                 default:
                     ctx.setLineWidth(7.5)
-                    let depth: CGFloat = (mood == .happy || mood == .love) ? 16 : 10
+                    let depth: CGFloat = (displayMood == .happy || displayMood == .love) ? 16 : 10
                     ctx.move(to: CGPoint(x: mx - 18, y: my - 2))
                     ctx.addQuadCurve(to: CGPoint(x: mx + 18, y: my - 2), control: CGPoint(x: mx, y: my + depth))
                     ctx.strokePath()
@@ -2431,8 +3060,8 @@ private struct VIVEESceneKit3DView: UIViewRepresentable {
             return UIGraphicsImageRenderer(size: size).image { rctx in
                 let ctx = rctx.cgContext
                 let colors = [
-                    UIColor.black.withAlphaComponent(0.22).cgColor,
-                    UIColor.black.withAlphaComponent(0.06).cgColor,
+                    UIColor.black.withAlphaComponent(0.32).cgColor,
+                    UIColor.black.withAlphaComponent(0.10).cgColor,
                     UIColor.clear.cgColor
                 ] as CFArray
                 let locations: [CGFloat] = [0.0, 0.52, 1.0]

@@ -1206,6 +1206,89 @@ final class BridgeViewModel: ObservableObject {
         setVIVEETemporaryMood(.dizzy, durationSeconds: 2.4)
     }
 
+    /// Called when VIVEE has been idle long enough to sneak to the edge and peek back out!
+    func handleVIVEEPeekOut() {
+        guard !isVIVEETalking, !voice.isListening, !voice.isSpeaking else { return }
+        let peekLines: [String]
+        switch viveeState.persona {
+        case .tsundereCat:
+            peekLines = ["（從旁邊探頭）喂…你是不是忘記我還在這裡了？", "（偷看）忙完了沒啊？無聊的話可以找我聊一下喔。"]
+        case .healingSpirit:
+            peekLines = ["（偷偷探出頭）嘿嘿，確認一下你還在不在～", "（從邊邊瞄一眼）累了的話跟我聊兩句放鬆一下吧！"]
+        case .calmRoaster:
+            peekLines = ["（側身探頭）偵測到畫面長時間靜止，需要開個話題嗎？", "（探頭觀察）你看起來在發呆，還是正在忙正事？"]
+        case .chuunibyouHero:
+            peekLines = ["（從暗影邊緣探頭）搭檔！偵測到無聊能量正在逼近！", "（悄悄現身）別以為躲在螢幕另一頭就沒事了，聊點什麼吧！"]
+        case .warmBreeze:
+            peekLines = ["（探頭）嗨～剛剛安靜了一陣子，現在還好嗎？", "（從角落探出頭）想不到聊什麼的話，可以按「想個話題」喔。"]
+        case .steadyAnchor:
+            peekLines = ["（輕輕探頭）我還在這裡陪著你，有空隨時聊。", "（探頭看一眼）需要休息一下聊點輕鬆的嗎？"]
+        }
+        viveeBubble = peekLines[Int.random(in: 0..<peekLines.count)]
+    }
+
+    /// Proactively asks Gemini to invent a fresh, fun, natural conversation starter
+    /// aware of the current time of day & season (never forcing personal habits).
+    func generateProactiveVIVEETopic(speakResult: Bool) async {
+        guard !isVIVEETalking, !voice.isListening else { return }
+        guard hasGeminiAPIKey else {
+            let fallbacks = [
+                "如果現在可以瞬間移動到世界上任何一個地方喝杯熱飲，你會選哪裡？",
+                "最近有沒有吃到什麼讓你覺得「下次一定要再來」的好東西？",
+                "如果今天多出兩小時完全屬於你的空檔，你最想拿來做什麼？",
+                "突然很好奇，你最近手機裡最後一張隨手拍的照片是什麼？"
+            ]
+            viveeBubble = fallbacks[Int.random(in: 0..<fallbacks.count)]
+            setVIVEETemporaryMood(.curious, durationSeconds: 3.0)
+            return
+        }
+
+        isVIVEETalking = true
+        viveeError = nil
+        viveeMoodResetTask?.cancel()
+        viveeMood = .think
+        if speakResult {
+            viveeBubble = "讓我想個有趣的話題…"
+        }
+        defer { isVIVEETalking = false }
+
+        let hour = Calendar.current.component(.hour, from: Date())
+        let timeOfDay: String
+        switch hour {
+        case 5..<11: timeOfDay = "早上"
+        case 11..<14: timeOfDay = "中午"
+        case 14..<18: timeOfDay = "下午"
+        case 18..<23: timeOfDay = "晚上"
+        default: timeOfDay = "深夜"
+        }
+
+        let seasonNote = viveeState.activeSeason.promptContext
+        let recentTopicHint = viveeBubble.prefix(30)
+        let prompt = """
+        現在是台灣時間的\(timeOfDay)，\(seasonNote)。
+        請主動想一個輕鬆、有趣、好接話的新話題或小問題來開啟聊天（例如生活小觀察、季節氣氛、腦洞假設、美食或輕鬆閒聊，避免跟上一句「\(recentTopicHint)」重複）。
+        字數控制在 1 到 2 句自然口語繁體中文，完全符合你的角色個性；不要叫對方主人，也不要硬套對方過往習慣。
+        """
+
+        do {
+            let client = try makeVIVEEClient(includeMemories: false)
+            let starter = try await client.ask(imageData: nil, question: prompt, history: [])
+            viveeBubble = starter
+            viveeChatHistory.append(BWGeminiChatTurn(role: .model, text: starter))
+            if speakResult && autoSpeakAnswers {
+                viveeMood = .speak
+                voice.speak(starter, pitchMultiplier: viveeState.persona.pitch)
+            } else {
+                setVIVEETemporaryMood(.curious, durationSeconds: 3.5)
+            }
+        } catch {
+            viveeMood = .normal
+            if speakResult {
+                viveeError = friendlyGeminiError(error)
+            }
+        }
+    }
+
     func rollVIVEEBlindBox() {
         let all = VIVEEPersona.allCases
         let nextIdx = (viveeState.personaIndex + 1) % all.count
@@ -1406,8 +1489,9 @@ final class BridgeViewModel: ObservableObject {
         重要守則：
         1. 絕對不要稱呼對方為「主人」，一律自然稱呼「你」。
         2. 直接針對當下的問題或眼前的畫面回應，千萬不要硬把對方的生活習慣、喜好或記憶套到不相關的話題上。
-        3. 若收到眼鏡藍牙低解析度預覽圖，請盡力從輪廓、顏色與場景判別並自然回應，不要動不動拒絕回答。
-        4. 回答保持簡短口語（約 1～3 句話），適合用眼鏡耳機直接聽。
+        3. 你很會陪聊：在自然回答後，適時用輕鬆好奇的一句小追問延續對話，讓聊天自然流動而不冷場。
+        4. 若收到眼鏡藍牙低解析度預覽圖，請盡力從輪廓、顏色與場景判別並自然回應，不要動不動拒絕回答。
+        5. 回答保持簡短口語（約 1～3 句話），適合用眼鏡耳機直接聽。
         """
         if includeMemories, !viveeState.memories.isEmpty {
             let memList = viveeState.memories.prefix(10).map { "• \($0)" }.joined(separator: "\n")

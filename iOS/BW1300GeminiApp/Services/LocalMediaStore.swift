@@ -281,12 +281,106 @@ enum VIVEEShellTheme: Int, CaseIterable, Identifiable, Codable, Sendable {
     }
 }
 
+enum VIVEESeason: String, CaseIterable, Identifiable, Codable, Sendable {
+    case auto
+    case christmas
+    case spring
+    case summer
+    case autumn
+    case winter
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .auto: return "自動隨季節"
+        case .christmas: return "聖誕冬夜"
+        case .spring: return "春日櫻花"
+        case .summer: return "夏夜星空"
+        case .autumn: return "秋日楓紅"
+        case .winter: return "冬日初雪"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .auto: return "calendar.badge.clock"
+        case .christmas: return "snowflake"
+        case .spring: return "camera.macro"
+        case .summer: return "sparkles"
+        case .autumn: return "leaf.fill"
+        case .winter: return "cloud.snow.fill"
+        }
+    }
+
+    /// Resolves `.auto` based on current date (December = festive Christmas winter!).
+    func resolved(for date: Date = Date()) -> VIVEESeason {
+        guard self == .auto else { return self }
+        let month = Calendar.current.component(.month, from: date)
+        switch month {
+        case 12: return .christmas
+        case 1, 2: return .winter
+        case 3, 4, 5: return .spring
+        case 6, 7, 8: return .summer
+        default: return .autumn
+        }
+    }
+
+    var promptContext: String {
+        switch resolved() {
+        case .christmas: return "現在是 12 月聖誕冬季，背景飄著雪花與聖誕樹燈火"
+        case .spring: return "現在是春季，微風吹著櫻花瓣"
+        case .summer: return "現在是夏夜，滿天星光與海風"
+        case .autumn: return "現在是微涼的秋季，楓葉慢慢飄落"
+        case .winter: return "現在是冷冷的冬天，天空正下著小雪"
+        case .auto: return "現在是舒適的日常時光"
+        }
+    }
+}
+
+enum VIVEEAccessory: String, CaseIterable, Identifiable, Codable, Sendable {
+    case auto
+    case santaHat
+    case reindeerAntlers
+    case sakuraClip
+    case sunglasses
+    case none
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .auto: return "隨季節自動穿搭"
+        case .santaHat: return "聖誕帽"
+        case .reindeerAntlers: return "麋鹿髮箍"
+        case .sakuraClip: return "櫻花髮夾"
+        case .sunglasses: return "酷炫墨鏡"
+        case .none: return "不戴配飾"
+        }
+    }
+
+    func resolved(for season: VIVEESeason) -> VIVEEAccessory {
+        guard self == .auto else { return self }
+        switch season.resolved() {
+        case .christmas: return .santaHat
+        case .winter: return .reindeerAntlers
+        case .spring: return .sakuraClip
+        case .summer: return .sunglasses
+        case .autumn: return .none
+        case .auto: return .none
+        }
+    }
+}
+
 struct VIVEEPetState: Codable, Equatable, Sendable {
     var personaIndex: Int = 0
     var affinity: Int = 10
     var memories: [String] = []
     var shellThemeIndex: Int = 0
     var usePersonaForGlassesVision: Bool = true
+    /// Optional for seamless backwards compatibility with previously persisted state JSON.
+    var seasonOverrideRaw: String? = nil
+    var accessoryRaw: String? = nil
 
     var persona: VIVEEPersona {
         VIVEEPersona(rawValue: personaIndex) ?? .tsundereCat
@@ -294,6 +388,24 @@ struct VIVEEPetState: Codable, Equatable, Sendable {
 
     var shellTheme: VIVEEShellTheme {
         VIVEEShellTheme(rawValue: shellThemeIndex) ?? .champagneGold
+    }
+
+    var seasonSetting: VIVEESeason {
+        get { seasonOverrideRaw.flatMap(VIVEESeason.init(rawValue:)) ?? .auto }
+        set { seasonOverrideRaw = newValue.rawValue }
+    }
+
+    var activeSeason: VIVEESeason {
+        seasonSetting.resolved()
+    }
+
+    var accessorySetting: VIVEEAccessory {
+        get { accessoryRaw.flatMap(VIVEEAccessory.init(rawValue:)) ?? .auto }
+        set { accessoryRaw = newValue.rawValue }
+    }
+
+    var activeAccessory: VIVEEAccessory {
+        accessorySetting.resolved(for: activeSeason)
     }
 
     var level: Int {
