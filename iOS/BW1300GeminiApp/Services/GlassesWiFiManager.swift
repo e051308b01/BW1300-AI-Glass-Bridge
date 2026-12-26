@@ -602,6 +602,15 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
             if self.phase == .playing {
                 if fps > 0 {
                     self.consecutiveZeroFPSSeconds = 0
+                } else if !self.hasReceivedFrame && elapsed >= 6 {
+                    // Never spin forever on PLAY 200 (TCP/UDP) with zero video frames
+                    self.teardownLocked(sendRTSPTeardown: true)
+                    self.publishDiagnostic("PLAY 200 但 6 秒內無影像封包")
+                    self.publishState(
+                        .failed("已連上眼鏡但未收到影像封包（0 fps），請點「重連」重設鏡頭串流。"),
+                        status: "未收到影像封包"
+                    )
+                    return
                 } else if elapsed >= 3 {
                     self.consecutiveZeroFPSSeconds += 1
                     if self.consecutiveZeroFPSSeconds == 2 && self.hasDecodedFirstIDR {

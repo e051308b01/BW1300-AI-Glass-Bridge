@@ -85,6 +85,7 @@ final class BridgeViewModel: ObservableObject {
     @Published var liveRTSPLastError: String?
     @Published var liveRTSPChatHistory: [BWGeminiChatTurn] = []
     @Published var liveRTSPTransportBadge: String?
+    @Published var isLiveRTSPProactiveEnabled = false
     @Published var isCapturingBLEPhoto = false
     @Published var isLiveLooking = false
     @Published var liveCameraProbeReport: String?
@@ -92,6 +93,7 @@ final class BridgeViewModel: ObservableObject {
     private var wifiPollTask: Task<Void, Never>?
     private var rtspAutoResetAttempted = false
     private var rtspConnectTaskID: UUID?
+    private var liveRTSPProactiveTask: Task<Void, Never>?
 
     // Non-secret persisted preferences
     @Published var bleDevicePrefix: String {
@@ -866,6 +868,7 @@ final class BridgeViewModel: ObservableObject {
     func stopRTSPLiveStream(alsoStopHotspot: Bool) {
         rtspConnectTaskID = nil
         rtspAutoResetAttempted = false
+        stopLiveRTSPProactiveChat()
         suppressAutoSyncUntil = Date().addingTimeInterval(20)
         rtspEngine.onHandshakeTimeout = nil
         rtspEngine.onStreamStalled = nil
@@ -878,6 +881,51 @@ final class BridgeViewModel: ObservableObject {
         if alsoStopHotspot {
             ble.stopLivePreviewWiFi()
         }
+    }
+
+    /// Toggles Proactive AI Topic mode during Live Preview: every ~14s (when idle and not speaking),
+    /// AI looks at the live glasses scene over 4G/5G and proactively sparks a fresh topic or question!
+    func toggleLiveRTSPProactiveChat(rotationDegrees: Int = 270) {
+        if isLiveRTSPProactiveEnabled {
+            stopLiveRTSPProactiveChat()
+            return
+        }
+        isLiveRTSPProactiveEnabled = true
+        liveRTSPProactiveTask?.cancel()
+        liveRTSPProactiveTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            // Spark an immediate proactive topic when first toggled ON
+            if self.showRTSPLivePreview,
+               self.rtspEngine.hasReceivedFrame,
+               !self.isLiveRTSPAsking,
+               !self.voice.isListening,
+               !self.voice.isSpeaking {
+                await self.askLiveRTSPWithGemini(
+                    question: self.selectedVisionMode.proactiveTopicPrompt,
+                    rotationDegrees: rotationDegrees
+                )
+            }
+            while !Task.isCancelled && self.isLiveRTSPProactiveEnabled && self.showRTSPLivePreview {
+                try? await Task.sleep(nanoseconds: 14_000_000_000)
+                guard !Task.isCancelled, self.isLiveRTSPProactiveEnabled, self.showRTSPLivePreview else { break }
+                guard self.rtspEngine.hasReceivedFrame,
+                      !self.isLiveRTSPAsking,
+                      !self.voice.isListening,
+                      !self.voice.isSpeaking else {
+                    continue
+                }
+                await self.askLiveRTSPWithGemini(
+                    question: self.selectedVisionMode.proactiveTopicPrompt,
+                    rotationDegrees: rotationDegrees
+                )
+            }
+        }
+    }
+
+    func stopLiveRTSPProactiveChat() {
+        isLiveRTSPProactiveEnabled = false
+        liveRTSPProactiveTask?.cancel()
+        liveRTSPProactiveTask = nil
     }
 
     /// Stage 3 (Dual-Path Live AI): Captures the current upright RTSP frame OFF the main thread WITHOUT stopping

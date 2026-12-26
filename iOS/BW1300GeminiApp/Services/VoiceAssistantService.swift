@@ -27,7 +27,7 @@ final class VoiceAssistantService: NSObject, ObservableObject {
         case none
         case playbackA2DP
         case voiceBidirectional
-        case liveStreamPhoneMicA2DP
+        case liveStreamMicOnly
     }
 
     @Published var isListening = false
@@ -70,14 +70,11 @@ final class VoiceAssistantService: NSObject, ObservableObject {
                 options: [.allowBluetooth, .allowBluetoothA2DP, .defaultToSpeaker]
             )
             try session.setActive(true)
-        case .liveStreamPhoneMicA2DP:
-            // Use iPhone mic + glasses A2DP earphones WITHOUT `.allowBluetooth` (HFP call mode)
-            // and WITHOUT `.mixWithOthers` (which caused AURemoteIO error 1852797029 'nope'!).
-            try session.setCategory(
-                .playAndRecord,
-                mode: .measurement,
-                options: [.allowBluetoothA2DP, .defaultToSpeaker]
-            )
+        case .liveStreamMicOnly:
+            // Pure `.record` uses ONLY iPhone's built-in microphone without touching Bluetooth A2DP/HFP,
+            // preventing AURemoteIO error 1852797029 ('nope') and BW1300 Wi-Fi/camera dropouts!
+            try? session.setActive(false, options: .notifyOthersOnDeactivation)
+            try session.setCategory(.record, mode: .measurement, options: [])
             try session.setActive(true)
         case .none:
             break
@@ -99,7 +96,7 @@ final class VoiceAssistantService: NSObject, ObservableObject {
 
         // Allow Apple's TTS AudioQueue to finish releasing hardware before AURemoteIO starts
         if wasSpeaking {
-            try? await Task.sleep(nanoseconds: 160_000_000)
+            try? await Task.sleep(nanoseconds: 180_000_000)
         }
 
         let speechAllowed = await requestSpeechAuth()
@@ -112,8 +109,19 @@ final class VoiceAssistantService: NSObject, ObservableObject {
             throw VoiceAssistantError.recognizerUnavailable
         }
 
-        let targetRoute: AudioRouteMode = avoidBluetoothHFP ? .liveStreamPhoneMicA2DP : .voiceBidirectional
-        try ensureAudioRoute(targetRoute)
+        let targetRoute: AudioRouteMode = avoidBluetoothHFP ? .liveStreamMicOnly : .voiceBidirectional
+        if avoidBluetoothHFP {
+            // Run AVAudioSession activation off MainActor so the live video HUD never stalls
+            try await Task.detached(priority: .userInitiated) {
+                let session = AVAudioSession.sharedInstance()
+                try? session.setActive(false, options: .notifyOthersOnDeactivation)
+                try session.setCategory(.record, mode: .measurement, options: [])
+                try session.setActive(true)
+            }.value
+            routeMode = .liveStreamMicOnly
+        } else {
+            try ensureAudioRoute(targetRoute)
+        }
 
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
@@ -144,12 +152,14 @@ final class VoiceAssistantService: NSObject, ObservableObject {
         do {
             try prepareAndStartEngine()
         } catch {
-            // Fallback: some Bluetooth headsets reject `.playAndRecord` + `.allowBluetoothA2DP` (`'nope'`).
-            // Retry cleanly with pure iPhone mic + speaker (`.defaultToSpeaker`) without touching HFP!
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker])
-            try session.setActive(true)
-            routeMode = .liveStreamPhoneMicA2DP
+            // Safe fallback: deactivate and retry with standard `.record` default mode
+            try await Task.detached(priority: .userInitiated) {
+                let session = AVAudioSession.sharedInstance()
+                try? session.setActive(false, options: .notifyOthersOnDeactivation)
+                try session.setCategory(.record, mode: .default, options: [])
+                try session.setActive(true)
+            }.value
+            routeMode = .liveStreamMicOnly
             try prepareAndStartEngine()
         }
 
@@ -160,7 +170,7 @@ final class VoiceAssistantService: NSObject, ObservableObject {
         isListening = true
         if avoidBluetoothHFP {
             statusText = autoSendOnSilence
-                ? "即時語音提問聆聽中（手機收音防斷流，停頓即送出）..."
+                ? "手機收音聆聽中（停頓即自動送出，不干擾眼鏡）..."
                 : "正在聆聽（手機收音＋眼鏡耳機播報）..."
         } else if preferOnDevice {
             statusText = autoSendOnSilence
@@ -225,6 +235,13 @@ final class VoiceAssistantService: NSObject, ObservableObject {
         recognitionTask = nil
         isListening = false
         statusText = ""
+        // When exiting pure `.record` mode, immediately reset route so subsequent TTS speaks cleanly over A2DP!
+        if routeMode == .liveStreamMicOnly {
+            routeMode = .none
+            Task.detached(priority: .utility) {
+                try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            }
+        }
         return liveTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 

@@ -3451,6 +3451,8 @@ private struct GlassesRTSPLivePreviewContent: View {
     @State private var localWiFiIP: String? = BWNovatekClient.localWiFiIPv4Address()
     @State private var isWakingHotspot = false
     @State private var wakeFeedback: String?
+    @State private var showLiveTopicInput = false
+    @State private var customLiveTopicText = ""
 
     private var isOnGlassesSubnet: Bool {
         localWiFiIP?.hasPrefix("192.168.1.") == true
@@ -3493,7 +3495,7 @@ private struct GlassesRTSPLivePreviewContent: View {
                     .padding(.horizontal, 24)
             }
 
-            // Camera HUD (Top status bar + Vision Modes + Live AI Card + Bottom capture deck)
+            // Camera HUD (Top status bar + Vision Modes + Live AI Card + Topic Chips + Bottom capture deck)
             VStack(spacing: 0) {
                 topHUDBar
                 if engine.hasReceivedFrame {
@@ -3518,8 +3520,12 @@ private struct GlassesRTSPLivePreviewContent: View {
                 if showLiveAICard {
                     liveAIAnswerCard
                         .padding(.horizontal, 14)
-                        .padding(.bottom, 10)
+                        .padding(.bottom, 8)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+                if engine.hasReceivedFrame {
+                    liveTopicBar
+                        .padding(.bottom, 6)
                 }
                 bottomControlDeck
             }
@@ -3541,6 +3547,33 @@ private struct GlassesRTSPLivePreviewContent: View {
     private var liveVisionModeBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 7) {
+                // Proactive auto-topic toggle (AI spontaneously sparks new topics every ~14s!)
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        vm.toggleLiveRTSPProactiveChat(rotationDegrees: rotationDegrees)
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill(vm.isLiveRTSPProactiveEnabled ? Color.green : Color.white.opacity(0.45))
+                            .frame(width: 6, height: 6)
+                        Text(vm.isLiveRTSPProactiveEnabled ? "主動開聊中" : "主動開聊")
+                            .font(.caption2.weight(.bold))
+                    }
+                    .foregroundStyle(vm.isLiveRTSPProactiveEnabled ? .black : .white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(
+                        vm.isLiveRTSPProactiveEnabled ? Color.yellow : Color.black.opacity(0.55),
+                        in: Capsule()
+                    )
+                    .overlay(
+                        Capsule()
+                            .stroke(Color.yellow.opacity(vm.isLiveRTSPProactiveEnabled ? 0 : 0.45), lineWidth: 1)
+                    )
+                }
+                .buttonStyle(.plain)
+
                 ForEach(BWGeminiVisionMode.allCases) { mode in
                     let selected = vm.selectedVisionMode == mode
                     Button {
@@ -3570,6 +3603,102 @@ private struct GlassesRTSPLivePreviewContent: View {
                 }
             }
             .padding(.horizontal, 16)
+        }
+    }
+
+    private var liveTopicBar: some View {
+        VStack(spacing: 7) {
+            if showLiveTopicInput {
+                HStack(spacing: 8) {
+                    TextField("輸入你想聊的話題或問題（也可點鍵盤麥克風）...", text: $customLiveTopicText)
+                        .font(.caption)
+                        .foregroundStyle(.white)
+                        .submitLabel(.send)
+                        .onSubmit {
+                            sendCustomLiveTopic()
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(Color.black.opacity(0.72), in: Capsule())
+                        .overlay(
+                            Capsule().stroke(Color.white.opacity(0.28), lineWidth: 1)
+                        )
+
+                    Button {
+                        sendCustomLiveTopic()
+                    } label: {
+                        Image(systemName: "arrow.up.circle.fill")
+                            .font(.system(size: 28))
+                            .foregroundStyle(
+                                customLiveTopicText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || vm.isLiveRTSPAsking
+                                    ? Color.white.opacity(0.35)
+                                    : Color.green
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(customLiveTopicText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || vm.isLiveRTSPAsking)
+                }
+                .padding(.horizontal, 14)
+            }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 7) {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            showLiveTopicInput.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: showLiveTopicInput ? "keyboard.chevron.compact.down" : "text.bubble.fill")
+                                .font(.caption2.weight(.semibold))
+                            Text(showLiveTopicInput ? "收合輸入" : "主動提話題")
+                                .font(.caption2.weight(.semibold))
+                        }
+                        .foregroundStyle(showLiveTopicInput ? .black : .white)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(
+                            showLiveTopicInput ? Color.white : Color.blue.opacity(0.62),
+                            in: Capsule()
+                        )
+                    }
+                    .buttonStyle(.plain)
+
+                    ForEach(vm.selectedVisionMode.liveTopicChips) { chip in
+                        Button {
+                            Task {
+                                await vm.askLiveRTSPWithGemini(
+                                    question: chip.prompt,
+                                    rotationDegrees: rotationDegrees
+                                )
+                            }
+                        } label: {
+                            Text(chip.label)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(Color.black.opacity(0.56), in: Capsule())
+                                .overlay(
+                                    Capsule().stroke(Color.white.opacity(0.22), lineWidth: 1)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(vm.isLiveRTSPAsking)
+                    }
+                }
+                .padding(.horizontal, 14)
+            }
+        }
+    }
+
+    private func sendCustomLiveTopic() {
+        let text = customLiveTopicText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, !vm.isLiveRTSPAsking else { return }
+        customLiveTopicText = ""
+        showLiveTopicInput = false
+        Task {
+            await vm.askLiveRTSPWithGemini(question: text, rotationDegrees: rotationDegrees)
         }
     }
 

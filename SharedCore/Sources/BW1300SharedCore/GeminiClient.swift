@@ -40,7 +40,7 @@ public enum BWGeminiVisionMode: String, CaseIterable, Identifiable, Codable, Sen
     public var systemImage: String {
         switch self {
         case .standard: return "sparkles"
-        case .visualVocabulary: return "textformat.abc"
+        case .visualVocabulary: return "graduationcap.fill"
         case .detailInspector: return "magnifyingglass.circle.fill"
         case .playfulDebate: return "bubble.left.and.exclamationmark.bubble.right.fill"
         case .speakingCoach: return "waveform.and.mic"
@@ -59,6 +59,70 @@ public enum BWGeminiVisionMode: String, CaseIterable, Identifiable, Codable, Sen
             return "你看我眼前這個！用超短口語吐槽或開個小玩笑，最後丟一個好玩的問題反問我。"
         case .speakingCoach:
             return "先用一句簡單自然的英文描述我眼前的畫面，再給我一個小提示，引導我用英文接著形容它。"
+        }
+    }
+
+    /// Used when Proactive Auto-Chat is ON: asks Gemini to notice something fresh in the live scene
+    /// and proactively spark a brand-new topic or follow-up question without repeating prior turns.
+    public var proactiveTopicPrompt: String {
+        switch self {
+        case .standard:
+            return "請主動觀察我現在眼前的畫面，挑一個剛剛還沒聊到的有趣細節或新變化，用 2 句簡短口語主動開一個話題並反問我。"
+        case .visualVocabulary:
+            return "請主動從我眼前畫面挑一個剛剛沒教過的新細節或物體，教我它的英文名稱、3 個精準質地或光影形容詞，並用一句輕鬆英文問我問題。"
+        case .detailInspector:
+            return "請主動在眼前畫面找一個容易被忽略的細節（材質、品牌線索、文字或擺設），提出一個有洞察力的觀察並問我想不想深入看。"
+        case .playfulDebate:
+            return "請主動盯著我眼前的畫面找一個新梗！用超短口語突然開一個有趣話題、輕鬆吐槽或丟一個二選一辯論題給我接招，不要重複剛才聊過的。"
+        case .speakingCoach:
+            return "請主動根據我眼前畫面出一個生活情境小挑戰，用 1 句自然英文向我搭話，引導我試著用英文回答你。"
+        }
+    }
+
+    /// Ultra-compact 1-tap topic steering chips shown in the Live RTSP Viewfinder.
+    public struct TopicChip: Identifiable, Hashable, Sendable {
+        public let label: String
+        public let prompt: String
+        public var id: String { label }
+
+        public init(label: String, prompt: String) {
+            self.label = label
+            self.prompt = prompt
+        }
+    }
+
+    public var liveTopicChips: [TopicChip] {
+        switch self {
+        case .standard:
+            return [
+                TopicChip(label: "主動開話題", prompt: "根據我眼前的畫面，主動挑一個最有趣的細節開個新話題跟我聊。"),
+                TopicChip(label: "讀畫面文字", prompt: "幫我直接念出並解釋眼前畫面看得到的重點文字或標示。"),
+                TopicChip(label: "有什麼建議", prompt: "看我眼前的東西，給我一個最實用的生活或挑選建議。")
+            ]
+        case .visualVocabulary:
+            return [
+                TopicChip(label: "換3個形容詞", prompt: "針對眼前畫面再給我 3 個更進階的英文感官形容詞與簡短中文，別重複剛才的字。"),
+                TopicChip(label: "造生活短句", prompt: "用剛剛看到的東西，教我 2 句母語者最常脫口而出的自然英文短句。"),
+                TopicChip(label: "出題考我", prompt: "根據眼前畫面出一題簡短的英文口說或單字小測驗考我！")
+            ]
+        case .detailInspector:
+            return [
+                TopicChip(label: "細看材質工藝", prompt: "聚焦在眼前物體的材質、做工與品質細節，分析它好在哪裡或要注意什麼。"),
+                TopicChip(label: "看成分／標示", prompt: "幫我專注辨識畫面上的標籤、成分、型號或說明文字，整理成重點。"),
+                TopicChip(label: "值不值得買", prompt: "從實用與細節角度，直接點評眼前這個東西的優缺點與 CP 值。")
+            ]
+        case .playfulDebate:
+            return [
+                TopicChip(label: "跟我唱反調", prompt: "看我眼前這個，故意站在反對立場用幽默短句跟我辯論，最後反問我！"),
+                TopicChip(label: "神旁白一句", prompt: "幫我現在眼前這幕配一句超有梗、讓人會心一笑的電影旁白！"),
+                TopicChip(label: "考我二選一", prompt: "針對眼前的東西或場景，丟一個好玩的二選一問題逼我選邊站。")
+            ]
+        case .speakingCoach:
+            return [
+                TopicChip(label: "示範開頭句", prompt: "先用 1 句道地英文形容眼前這幕，再叫我跟著練習延伸下一句。"),
+                TopicChip(label: "教我關鍵字", prompt: "如果要用英文跟外國人聊眼前這個場景，最必備的 3 個關鍵詞是什麼？"),
+                TopicChip(label: "演情境對話", prompt: "以我眼前的場景當背景，你當店員或外國朋友先用英文對我說第一句！")
+            ]
         }
     }
 
