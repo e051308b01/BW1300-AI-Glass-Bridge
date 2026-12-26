@@ -1468,6 +1468,7 @@ private struct VIVEEPetTabContent: View {
     @State private var showMemorySheet = false
     @State private var heartFloatActive = false
     @State private var interactionToken = 0
+    @State private var showStageHint = true
 
     private var auraColor: Color {
         switch vm.viveeState.shellTheme {
@@ -1530,7 +1531,7 @@ private struct VIVEEPetTabContent: View {
                 viveeControlDock
             }
             .background(Color(.systemGroupedBackground))
-            .navigationTitle("VIVEE 夥伴")
+            .navigationTitle("口袋夥伴")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -1567,6 +1568,14 @@ private struct VIVEEPetTabContent: View {
             .onAppear {
                 wireVIVEEVoiceCallbacks()
                 interactionToken += 1
+            }
+            .task {
+                guard showStageHint else { return }
+                try? await Task.sleep(nanoseconds: 3_200_000_000)
+                guard !Task.isCancelled else { return }
+                withAnimation(.easeOut(duration: 0.45)) {
+                    showStageHint = false
+                }
             }
             .onDisappear {
                 continuousCallLoop = false
@@ -1655,10 +1664,16 @@ private struct VIVEEPetTabContent: View {
                 isBusy: vm.isVIVEETalking || voice.isListening || voice.isSpeaking,
                 onTapPet: {
                     interactionToken += 1
+                    if showStageHint {
+                        withAnimation(.easeOut(duration: 0.25)) { showStageHint = false }
+                    }
                     vm.petVIVEEHead()
                 },
                 onSpinDizzy: {
                     interactionToken += 1
+                    if showStageHint {
+                        withAnimation(.easeOut(duration: 0.25)) { showStageHint = false }
+                    }
                     vm.makeVIVEEDizzy()
                 },
                 onPeekOut: {
@@ -1741,13 +1756,17 @@ private struct VIVEEPetTabContent: View {
 
                 Spacer()
 
-                Text("拖曳 360° 旋轉 · 輕點彈跳 · 久等會偷躲到邊邊探頭")
-                    .font(.caption2.weight(.medium))
-                    .foregroundStyle(.white.opacity(0.76))
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 5)
-                    .background(Color.black.opacity(0.24), in: Capsule())
-                    .padding(.bottom, 10)
+                if showStageHint {
+                    Text("拖曳可 360° 旋轉 · 輕點互動")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.white.opacity(0.84))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 5)
+                        .background(Color.black.opacity(0.28), in: Capsule())
+                        .padding(.bottom, 10)
+                        .transition(.opacity)
+                        .allowsHitTesting(false)
+                }
             }
 
             if heartFloatActive {
@@ -1971,7 +1990,7 @@ private struct VIVEEPetTabContent: View {
             .padding(.horizontal, 16)
 
             HStack(spacing: 8) {
-                TextField("打字跟 VIVEE 聊聊...", text: $inputText)
+                TextField("打字跟夥伴聊聊...", text: $inputText)
                     .font(.subheadline)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 9)
@@ -3096,7 +3115,7 @@ private struct VIVEEMemorySheet: View {
                         .disabled(newMemoryText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                 } header: {
-                    Text("VIVEE 備忘筆記")
+                    Text("夥伴備忘筆記")
                 } footer: {
                     Text("僅在你主動問起或高度相關時才會參考，平常聊天與眼鏡拍照不會硬套個人習慣。")
                 }
@@ -3122,7 +3141,7 @@ private struct VIVEEMemorySheet: View {
                     }
                 }
             }
-            .navigationTitle("VIVEE 備忘筆記")
+            .navigationTitle("夥伴備忘筆記")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {

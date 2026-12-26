@@ -1427,7 +1427,7 @@ final class BridgeViewModel: ObservableObject {
 
             mediaStore.appendChatTurns(
                 [
-                    BWGeminiChatTurn(role: .user, text: "（給 VIVEE 看眼前）"),
+                    BWGeminiChatTurn(role: .user, text: "（給夥伴看眼前）"),
                     BWGeminiChatTurn(role: .model, text: reply)
                 ],
                 for: record.id

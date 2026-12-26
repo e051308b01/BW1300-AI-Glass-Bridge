@@ -345,7 +345,7 @@ private struct GlassesSyncDashboard: View {
                         .foregroundStyle(.purple)
                         .frame(width: 28)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text("VIVEE 夥伴")
+                        Text("口袋夥伴")
                             .font(.body)
                             .foregroundStyle(.primary)
                         Text("\(vm.viveeState.persona.name) · Lv.\(vm.viveeState.level)")
