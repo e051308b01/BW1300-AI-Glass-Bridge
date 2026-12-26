@@ -94,7 +94,11 @@ public final class BWGeminiClient: BWImageAnalyzer, @unchecked Sendable {
     }
 
     public func endpointURL() throws -> URL {
-        let trimmedModel = configuration.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        try endpointURL(for: configuration.model)
+    }
+
+    private func endpointURL(for modelName: String) throws -> URL {
+        let trimmedModel = modelName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedModel.isEmpty,
               trimmedModel.range(of: "^[A-Za-z0-9._-]+$", options: .regularExpression) != nil else {
             throw BWGeminiError.invalidModelName
@@ -209,6 +213,12 @@ public final class BWGeminiClient: BWImageAnalyzer, @unchecked Sendable {
 
     // MARK: - Internal Transport & Parsing
 
+    private static let failoverModels = [
+        "gemini-3.8-flash",
+        "gemini-3.6-flash",
+        "gemini-3.5-flash-lite"
+    ]
+
     private func generateContent(
         contents: [GeminiContent],
         expectJSON: Bool,
@@ -219,11 +229,47 @@ public final class BWGeminiClient: BWImageAnalyzer, @unchecked Sendable {
             throw BWGeminiError.missingAPIKey
         }
 
-        let url = try endpointURL()
+        let primaryModel = configuration.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        var candidates = [primaryModel]
+        for fallback in Self.failoverModels where !candidates.contains(fallback) {
+            candidates.append(fallback)
+        }
+
+        var lastError: Error = BWGeminiError.invalidResponseFormat
+        for modelName in candidates {
+            do {
+                return try await sendSingleRequest(
+                    modelName: modelName,
+                    apiKey: key,
+                    contents: contents,
+                    expectJSON: expectJSON,
+                    useGoogleSearch: useGoogleSearch
+                )
+            } catch let error as BWGeminiError {
+                lastError = error
+                if case .httpError(let code, _) = error, [429, 500, 502, 503, 504].contains(code) {
+                    continue
+                }
+                throw error
+            } catch {
+                throw error
+            }
+        }
+        throw lastError
+    }
+
+    private func sendSingleRequest(
+        modelName: String,
+        apiKey: String,
+        contents: [GeminiContent],
+        expectJSON: Bool,
+        useGoogleSearch: Bool
+    ) async throws -> String {
+        let url = try endpointURL(for: modelName)
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue(key, forHTTPHeaderField: "x-goog-api-key")
+        request.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
 
         let sysText = configuration.systemInstruction.trimmingCharacters(in: .whitespacesAndNewlines)
         let body = GeminiGenerateRequest(
@@ -241,7 +287,9 @@ public final class BWGeminiClient: BWImageAnalyzer, @unchecked Sendable {
             throw BWGeminiError.invalidResponseFormat
         }
         if useGoogleSearch, [429, 400, 403].contains(http.statusCode) {
-            return try await generateContent(
+            return try await sendSingleRequest(
+                modelName: modelName,
+                apiKey: apiKey,
                 contents: contents,
                 expectJSON: expectJSON,
                 useGoogleSearch: false
