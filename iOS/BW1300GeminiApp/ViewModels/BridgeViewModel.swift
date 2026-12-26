@@ -23,6 +23,7 @@ enum SyncStage: Equatable {
 final class BridgeViewModel: ObservableObject {
     let ble = GlassesBLEManager.shared
     let wifi = GlassesWiFiManager()
+    let rtspEngine = GlassesRTSPLiveEngine()
     let mediaStore = LocalMediaStore()
     let voice = VoiceAssistantService()
     let interpreter = LiveInterpreterEngine()
@@ -76,6 +77,8 @@ final class BridgeViewModel: ObservableObject {
     private var viveeMoodResetTask: Task<Void, Never>?
 
     // Experimental direct glasses live-view / remote shutter / BLE AA15 direct photo
+    @Published var showRTSPLivePreview = false
+    @Published var rtspSnapshotFeedback: String?
     @Published var isCapturingBLEPhoto = false
     @Published var isLiveLooking = false
     @Published var liveCameraProbeReport: String?
@@ -778,6 +781,56 @@ final class BridgeViewModel: ObservableObject {
     /// Stage 1 Step 3: Cleanly stop Live Preview Wi-Fi (`0x67 00`) to avoid glasses overheating.
     func stopLivePreviewWiFi0x67() {
         ble.stopLivePreviewWiFi()
+    }
+
+    /// Stage 2: Activate Novatek LiveView (`3001=1` -> `2015=1`) and start pure-Swift RTSP H.264 stream.
+    func startRTSPLiveStream() async {
+        rtspSnapshotFeedback = nil
+        rtspEngine.statusText = "正在啟動眼鏡 LiveView..."
+        let prep = await novatek.prepareLiveViewRTSP()
+        rtspEngine.start(host: prep.host, port: prep.port, path: prep.path)
+    }
+
+    /// Stage 2: Stop RTSP stream cleanly, optionally sending BLE `0x67 00` to turn off glasses Wi-Fi and cool down.
+    func stopRTSPLiveStream(alsoStopHotspot: Bool) {
+        rtspEngine.stop()
+        if alsoStopHotspot {
+            ble.stopLivePreviewWiFi()
+        }
+    }
+
+    /// Stage 2: Instant hardware-decoded HD JPEG snapshot from the live RTSP stream.
+    func captureRTSPFrame(saveToPhotos: Bool, openInGemini: Bool) async {
+        guard let jpeg = rtspEngine.captureCurrentFrameJPEG(), jpeg.count > 1024 else {
+            rtspSnapshotFeedback = "尚未收到完整畫面，請稍候 1 秒再截圖。"
+            return
+        }
+
+        let generator = UIImpactFeedbackGenerator(style: .medium)
+        generator.impactOccurred()
+
+        do {
+            let name = "GlassesLive_\(Int(Date().timeIntervalSince1970)).jpg"
+            let record = try mediaStore.saveImportedPhoto(name: name, data: jpeg)
+            if saveToPhotos || autoSaveToPhotosLibrary {
+                await saveRecordToPhotosLibrary(record.id)
+            }
+            if openInGemini {
+                stopRTSPLiveStream(alsoStopHotspot: true)
+                showRTSPLivePreview = false
+                openRecordInGemini(record.id)
+                pipelineStatus = "已擷取眼鏡高清即時畫面！連回網路後即可直接問 Gemini。"
+            } else {
+                rtspSnapshotFeedback = "已擷取高清畫面並存入紀錄與相簿 ✅"
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: 2_600_000_000)
+                    guard !Task.isCancelled else { return }
+                    self?.rtspSnapshotFeedback = nil
+                }
+            }
+        } catch {
+            rtspSnapshotFeedback = "截圖儲存失敗：\(error.localizedDescription)"
+        }
     }
 
     func runLiveCameraProbe() async {

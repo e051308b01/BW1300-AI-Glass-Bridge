@@ -77,5 +77,9 @@ struct ContentView: View {
             SimultaneousInterpreterSheetView()
                 .environmentObject(vm)
         }
+        .fullScreenCover(isPresented: $vm.showRTSPLivePreview) {
+            GlassesRTSPLivePreviewView()
+                .environmentObject(vm)
+        }
     }
 }

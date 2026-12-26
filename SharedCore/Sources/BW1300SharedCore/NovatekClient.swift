@@ -345,6 +345,25 @@ public final class BWNovatekClient: @unchecked Sendable {
         #endif
     }
 
+    /// Activates Novatek Movie/LiveView mode (`cmd=3001&par=1` -> `cmd=2015&par=1`)
+    /// and returns the live RTSP URL (from `cmd=2019` or default `rtsp://host/xxx.mov`).
+    public func prepareLiveViewRTSP() async -> (rtspURL: String, host: String, port: UInt16, path: String) {
+        _ = try? await switchMode(1)
+        try? await Task.sleep(nanoseconds: 250_000_000)
+        _ = await queryRawCGI(cmd: 2015, par: 1)
+        try? await Task.sleep(nanoseconds: 350_000_000)
+
+        if let xml = await queryRawCGI(cmd: 2019),
+           let first = Self.extractRTSPLinks(from: xml).first,
+           let parsed = URL(string: first) {
+            let h = parsed.host ?? host
+            let p = UInt16(parsed.port ?? 554)
+            let path = parsed.path.isEmpty ? "/xxx.mov" : parsed.path
+            return (first, h, p, path)
+        }
+        return ("rtsp://\(host)/xxx.mov", host, 554, "/xxx.mov")
+    }
+
     /// Reads the device's current Wi-Fi (`en0`) IPv4 address using POSIX `getifaddrs`.
     public static func localWiFiIPv4Address() -> String? {
         #if canImport(Darwin)

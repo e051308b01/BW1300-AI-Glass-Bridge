@@ -365,6 +365,34 @@ private struct GlassesSyncDashboard: View {
             Divider().padding(.leading, 56)
 
             Button {
+                vm.showRTSPLivePreview = true
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "video.fill")
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(.red)
+                        .frame(width: 28)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("眼鏡即時預覽")
+                            .font(.body)
+                            .foregroundStyle(.primary)
+                        Text("第一人稱 RTSP 觀景窗 · 截圖問 AI")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 13)
+            }
+            .buttonStyle(.plain)
+
+            Divider().padding(.leading, 56)
+
+            Button {
                 vm.showQuickCamera = true
             } label: {
                 HStack(spacing: 12) {

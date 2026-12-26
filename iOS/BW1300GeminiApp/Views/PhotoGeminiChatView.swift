@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 import SceneKit
 import CoreMotion
+import AVFoundation
 import BW1300SharedCore
 
 // MARK: - 1. Photo Gemini Chat View (Apple Native Style)
@@ -3380,3 +3381,403 @@ private struct VIVEEMemorySheet: View {
         }
     }
 }
+
+// MARK: - 7. BW1300 Hardware-Accelerated RTSP Live Preview Viewfinder
+
+struct GlassesRTSPLivePreviewView: View {
+    @EnvironmentObject private var vm: BridgeViewModel
+
+    var body: some View {
+        GlassesRTSPLivePreviewContent(vm: vm, engine: vm.rtspEngine, ble: vm.ble)
+    }
+}
+
+private struct GlassesRTSPLivePreviewContent: View {
+    @ObservedObject var vm: BridgeViewModel
+    @ObservedObject var engine: GlassesRTSPLiveEngine
+    @ObservedObject var ble: GlassesBLEManager
+    @Environment(\.scenePhase) private var scenePhase
+
+    @State private var fillScreen = false
+    @State private var localWiFiIP: String? = BWNovatekClient.localWiFiIPv4Address()
+    @State private var isWakingHotspot = false
+    @State private var wakeFeedback: String?
+
+    private var isOnGlassesSubnet: Bool {
+        localWiFiIP?.hasPrefix("192.168.1.") == true
+    }
+
+    private var elapsedFormatted: String {
+        let mins = engine.elapsedSeconds / 60
+        let secs = engine.elapsedSeconds % 60
+        return String(format: "%02d:%02d", mins, secs)
+    }
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+
+            // Hardware-accelerated H.264 AVSampleBufferDisplayLayer viewport
+            RTSPVideoDisplayView(engine: engine, fillScreen: fillScreen)
+                .ignoresSafeArea()
+                .onTapGesture {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        fillScreen.toggle()
+                    }
+                }
+
+            // Guided connection card when not yet rendering frames
+            if !engine.hasReceivedFrame {
+                connectionOverlayCard
+                    .padding(.horizontal, 24)
+            }
+
+            // Camera HUD (Top status bar + Bottom capture deck)
+            VStack(spacing: 0) {
+                topHUDBar
+                if engine.elapsedSeconds >= 120 {
+                    thermalWarningBanner
+                        .padding(.top, 8)
+                }
+                if let toast = vm.rtspSnapshotFeedback {
+                    Text(toast)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(Color.black.opacity(0.68), in: Capsule())
+                        .padding(.top, 10)
+                        .transition(.opacity)
+                }
+                Spacer()
+                bottomControlDeck
+            }
+        }
+        .preferredColorScheme(.dark)
+        .onAppear {
+            refreshNetworkAndAutoConnect()
+        }
+        .onChange(of: scenePhase) { _, newPhase in
+            if newPhase == .active {
+                refreshNetworkAndAutoConnect()
+            }
+        }
+        .onDisappear {
+            vm.stopRTSPLiveStream(alsoStopHotspot: false)
+        }
+    }
+
+    private var topHUDBar: some View {
+        HStack(spacing: 10) {
+            Button {
+                vm.stopRTSPLiveStream(alsoStopHotspot: true)
+                vm.showRTSPLivePreview = false
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 38, height: 38)
+                    .background(Color.white.opacity(0.16), in: Circle())
+            }
+            .buttonStyle(.plain)
+
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(engine.state == .streaming ? Color.red : Color.orange)
+                    .frame(width: 8, height: 8)
+                if engine.state == .streaming {
+                    Text("LIVE")
+                        .font(.caption.weight(.heavy))
+                        .foregroundStyle(.white)
+                    if !engine.videoDimensionsText.isEmpty {
+                        Text(engine.videoDimensionsText)
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.white.opacity(0.85))
+                    }
+                    Text("\(engine.currentFPS) fps")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.75))
+                } else {
+                    Text(engine.statusText)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(Color.black.opacity(0.55), in: Capsule())
+
+            Spacer()
+
+            if engine.state == .streaming {
+                Text(elapsedFormatted)
+                    .font(.caption.monospacedDigit().weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(Color.black.opacity(0.55), in: Capsule())
+            }
+
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    fillScreen.toggle()
+                }
+            } label: {
+                Image(systemName: fillScreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 36, height: 36)
+                    .background(Color.white.opacity(0.16), in: Circle())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 12)
+    }
+
+    private var thermalWarningBanner: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "thermometer.high")
+                .foregroundStyle(.orange)
+            Text("連續直播已超過 2 分鐘，請留意眼鏡鏡腳溫度")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.white)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(Color.orange.opacity(0.32), in: Capsule())
+    }
+
+    private var connectionOverlayCard: some View {
+        VStack(spacing: 14) {
+            if engine.state == .connecting {
+                ProgressView()
+                    .tint(.white)
+                    .scaleEffect(1.2)
+                Text(engine.statusText)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+            } else {
+                Image(systemName: "eyeglasses")
+                    .font(.system(size: 36))
+                    .foregroundStyle(.white)
+
+                Text("BW1300 即時觀景窗")
+                    .font(.headline)
+                    .foregroundStyle(.white)
+
+                Text(
+                    isOnGlassesSubnet
+                        ? "已偵測到眼鏡 Wi-Fi（\(localWiFiIP ?? "")），點下方立即開始串流。"
+                        : "請先喚醒眼鏡直播熱點，並將 iPhone Wi-Fi 連上 \(ble.discoveredSSID ?? vm.fallbackSSID)（目前：\(localWiFiIP ?? "未連上眼鏡 Wi-Fi")）。"
+                )
+                .font(.caption)
+                .foregroundStyle(.white.opacity(0.78))
+                .multilineTextAlignment(.center)
+
+                if case .failed(let msg) = engine.state {
+                    Text(msg)
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                        .multilineTextAlignment(.center)
+                }
+
+                if let wakeFeedback {
+                    Text(wakeFeedback)
+                        .font(.caption2)
+                        .foregroundStyle(.green)
+                        .multilineTextAlignment(.center)
+                }
+
+                VStack(spacing: 10) {
+                    if !isOnGlassesSubnet {
+                        Button {
+                            Task {
+                                isWakingHotspot = true
+                                defer { isWakingHotspot = false }
+                                do {
+                                    let ssid = try await ble.wakeLivePreviewWiFi(
+                                        devicePrefix: vm.bleDevicePrefix,
+                                        fallbackSSID: vm.fallbackSSID
+                                    )
+                                    wakeFeedback = "已喚醒直播熱點：\(ssid)，請點下方連上 Wi-Fi"
+                                } catch {
+                                    wakeFeedback = error.localizedDescription
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 6) {
+                                if isWakingHotspot {
+                                    ProgressView().tint(.white).controlSize(.small)
+                                } else {
+                                    Image(systemName: "dot.radiowaves.left.and.right")
+                                }
+                                Text("1. 喚醒眼鏡直播熱點（0x67）")
+                                    .font(.subheadline.weight(.semibold))
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.blue)
+                        .disabled(isWakingHotspot)
+
+                        Button {
+                            if let url = URL(string: UIApplication.openSettingsURLString) {
+                                UIApplication.shared.open(url)
+                            }
+                        } label: {
+                            Label("2. 開啟 iPhone Wi-Fi 設定", systemImage: "wifi")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(.white)
+                    }
+
+                    Button {
+                        localWiFiIP = BWNovatekClient.localWiFiIPv4Address()
+                        Task { await vm.startRTSPLiveStream() }
+                    } label: {
+                        Label(isOnGlassesSubnet ? "立即開始觀看" : "已連上，立即開始觀看", systemImage: "play.fill")
+                            .font(.subheadline.weight(.bold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 11)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.green)
+                }
+            }
+        }
+        .padding(20)
+        .background(Color.white.opacity(0.11), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .stroke(Color.white.opacity(0.16), lineWidth: 1)
+        )
+    }
+
+    private var bottomControlDeck: some View {
+        HStack(spacing: 28) {
+            // Save crisp HD live snapshot to iPhone Photos without stopping stream
+            Button {
+                Task { await vm.captureRTSPFrame(saveToPhotos: true, openInGemini: false) }
+            } label: {
+                VStack(spacing: 5) {
+                    Image(systemName: "square.and.arrow.down")
+                        .font(.system(size: 19, weight: .semibold))
+                        .foregroundStyle(engine.hasReceivedFrame ? .white : .white.opacity(0.35))
+                        .frame(width: 50, height: 50)
+                        .background(Color.white.opacity(0.15), in: Circle())
+                    Text("存相簿")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.white.opacity(0.85))
+                }
+            }
+            .buttonStyle(.plain)
+            .disabled(!engine.hasReceivedFrame)
+
+            // Main shutter: Capture HD frame, stop hotspot to restore internet, open in Gemini!
+            Button {
+                Task { await vm.captureRTSPFrame(saveToPhotos: true, openInGemini: true) }
+            } label: {
+                VStack(spacing: 5) {
+                    ZStack {
+                        Circle()
+                            .stroke(Color.white, lineWidth: 3.5)
+                            .frame(width: 72, height: 72)
+                        Circle()
+                            .fill(engine.hasReceivedFrame ? Color.white : Color.white.opacity(0.3))
+                            .frame(width: 58, height: 58)
+                        Image(systemName: "sparkles")
+                            .font(.system(size: 22, weight: .bold))
+                            .foregroundStyle(.black)
+                    }
+                    Text("截圖問 AI")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.white)
+                }
+            }
+            .buttonStyle(.plain)
+            .disabled(!engine.hasReceivedFrame)
+
+            // Reconnect or stop hotspot cleanly to cool glasses
+            Button {
+                if engine.state == .streaming || engine.state == .connecting {
+                    vm.stopRTSPLiveStream(alsoStopHotspot: true)
+                    vm.showRTSPLivePreview = false
+                } else {
+                    localWiFiIP = BWNovatekClient.localWiFiIPv4Address()
+                    Task { await vm.startRTSPLiveStream() }
+                }
+            } label: {
+                VStack(spacing: 5) {
+                    Image(systemName: engine.state == .streaming ? "stop.fill" : "arrow.clockwise")
+                        .font(.system(size: 19, weight: .semibold))
+                        .foregroundStyle(engine.state == .streaming ? .red : .white)
+                        .frame(width: 50, height: 50)
+                        .background(Color.white.opacity(0.15), in: Circle())
+                    Text(engine.state == .streaming ? "關熱點" : "重連")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.white.opacity(0.85))
+                }
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 24)
+        .padding(.top, 14)
+        .padding(.bottom, 22)
+        .frame(maxWidth: .infinity)
+        .background(
+            LinearGradient(
+                colors: [Color.black.opacity(0.0), Color.black.opacity(0.75)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .ignoresSafeArea(edges: .bottom)
+        )
+    }
+
+    private func refreshNetworkAndAutoConnect() {
+        localWiFiIP = BWNovatekClient.localWiFiIPv4Address()
+        if isOnGlassesSubnet && (engine.state == .idle || engine.state != .streaming) {
+            if engine.state != .connecting {
+                Task { await vm.startRTSPLiveStream() }
+            }
+        }
+    }
+}
+
+private struct RTSPVideoDisplayView: UIViewRepresentable {
+    let engine: GlassesRTSPLiveEngine
+    let fillScreen: Bool
+
+    func makeUIView(context: Context) -> SampleBufferHostView {
+        let view = SampleBufferHostView()
+        view.backgroundColor = .black
+        view.displayLayer.videoGravity = fillScreen ? .resizeAspectFill : .resizeAspect
+        engine.displayLayer = view.displayLayer
+        return view
+    }
+
+    func updateUIView(_ uiView: SampleBufferHostView, context: Context) {
+        uiView.displayLayer.videoGravity = fillScreen ? .resizeAspectFill : .resizeAspect
+        if engine.displayLayer !== uiView.displayLayer {
+            engine.displayLayer = uiView.displayLayer
+        }
+    }
+
+    final class SampleBufferHostView: UIView {
+        override class var layerClass: AnyClass {
+            AVSampleBufferDisplayLayer.self
+        }
+
+        var displayLayer: AVSampleBufferDisplayLayer {
+            layer as! AVSampleBufferDisplayLayer
+        }
+    }
+}
+
