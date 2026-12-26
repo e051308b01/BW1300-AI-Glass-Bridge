@@ -868,6 +868,30 @@ private struct VoiceGeminiSheetContent: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                 Spacer()
+                Button {
+                    liveVoice.liveGoogleSearchEnabled.toggle()
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: liveVoice.liveGoogleSearchEnabled ? "globe.asia.australia.fill" : "globe")
+                            .font(.caption2)
+                        Text("搜尋")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .foregroundStyle(
+                        liveVoice.liveGoogleSearchEnabled
+                            ? (liveVoice.isConnected ? Color.secondary : Color.blue)
+                            : Color.secondary
+                    )
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .background(
+                        liveVoice.liveGoogleSearchEnabled ? Color.blue.opacity(0.14) : Color(.tertiarySystemFill),
+                        in: Capsule()
+                    )
+                }
+                .buttonStyle(.plain)
+                .disabled(liveVoice.isConnected || liveVoice.isConnecting)
+
                 Menu {
                     ForEach(GeminiLiveVoicePreset.allCases) { preset in
                         Button {

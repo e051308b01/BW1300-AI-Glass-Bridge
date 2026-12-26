@@ -118,7 +118,7 @@ private struct SettingsContent: View {
                     Toggle("照片自動存入 iPhone 相簿", isOn: $vm.autoSaveToPhotosLibrary)
                     Toggle("連上眼鏡 Wi-Fi 自動下載", isOn: $vm.autoDownloadOnWiFiDetected)
                     Toggle("提問時附帶本機 OCR 文字", isOn: $vm.attachOCRToGemini)
-                    Toggle("Google 即時搜尋（需 AI Studio 綁卡）", isOn: $vm.enableGoogleSearch)
+                    Toggle("Google 即時搜尋（查詢最新新聞／展覽／天氣）", isOn: $vm.enableGoogleSearch)
                 } header: {
                     Text("眼鏡與語音")
                 } footer: {

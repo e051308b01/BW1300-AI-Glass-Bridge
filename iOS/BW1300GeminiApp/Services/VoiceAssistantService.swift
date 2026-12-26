@@ -1000,6 +1000,204 @@ private final class LiveAudioResampler {
     }
 }
 
+/// Lock-protected 20-second Float32 ring buffer at 24 kHz with 240 ms jitter pre-buffer and click-free fading.
+/// Fed on background network receive threads and drained on CoreAudio's real-time `AVAudioSourceNode` render thread.
+private final class LivePCMPlaybackBuffer {
+    private let lock = NSLock()
+    private let capacity: Int = 24_000 * 20 // 20 seconds @ 24 kHz
+    private let prebufferSamples: Int = 5_760 // 240 ms jitter cushion @ 24 kHz
+    private var ring: [Float]
+    private var readIndex: Int = 0
+    private var writeIndex: Int = 0
+    private var count: Int = 0
+    private var isPriming: Bool = true
+    private var turnEnded: Bool = false
+    private var wasOutputting: Bool = false
+
+    init() {
+        self.ring = [Float](repeating: 0, count: capacity)
+    }
+
+    var isAudiblyPlaying: Bool {
+        lock.lock()
+        let active = (!isPriming || turnEnded) && count > 0
+        lock.unlock()
+        return active
+    }
+
+    func enqueue(pcm16LittleEndian data: Data) {
+        let sampleCount = data.count / 2
+        guard sampleCount > 0 else { return }
+
+        lock.lock()
+        turnEnded = false
+        data.withUnsafeBytes { raw in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            for i in 0..<sampleCount {
+                if count == capacity {
+                    // Drop oldest sample if 20s backlog is ever reached.
+                    readIndex = (readIndex + 1) % capacity
+                    count -= 1
+                }
+                let lo = UInt16(bytes[i * 2])
+                let hi = UInt16(bytes[i * 2 + 1])
+                let sample = Int16(bitPattern: lo | (hi << 8))
+                ring[writeIndex] = Float(sample) / 32768.0
+                writeIndex = (writeIndex + 1) % capacity
+                count += 1
+            }
+        }
+        if isPriming && count >= prebufferSamples {
+            isPriming = false
+        }
+        lock.unlock()
+    }
+
+    func markTurnEnded() {
+        lock.lock()
+        turnEnded = true
+        if count > 0 {
+            isPriming = false
+        }
+        lock.unlock()
+    }
+
+    func clear() {
+        lock.lock()
+        readIndex = 0
+        writeIndex = 0
+        count = 0
+        isPriming = true
+        turnEnded = false
+        wasOutputting = false
+        lock.unlock()
+    }
+
+    func render(into outPtr: UnsafeMutablePointer<Float>, frameCount: Int) {
+        lock.lock()
+        if (isPriming && !turnEnded) || count == 0 {
+            if count == 0 {
+                isPriming = true
+                turnEnded = false
+                wasOutputting = false
+            }
+            lock.unlock()
+            for i in 0..<frameCount {
+                outPtr[i] = 0
+            }
+            return
+        }
+
+        let fadeLen = min(48, frameCount)
+        let shouldFadeIn = !wasOutputting
+        let available = min(frameCount, count)
+        for i in 0..<available {
+            var s = ring[readIndex]
+            readIndex = (readIndex + 1) % capacity
+            if shouldFadeIn && i < fadeLen {
+                s *= Float(i) / Float(fadeLen)
+            }
+            outPtr[i] = s
+        }
+        count -= available
+
+        if available < frameCount {
+            // Soft fade-out on the tail of the drained audio to prevent any audible click/pop.
+            let tailFade = min(48, available)
+            if tailFade > 1 {
+                for k in 0..<tailFade {
+                    let idx = available - tailFade + k
+                    let gain = Float(tailFade - 1 - k) / Float(tailFade)
+                    outPtr[idx] *= gain
+                }
+            }
+            for i in available..<frameCount {
+                outPtr[i] = 0
+            }
+            isPriming = true
+            turnEnded = false
+            wasOutputting = false
+        } else {
+            wasOutputting = true
+        }
+        lock.unlock()
+    }
+}
+
+/// Thread-safe handle for sending WebSocket frames off MainActor (directly from wsQueue).
+private final class LiveTransportBox {
+    private let lock = NSLock()
+    private var wsTask: URLSessionWebSocketTask?
+    private var nwConnection: NWConnection?
+    private var readyToSendAudio = false
+
+    func setURLSessionTask(_ task: URLSessionWebSocketTask?) {
+        lock.lock()
+        wsTask = task
+        if task != nil { nwConnection = nil }
+        lock.unlock()
+    }
+
+    func setNWConnection(_ conn: NWConnection?) {
+        lock.lock()
+        nwConnection = conn
+        if conn != nil { wsTask = nil }
+        lock.unlock()
+    }
+
+    func setReadyToSendAudio(_ ready: Bool) {
+        lock.lock()
+        readyToSendAudio = ready
+        lock.unlock()
+    }
+
+    func clear() {
+        lock.lock()
+        wsTask = nil
+        nwConnection = nil
+        readyToSendAudio = false
+        lock.unlock()
+    }
+
+    func sendAudioPCM16k(_ pcm16k: Data) {
+        lock.lock()
+        let allowed = readyToSendAudio
+        let task = wsTask
+        let conn = nwConnection
+        lock.unlock()
+        guard allowed, (task != nil || conn != nil) else { return }
+
+        let payload: [String: Any] = [
+            "realtimeInput": [
+                "audio": [
+                    "mimeType": "audio/pcm;rate=16000",
+                    "data": pcm16k.base64EncodedString()
+                ]
+            ]
+        ]
+        sendJSON(payload, task: task, conn: conn)
+    }
+
+    func sendJSONObject(_ object: [String: Any]) {
+        lock.lock()
+        let task = wsTask
+        let conn = nwConnection
+        lock.unlock()
+        sendJSON(object, task: task, conn: conn)
+    }
+
+    private func sendJSON(_ object: [String: Any], task: URLSessionWebSocketTask?, conn: NWConnection?) {
+        guard let data = try? JSONSerialization.data(withJSONObject: object) else { return }
+        if let task, let jsonString = String(data: data, encoding: .utf8) {
+            task.send(.string(jsonString)) { _ in }
+        } else if let conn {
+            let meta = NWProtocolWebSocket.Metadata(opcode: .text)
+            let context = NWConnection.ContentContext(identifier: "liveJSON", metadata: [meta])
+            conn.send(content: data, contentContext: context, isComplete: true, completion: .contentProcessed { _ in })
+        }
+    }
+}
+
 private final class LiveURLSessionDelegate: NSObject, URLSessionWebSocketDelegate {
     var onOpen: (() -> Void)?
     var onClose: ((URLSessionWebSocketTask.CloseCode, Data?) -> Void)?
@@ -1029,8 +1227,21 @@ private final class LiveURLSessionDelegate: NSObject, URLSessionWebSocketDelegat
     }
 }
 
+/// Parsed lightweight UI events extracted off MainActor from incoming Gemini Live JSON messages.
+private struct LiveServerParsedEvent {
+    var isSetupComplete = false
+    var resumptionHandle: String?
+    var isGoAway = false
+    var isInterrupted = false
+    var isTurnComplete = false
+    var inputTranscriptChunk: String?
+    var outputTranscriptChunk: String?
+    var receivedAudio = false
+}
+
 /// Real-time full-duplex audio conversation engine backed by Google Gemini Live API (`BidiGenerateContent` WebSocket).
-/// Uses standard `URLSessionWebSocketTask` on normal Wi-Fi/5G and `NWConnection` (.cellular) when on glasses Wi-Fi.
+/// Uses standard `URLSessionWebSocketTask` on normal Wi-Fi/5G and `NWConnection` (.cellular) when on glasses Wi-Fi,
+/// with a real-time `AVAudioSourceNode` 240ms jitter ring buffer for click-free, stutter-free playback.
 @MainActor
 final class GeminiLiveVoiceEngine: ObservableObject {
     static let defaultModel = "gemini-live-1"
@@ -1049,14 +1260,21 @@ final class GeminiLiveVoiceEngine: ObservableObject {
             UserDefaults.standard.set(selectedVoice.rawValue, forKey: "bw1300.ios.liveVoicePreset")
         }
     }
+    /// Enabled by default because `gemini-live-1` supports Grounding with Google Search on Free & Paid tiers.
+    @Published var liveGoogleSearchEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(liveGoogleSearchEnabled, forKey: "bw1300.ios.liveGoogleSearchEnabled")
+        }
+    }
 
     /// Invoked whenever a Live turn completes (or is interrupted) so transcripts are saved into voice chat history.
     var onCompleteTurn: (@MainActor (_ userText: String, _ modelText: String) -> Void)?
 
     private let wsQueue = DispatchQueue(label: "bw1300.gemini.live.ws", qos: .userInitiated)
     private let audioEngine = AVAudioEngine()
-    private let playerNode = AVAudioPlayerNode()
     private let resampler = LiveAudioResampler()
+    private let playbackBuffer = LivePCMPlaybackBuffer()
+    private let transportBox = LiveTransportBox()
     private let playbackFormat24k = AVAudioFormat(
         commonFormat: .pcmFormatFloat32,
         sampleRate: 24_000,
@@ -1064,19 +1282,20 @@ final class GeminiLiveVoiceEngine: ObservableObject {
         interleaved: false
     )!
 
+    private var sourceNode: AVAudioSourceNode?
     private var urlSession: URLSession?
     private var urlSessionDelegate: LiveURLSessionDelegate?
     private var wsTask: URLSessionWebSocketTask?
     private var nwConnection: NWConnection?
     private var sessionID: Int = 0
     private var setupCompleted = false
-    private var audioGraphAttached = false
     private var audioSessionActive = false
-    private var pendingPlaybackBuffers = 0
     private var resumptionHandle: String?
     private var reconnectAttempts = 0
+    private var didFallbackWithoutSearch = false
     private var routeRebuildTask: Task<Void, Never>?
     private var setupTimeoutTask: Task<Void, Never>?
+    private var speakingMonitorTask: Task<Void, Never>?
     private var routeObserver: NSObjectProtocol?
     private var lastLevelUpdateAt: TimeInterval = 0
 
@@ -1087,8 +1306,10 @@ final class GeminiLiveVoiceEngine: ObservableObject {
     private var activeEnableGoogleSearch = true
 
     init() {
-        let saved = UserDefaults.standard.string(forKey: "bw1300.ios.liveVoicePreset")
-        self.selectedVoice = saved.flatMap(GeminiLiveVoicePreset.init(rawValue:)) ?? .aoede
+        let d = UserDefaults.standard
+        let savedVoice = d.string(forKey: "bw1300.ios.liveVoicePreset")
+        self.selectedVoice = savedVoice.flatMap(GeminiLiveVoicePreset.init(rawValue:)) ?? .aoede
+        self.liveGoogleSearchEnabled = d.object(forKey: "bw1300.ios.liveGoogleSearchEnabled") as? Bool ?? true
         routeObserver = NotificationCenter.default.addObserver(
             forName: AVAudioSession.routeChangeNotification,
             object: nil,
@@ -1114,7 +1335,7 @@ final class GeminiLiveVoiceEngine: ObservableObject {
         model: String = GeminiLiveVoiceEngine.defaultModel,
         systemPrompt: String,
         preferCellular: Bool,
-        enableGoogleSearch: Bool = true
+        enableGoogleSearch: Bool? = nil
     ) async {
         guard !isConnecting, !isConnected else { return }
 
@@ -1142,8 +1363,9 @@ final class GeminiLiveVoiceEngine: ObservableObject {
             : model.trimmingCharacters(in: .whitespacesAndNewlines)
         activeSystemPrompt = systemPrompt
         activePreferCellular = preferCellular
-        activeEnableGoogleSearch = enableGoogleSearch
+        activeEnableGoogleSearch = enableGoogleSearch ?? liveGoogleSearchEnabled
         reconnectAttempts = 0
+        didFallbackWithoutSearch = false
 
         await openConnection(resumingWith: resumptionHandle, forceStandardSession: false)
     }
@@ -1154,10 +1376,13 @@ final class GeminiLiveVoiceEngine: ObservableObject {
         setupTimeoutTask = nil
         routeRebuildTask?.cancel()
         routeRebuildTask = nil
+        speakingMonitorTask?.cancel()
+        speakingMonitorTask = nil
 
         flushPendingTranscripts()
 
         resampler.reset()
+        playbackBuffer.clear()
         teardownAudioEngine(deactivateSession: true)
         closeActiveTransport()
 
@@ -1167,7 +1392,6 @@ final class GeminiLiveVoiceEngine: ObservableObject {
         isModelSpeaking = false
         isMicMuted = false
         micLevel = 0
-        pendingPlaybackBuffers = 0
 
         if userInitiated {
             statusText = "已結束即時對話，點擊下方按鈕可隨時再開始"
@@ -1190,14 +1414,8 @@ final class GeminiLiveVoiceEngine: ObservableObject {
     }
 
     func interruptModelPlayback() {
-        pendingPlaybackBuffers = 0
+        playbackBuffer.clear()
         isModelSpeaking = false
-        if playerNode.isPlaying {
-            playerNode.stop()
-        }
-        if audioEngine.isRunning {
-            playerNode.play()
-        }
     }
 
     func sendText(_ text: String) {
@@ -1213,7 +1431,9 @@ final class GeminiLiveVoiceEngine: ObservableObject {
                 "text": trimmed
             ]
         ]
-        sendJSON(payload)
+        wsQueue.async { [transportBox] in
+            transportBox.sendJSONObject(payload)
+        }
     }
 
     func resetSessionMemory() {
@@ -1231,7 +1451,6 @@ final class GeminiLiveVoiceEngine: ObservableObject {
         isConnecting = true
         statusText = handle == nil ? "正在連線 Gemini Live..." : "正在無縫續接 Gemini Live..."
 
-        // Configure audio session off MainActor first so it's ready as soon as setupComplete arrives.
         do {
             try await configureVoiceChatAudioSessionAsync(fallbackSpeakerOnly: false)
         } catch {
@@ -1314,12 +1533,14 @@ final class GeminiLiveVoiceEngine: ObservableObject {
         self.urlSessionDelegate = delegate
         self.urlSession = session
         self.wsTask = task
+        self.transportBox.setURLSessionTask(task)
 
         task.resume()
         receiveNextURLSessionMessage(on: task, sid: sid)
     }
 
     private func receiveNextURLSessionMessage(on task: URLSessionWebSocketTask, sid: Int) {
+        let localPlayback = playbackBuffer
         task.receive { [weak self] result in
             guard let self else { return }
             switch result {
@@ -1333,10 +1554,14 @@ final class GeminiLiveVoiceEngine: ObservableObject {
                 @unknown default:
                     payloadData = nil
                 }
+
+                // Decode JSON & enqueue 24kHz PCM directly on this background thread (ZERO MainActor audio lag!).
+                let event = payloadData.flatMap { Self.parseAndEnqueueOffMain($0, playbackBuffer: localPlayback) }
+
                 Task { @MainActor [weak self] in
                     guard let self, self.sessionID == sid, self.wsTask === task else { return }
-                    if let payloadData, !payloadData.isEmpty {
-                        self.handleServerJSON(payloadData, sid: sid)
+                    if let event {
+                        self.applyParsedServerEvent(event, sid: sid)
                     }
                     if self.sessionID == sid, self.wsTask === task {
                         self.receiveNextURLSessionMessage(on: task, sid: sid)
@@ -1347,7 +1572,6 @@ final class GeminiLiveVoiceEngine: ObservableObject {
                     guard let self, self.sessionID == sid, self.wsTask === task else { return }
                     let nsErr = error as NSError
                     if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled { return }
-                    // Give delegate's didCloseWith a tiny moment to surface the exact server close reason if present.
                     try? await Task.sleep(nanoseconds: 120_000_000)
                     guard self.sessionID == sid, self.wsTask === task else { return }
                     self.handleConnectionFailure(
@@ -1373,6 +1597,7 @@ final class GeminiLiveVoiceEngine: ObservableObject {
 
         let conn = NWConnection(to: .url(url), using: params)
         self.nwConnection = conn
+        self.transportBox.setNWConnection(conn)
 
         conn.stateUpdateHandler = { [weak self] state in
             Task { @MainActor [weak self] in
@@ -1383,7 +1608,6 @@ final class GeminiLiveVoiceEngine: ObservableObject {
                     self.sendSetupMessage(resumptionHandle: handle)
                     self.receiveNextNWMessage(on: conn, sid: sid)
                 case .waiting:
-                    // Cellular unavailable or blocked -> fall back immediately to standard URLSession WebSocket!
                     self.statusText = "行動通道不可用，自動改用系統網路連線..."
                     self.openStandardURLSessionWebSocket(url: url, sid: sid, handle: handle)
                 case .failed:
@@ -1444,10 +1668,14 @@ final class GeminiLiveVoiceEngine: ObservableObject {
                 ["googleSearch": [String: Any]()]
             ]
         }
-        sendJSON(["setup": setupBody])
+        let payload: [String: Any] = ["setup": setupBody]
+        wsQueue.async { [transportBox] in
+            transportBox.sendJSONObject(payload)
+        }
     }
 
     private func receiveNextNWMessage(on conn: NWConnection, sid: Int) {
+        let localPlayback = playbackBuffer
         conn.receiveMessage { [weak self] data, context, _, error in
             guard let self else { return }
             if let error {
@@ -1473,40 +1701,109 @@ final class GeminiLiveVoiceEngine: ObservableObject {
                 return
             }
 
-            if let data, !data.isEmpty,
-               (wsMeta == nil || wsMeta?.opcode == .text || wsMeta?.opcode == .binary) {
-                Task { @MainActor in
-                    guard self.sessionID == sid else { return }
-                    self.handleServerJSON(data, sid: sid)
-                }
-            }
+            let event: LiveServerParsedEvent? = {
+                guard let data, !data.isEmpty,
+                      (wsMeta == nil || wsMeta?.opcode == .text || wsMeta?.opcode == .binary) else { return nil }
+                return Self.parseAndEnqueueOffMain(data, playbackBuffer: localPlayback)
+            }()
 
             Task { @MainActor in
                 guard self.sessionID == sid, self.nwConnection === conn else { return }
-                self.receiveNextNWMessage(on: conn, sid: sid)
+                if let event {
+                    self.applyParsedServerEvent(event, sid: sid)
+                }
+                if self.sessionID == sid, self.nwConnection === conn {
+                    self.receiveNextNWMessage(on: conn, sid: sid)
+                }
             }
         }
     }
 
-    private func handleServerJSON(_ data: Data, sid: Int) {
+    /// Runs completely off MainActor so large Base64 PCM frames never block SwiftUI or audio scheduling.
+    private nonisolated static func parseAndEnqueueOffMain(
+        _ data: Data,
+        playbackBuffer: LivePCMPlaybackBuffer
+    ) -> LiveServerParsedEvent? {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            return
+            return nil
         }
 
+        var event = LiveServerParsedEvent()
+
         if root["setupComplete"] != nil {
+            event.isSetupComplete = true
+            return event
+        }
+
+        if let update = root["sessionResumptionUpdate"] as? [String: Any],
+           let resumable = update["resumable"] as? Bool, resumable,
+           let newHandle = update["newHandle"] as? String, !newHandle.isEmpty {
+            event.resumptionHandle = newHandle
+        }
+
+        if root["goAway"] != nil {
+            event.isGoAway = true
+        }
+
+        if let serverContent = root["serverContent"] as? [String: Any] {
+            if let interrupted = serverContent["interrupted"] as? Bool, interrupted {
+                playbackBuffer.clear()
+                event.isInterrupted = true
+            }
+
+            if let inputTrans = serverContent["inputTranscription"] as? [String: Any],
+               let chunk = inputTrans["text"] as? String, !chunk.isEmpty {
+                event.inputTranscriptChunk = chunk
+            }
+
+            if let outputTrans = serverContent["outputTranscription"] as? [String: Any],
+               let chunk = outputTrans["text"] as? String, !chunk.isEmpty {
+                event.outputTranscriptChunk = chunk
+            }
+
+            if let modelTurn = serverContent["modelTurn"] as? [String: Any],
+               let parts = modelTurn["parts"] as? [[String: Any]] {
+                for part in parts {
+                    if let inlineData = part["inlineData"] as? [String: Any],
+                       let mime = inlineData["mimeType"] as? String,
+                       mime.lowercased().hasPrefix("audio/"),
+                       let b64 = inlineData["data"] as? String,
+                       let pcmData = Data(base64Encoded: b64) {
+                        playbackBuffer.enqueue(pcm16LittleEndian: pcmData)
+                        event.receivedAudio = true
+                    }
+                }
+            }
+
+            let turnDone = (serverContent["turnComplete"] as? Bool) == true
+            let genDone = (serverContent["generationComplete"] as? Bool) == true
+            if turnDone || genDone {
+                playbackBuffer.markTurnEnded()
+            }
+            if turnDone {
+                event.isTurnComplete = true
+            }
+        }
+
+        return event
+    }
+
+    private func applyParsedServerEvent(_ event: LiveServerParsedEvent, sid: Int) {
+        if event.isSetupComplete {
             setupTimeoutTask?.cancel()
             setupTimeoutTask = nil
             setupCompleted = true
             isConnecting = false
             isConnected = true
             reconnectAttempts = 0
+            transportBox.setReadyToSendAudio(true)
             do {
                 try startAudioEngineGraph()
                 resampler.setMuted(isMicMuted)
                 resampler.setSendingEnabled(true)
+                startSpeakingStateMonitor(sid: sid)
                 statusText = activeEnableGoogleSearch ? "已連線・Google 搜尋已開啟" : "已連線・可直接說話"
             } catch {
-                // Retry once with speaker-only `.voiceChat` if Bluetooth route failed (`1852797029`).
                 Task { @MainActor [weak self] in
                     guard let self, self.sessionID == sid else { return }
                     do {
@@ -1515,7 +1812,10 @@ final class GeminiLiveVoiceEngine: ObservableObject {
                         try self.startAudioEngineGraph()
                         self.resampler.setMuted(self.isMicMuted)
                         self.resampler.setSendingEnabled(true)
-                        self.statusText = "已連線（手機揚聲器）・直接開口說話"
+                        self.startSpeakingStateMonitor(sid: sid)
+                        self.statusText = self.activeEnableGoogleSearch
+                            ? "已連線（揚聲器）・含搜尋"
+                            : "已連線（揚聲器）・可直接說話"
                     } catch {
                         self.handleConnectionFailure(
                             sid: sid,
@@ -1528,54 +1828,65 @@ final class GeminiLiveVoiceEngine: ObservableObject {
             return
         }
 
-        if let update = root["sessionResumptionUpdate"] as? [String: Any],
-           let resumable = update["resumable"] as? Bool, resumable,
-           let newHandle = update["newHandle"] as? String, !newHandle.isEmpty {
-            resumptionHandle = newHandle
+        if let handle = event.resumptionHandle {
+            resumptionHandle = handle
         }
 
-        if root["goAway"] != nil {
+        if event.isGoAway {
             statusText = "連線即將刷新，自動續接中..."
             attemptAutoResume(sid: sid)
             return
         }
 
-        if let serverContent = root["serverContent"] as? [String: Any] {
-            if let interrupted = serverContent["interrupted"] as? Bool, interrupted {
-                interruptModelPlayback()
-                flushPendingTranscripts()
-            }
+        if event.isInterrupted {
+            isModelSpeaking = false
+            flushPendingTranscripts()
+        }
 
-            if let inputTrans = serverContent["inputTranscription"] as? [String: Any],
-               let chunk = inputTrans["text"] as? String, !chunk.isEmpty {
-                liveUserTranscript += chunk
-            }
+        if let chunk = event.inputTranscriptChunk {
+            liveUserTranscript += chunk
+        }
 
-            if let outputTrans = serverContent["outputTranscription"] as? [String: Any],
-               let chunk = outputTrans["text"] as? String, !chunk.isEmpty {
-                liveModelTranscript += chunk
-            }
+        if let chunk = event.outputTranscriptChunk {
+            liveModelTranscript += chunk
+        }
 
-            if let modelTurn = serverContent["modelTurn"] as? [String: Any],
-               let parts = modelTurn["parts"] as? [[String: Any]] {
-                for part in parts {
-                    if let inlineData = part["inlineData"] as? [String: Any],
-                       let mime = inlineData["mimeType"] as? String,
-                       mime.lowercased().hasPrefix("audio/"),
-                       let b64 = inlineData["data"] as? String,
-                       let pcmData = Data(base64Encoded: b64) {
-                        schedulePCM24kPlayback(pcmData)
-                    }
+        if event.receivedAudio && !isModelSpeaking {
+            isModelSpeaking = true
+        }
+
+        if event.isTurnComplete {
+            flushPendingTranscripts()
+        }
+    }
+
+    private func startSpeakingStateMonitor(sid: Int) {
+        speakingMonitorTask?.cancel()
+        speakingMonitorTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 120_000_000)
+                guard !Task.isCancelled, let self, self.sessionID == sid, self.isConnected else { break }
+                let playing = self.playbackBuffer.isAudiblyPlaying
+                if self.isModelSpeaking != playing {
+                    self.isModelSpeaking = playing
                 }
-            }
-
-            if let turnComplete = serverContent["turnComplete"] as? Bool, turnComplete {
-                flushPendingTranscripts()
             }
         }
     }
 
     private func handleServerClose(sid: Int, codeDesc: String, reason: String) {
+        // If setup was rejected while Google Search was enabled, automatically retry once without Search!
+        if !setupCompleted && activeEnableGoogleSearch && !didFallbackWithoutSearch {
+            didFallbackWithoutSearch = true
+            activeEnableGoogleSearch = false
+            statusText = "此金鑰不支援即時搜尋，自動改用純對話模式連線..."
+            Task { @MainActor [weak self] in
+                guard let self, self.sessionID == sid else { return }
+                await self.openConnection(resumingWith: nil, forceStandardSession: false)
+            }
+            return
+        }
+
         let lower = reason.lowercased()
         let friendly: String
         if lower.contains("inactivity") {
@@ -1638,31 +1949,9 @@ final class GeminiLiveVoiceEngine: ObservableObject {
         }
     }
 
-    private func sendAudioChunk(_ pcm16k: Data) {
-        guard setupCompleted else { return }
-        let payload: [String: Any] = [
-            "realtimeInput": [
-                "audio": [
-                    "mimeType": "audio/pcm;rate=16000",
-                    "data": pcm16k.base64EncodedString()
-                ]
-            ]
-        ]
-        sendJSON(payload)
-    }
-
-    private func sendJSON(_ object: [String: Any]) {
-        guard let data = try? JSONSerialization.data(withJSONObject: object) else { return }
-        if let task = wsTask, let jsonString = String(data: data, encoding: .utf8) {
-            task.send(.string(jsonString)) { _ in }
-        } else if let conn = nwConnection {
-            let meta = NWProtocolWebSocket.Metadata(opcode: .text)
-            let context = NWConnection.ContentContext(identifier: "liveJSON", metadata: [meta])
-            conn.send(content: data, contentContext: context, isComplete: true, completion: .contentProcessed { _ in })
-        }
-    }
-
     private func closeActiveTransport() {
+        transportBox.clear()
+
         if let task = wsTask {
             wsTask = nil
             task.cancel(with: .normalClosure, reason: nil)
@@ -1708,7 +1997,7 @@ final class GeminiLiveVoiceEngine: ObservableObject {
         }
     }
 
-    // MARK: - Full-Duplex Audio Engine (16kHz Mic Tap + 24kHz PlayerNode)
+    // MARK: - Full-Duplex Audio Engine (16kHz Mic Tap + Real-Time 24kHz AVAudioSourceNode Ring Buffer)
 
     private func configureVoiceChatAudioSessionAsync(fallbackSpeakerOnly: Bool) async throws {
         try await Task.detached(priority: .userInitiated) {
@@ -1717,10 +2006,8 @@ final class GeminiLiveVoiceEngine: ObservableObject {
             let options: AVAudioSession.CategoryOptions = fallbackSpeakerOnly
                 ? [.defaultToSpeaker]
                 : [.allowBluetooth, .allowBluetoothA2DP, .defaultToSpeaker]
-            // `.voiceChat` enables Apple's hardware Acoustic Echo Cancellation (AEC) so speaker audio doesn't self-interrupt.
+            // `.voiceChat` enables hardware AEC while letting AirPods/iPhone keep their native Bluetooth cadence.
             try session.setCategory(.playAndRecord, mode: .voiceChat, options: options)
-            try? session.setPreferredSampleRate(24_000)
-            try? session.setPreferredIOBufferDuration(0.02)
             try session.setActive(true)
         }.value
         audioSessionActive = true
@@ -1731,18 +2018,31 @@ final class GeminiLiveVoiceEngine: ObservableObject {
             audioEngine.stop()
         }
         audioEngine.inputNode.removeTap(onBus: 0)
-        if playerNode.isPlaying {
-            playerNode.stop()
-        }
-        if audioGraphAttached {
-            audioEngine.detach(playerNode)
-            audioGraphAttached = false
+        if let oldSource = sourceNode {
+            audioEngine.detach(oldSource)
+            sourceNode = nil
         }
         audioEngine.reset()
 
-        audioEngine.attach(playerNode)
-        audioEngine.connect(playerNode, to: audioEngine.mainMixerNode, format: playbackFormat24k)
-        audioGraphAttached = true
+        let localPlayback = playbackBuffer
+        let renderSource = AVAudioSourceNode(format: playbackFormat24k) { _, _, frameCount, audioBufferList -> OSStatus in
+            let ablPointer = UnsafeMutableAudioBufferListPointer(audioBufferList)
+            guard let first = ablPointer.first, let mData = first.mData else { return noErr }
+            let outPtr = mData.assumingMemoryBound(to: Float.self)
+            let frames = Int(frameCount)
+            localPlayback.render(into: outPtr, frameCount: frames)
+            if ablPointer.count > 1 {
+                for idx in 1..<ablPointer.count {
+                    if let otherData = ablPointer[idx].mData {
+                        otherData.copyMemory(from: mData, byteCount: frames * MemoryLayout<Float>.size)
+                    }
+                }
+            }
+            return noErr
+        }
+        sourceNode = renderSource
+        audioEngine.attach(renderSource)
+        audioEngine.connect(renderSource, to: audioEngine.mainMixerNode, format: playbackFormat24k)
 
         let inputNode = audioEngine.inputNode
         let inputFormat = inputNode.outputFormat(forBus: 0)
@@ -1756,25 +2056,23 @@ final class GeminiLiveVoiceEngine: ObservableObject {
 
         resampler.configure(from: inputFormat)
         let localResampler = resampler
+        let localTransport = transportBox
+        let localWSQueue = wsQueue
         let sid = sessionID
 
         inputNode.installTap(onBus: 0, bufferSize: 2048, format: inputFormat) { [weak self] buffer, _ in
             let (chunk, level) = localResampler.process(buffer: buffer)
+            // Send audio chunk directly on wsQueue (NEVER blocking MainActor!).
             if let chunk {
-                Task { @MainActor [weak self] in
-                    guard let self, self.sessionID == sid, self.isConnected else { return }
-                    self.sendAudioChunk(chunk)
-                    let now = Date().timeIntervalSinceReferenceDate
-                    if now - self.lastLevelUpdateAt > 0.08 {
-                        self.lastLevelUpdateAt = now
-                        self.micLevel = level
-                    }
+                localWSQueue.async {
+                    localTransport.sendAudioPCM16k(chunk)
                 }
-            } else if level > 0.01 {
+            }
+            if level > 0.01 || chunk != nil {
                 Task { @MainActor [weak self] in
                     guard let self, self.sessionID == sid, self.isConnected else { return }
                     let now = Date().timeIntervalSinceReferenceDate
-                    if now - self.lastLevelUpdateAt > 0.08 {
+                    if now - self.lastLevelUpdateAt > 0.12 {
                         self.lastLevelUpdateAt = now
                         self.micLevel = level
                     }
@@ -1784,20 +2082,16 @@ final class GeminiLiveVoiceEngine: ObservableObject {
 
         audioEngine.prepare()
         try audioEngine.start()
-        playerNode.play()
     }
 
     private func teardownAudioEngine(deactivateSession: Bool) {
-        if playerNode.isPlaying {
-            playerNode.stop()
-        }
         if audioEngine.isRunning {
             audioEngine.stop()
         }
         audioEngine.inputNode.removeTap(onBus: 0)
-        if audioGraphAttached {
-            audioEngine.detach(playerNode)
-            audioGraphAttached = false
+        if let oldSource = sourceNode {
+            audioEngine.detach(oldSource)
+            sourceNode = nil
         }
         audioEngine.reset()
 
@@ -1805,45 +2099,6 @@ final class GeminiLiveVoiceEngine: ObservableObject {
             audioSessionActive = false
             Task.detached(priority: .utility) {
                 try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-            }
-        }
-    }
-
-    private func schedulePCM24kPlayback(_ pcm16Data: Data) {
-        let sampleCount = pcm16Data.count / 2
-        guard sampleCount > 0, audioEngine.isRunning else { return }
-        guard let buffer = AVAudioPCMBuffer(
-            pcmFormat: playbackFormat24k,
-            frameCapacity: AVAudioFrameCount(sampleCount)
-        ), let floatChannel = buffer.floatChannelData?[0] else {
-            return
-        }
-
-        buffer.frameLength = AVAudioFrameCount(sampleCount)
-        pcm16Data.withUnsafeBytes { raw in
-            let bytes = raw.bindMemory(to: UInt8.self)
-            for i in 0..<sampleCount {
-                let lo = UInt16(bytes[i * 2])
-                let hi = UInt16(bytes[i * 2 + 1])
-                let sample = Int16(bitPattern: lo | (hi << 8))
-                floatChannel[i] = Float(sample) / 32768.0
-            }
-        }
-
-        if !playerNode.isPlaying {
-            playerNode.play()
-        }
-        pendingPlaybackBuffers += 1
-        isModelSpeaking = true
-
-        let sid = sessionID
-        playerNode.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self, self.sessionID == sid else { return }
-                self.pendingPlaybackBuffers = max(0, self.pendingPlaybackBuffers - 1)
-                if self.pendingPlaybackBuffers == 0 {
-                    self.isModelSpeaking = false
-                }
             }
         }
     }
