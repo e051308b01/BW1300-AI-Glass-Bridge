@@ -281,9 +281,11 @@ final class VoiceAssistantService: NSObject, ObservableObject {
         stopListening()
         stopSpeaking()
         if routeMode != .none {
-            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            routeMode = .none
+            Task.detached(priority: .utility) {
+                try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            }
         }
-        routeMode = .none
     }
 
     private func requestSpeechAuth() async -> Bool {
@@ -431,16 +433,18 @@ enum InterpreterSpeechRate: String, CaseIterable, Identifiable, Codable, Sendabl
 }
 
 /// Continuous live speech listener + non-blocking earphone TTS queue for simultaneous interpretation.
-/// By default uses split-route audio: iPhone mic captures ambient/TV/interlocutor speech cleanly,
-/// while translated speech plays privately into BW1300 glasses speakers over stereo A2DP (no HFP beeps).
+/// Uses far-field `.videoRecording` phone mic tuning (optimized for TV / room / interlocutor speech),
+/// off-main-thread AVAudioSession activation (zero UI freeze!), and a zero-gap streaming delta cursor
+/// so Japanese / Korean / English sentences commit rapidly without restarting `SFSpeechRecognitionTask`.
 @MainActor
 final class LiveInterpreterEngine: NSObject, ObservableObject {
     @Published var isRunning = false
+    @Published var isStarting = false
     @Published var isSpeaking = false
     @Published var livePartialText = ""
     @Published var statusText = "點擊下方 ▶ 開始同聲傳譯"
-    /// True (Recommended): iPhone mic input + BW1300 A2DP stereo output (zero HFP chimes & zero echo).
-    /// False: BW1300 Bluetooth mic input + glasses speaker output (useful when speaking directly into glasses).
+    /// True (Recommended): Far-field iPhone mic (TV/room) + BW1300 A2DP stereo output (zero HFP beeps).
+    /// False: BW1300 Bluetooth mic input + glasses speaker output.
     @Published var usePhoneMicWithGlassesA2DP = true
     @Published var speechRate: InterpreterSpeechRate = .normal
 
@@ -460,6 +464,8 @@ final class LiveInterpreterEngine: NSObject, ObservableObject {
     private var recoveryRestartTask: Task<Void, Never>?
 
     private var cycleID: Int = 0
+    private var latestFullTranscript: String = ""
+    private var committedCharCount: Int = 0
     private var consecutiveErrors: Int = 0
     private var audioSessionConfigured = false
     private var pendingSpeechQueue: [(text: String, voiceCode: String)] = []
@@ -470,16 +476,28 @@ final class LiveInterpreterEngine: NSObject, ObservableObject {
     }
 
     func start(sourceLanguage: InterpreterLanguage) async throws {
+        guard !isStarting else { return }
+        isStarting = true
+        statusText = "正在啟動\(sourceLanguage.displayName)收音..."
+        defer { isStarting = false }
+
         stop(deactivateAudioSession: false)
 
         let speechAllowed = await requestSpeechAuth()
-        guard speechAllowed else { throw VoiceAssistantError.speechPermissionDenied }
+        guard speechAllowed else {
+            statusText = "需要語音辨識權限"
+            throw VoiceAssistantError.speechPermissionDenied
+        }
 
         let micAllowed = await AVAudioApplication.requestRecordPermission()
-        guard micAllowed else { throw VoiceAssistantError.micPermissionDenied }
+        guard micAllowed else {
+            statusText = "需要麥克風權限"
+            throw VoiceAssistantError.micPermissionDenied
+        }
 
         guard let recognizer = SFSpeechRecognizer(locale: Locale(identifier: sourceLanguage.speechLocale)),
               recognizer.isAvailable else {
+            statusText = "\(sourceLanguage.displayName)語音辨識引擎暫時不可用"
             throw NSError(
                 domain: "BW1300LiveInterpreter",
                 code: 1,
@@ -487,26 +505,48 @@ final class LiveInterpreterEngine: NSObject, ObservableObject {
             )
         }
 
-        try configureLiveAudioSession()
+        // Configure AVAudioSession OFF MainActor so UI never freezes during Bluetooth route negotiation!
+        let useFarFieldPhoneMic = usePhoneMicWithGlassesA2DP
+        try await configureLiveAudioSessionAsync(useFarFieldPhoneMic: useFarFieldPhoneMic, fallbackSpeakerOnly: false)
 
-        let inputNode = audioEngine.inputNode
-        let format = inputNode.outputFormat(forBus: 0)
-        inputNode.removeTap(onBus: 0)
-        let router = bufferRouter
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
-            router.append(buffer)
+        func attachTapAndStartEngine() throws {
+            if audioEngine.isRunning {
+                audioEngine.stop()
+            }
+            audioEngine.inputNode.removeTap(onBus: 0)
+            audioEngine.reset()
+
+            let inputNode = audioEngine.inputNode
+            let format = inputNode.outputFormat(forBus: 0)
+            guard format.sampleRate > 0, format.channelCount > 0 else {
+                throw VoiceAssistantError.recognizerUnavailable
+            }
+            let router = bufferRouter
+            inputNode.installTap(onBus: 0, bufferSize: 2048, format: format) { buffer, _ in
+                router.append(buffer)
+            }
+            audioEngine.prepare()
+            try audioEngine.start()
         }
 
-        audioEngine.prepare()
-        try audioEngine.start()
+        do {
+            try attachTapAndStartEngine()
+        } catch {
+            // Safe fallback if Bluetooth A2DP + PlayAndRecord fails (`1852797029 / 'nope'`):
+            // retry cleanly with pure far-field `.videoRecording` + `.defaultToSpeaker`!
+            try await configureLiveAudioSessionAsync(useFarFieldPhoneMic: true, fallbackSpeakerOnly: true)
+            try attachTapAndStartEngine()
+        }
 
         activeLanguage = sourceLanguage
         activeRecognizer = recognizer
         consecutiveErrors = 0
+        latestFullTranscript = ""
+        committedCharCount = 0
         isRunning = true
         livePartialText = ""
         statusText = usePhoneMicWithGlassesA2DP
-            ? "聆聽\(sourceLanguage.displayName)中（手機收音 → 眼鏡耳機）"
+            ? "聆聽\(sourceLanguage.displayName)中（遠距電視收音 → 眼鏡耳機）"
             : "聆聽\(sourceLanguage.displayName)中（眼鏡麥克風收音）"
 
         beginRecognitionCycle()
@@ -534,14 +574,18 @@ final class LiveInterpreterEngine: NSObject, ObservableObject {
         audioEngine.inputNode.removeTap(onBus: 0)
         audioEngine.reset()
 
+        latestFullTranscript = ""
+        committedCharCount = 0
         livePartialText = ""
         statusText = "已暫停，點擊 ▶ 繼續同聲傳譯"
 
         if deactivateAudioSession {
             stopSpeaking()
             if audioSessionConfigured {
-                try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
                 audioSessionConfigured = false
+                Task.detached(priority: .utility) {
+                    try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+                }
             }
         }
     }
@@ -552,13 +596,13 @@ final class LiveInterpreterEngine: NSObject, ObservableObject {
         guard !cleaned.isEmpty else { return }
 
         if !audioSessionConfigured {
-            try? configurePlaybackOnlyAudioSession()
+            configurePlaybackOnlyAudioSessionAsync()
         }
 
         if isSpeaking || synthesizer.isSpeaking {
             pendingSpeechQueue.append((text: cleaned, voiceCode: language.ttsVoiceCode))
-            // Keep at most 3 queued sentences so playback never falls minutes behind fast dialogue.
-            while pendingSpeechQueue.count > 3 {
+            // Keep at most 2 queued sentences so fast TV dialogue never falls far behind.
+            while pendingSpeechQueue.count > 2 {
                 pendingSpeechQueue.removeFirst()
             }
         } else {
@@ -572,7 +616,7 @@ final class LiveInterpreterEngine: NSObject, ObservableObject {
         guard !cleaned.isEmpty else { return }
         stopSpeaking()
         if !audioSessionConfigured {
-            try? configurePlaybackOnlyAudioSession()
+            configurePlaybackOnlyAudioSessionAsync()
         }
         speakImmediately(cleaned, voiceCode: language.ttsVoiceCode)
     }
@@ -585,7 +629,7 @@ final class LiveInterpreterEngine: NSObject, ObservableObject {
         isSpeaking = false
     }
 
-    // MARK: - Rolling Recognition Cycle
+    // MARK: - Zero-Gap Streaming Recognition Cycle (Delta Cursor — No Per-Sentence Restart!)
 
     private func beginRecognitionCycle() {
         guard isRunning, let recognizer = activeRecognizer else { return }
@@ -603,9 +647,13 @@ final class LiveInterpreterEngine: NSObject, ObservableObject {
 
         cycleID += 1
         let myCycle = cycleID
+        latestFullTranscript = ""
+        committedCharCount = 0
 
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
+        request.taskHint = .dictation
+        request.addsPunctuation = true
         recognitionRequest = request
         bufferRouter.setRequest(request)
 
@@ -613,7 +661,7 @@ final class LiveInterpreterEngine: NSObject, ObservableObject {
         maxCycleTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 48_000_000_000)
             guard let self = self, !Task.isCancelled, self.isRunning, self.cycleID == myCycle else { return }
-            self.commitAndRollover(cycle: myCycle)
+            self.commitTailAndRollover(cycle: myCycle)
         }
 
         recognitionTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
@@ -622,15 +670,23 @@ final class LiveInterpreterEngine: NSObject, ObservableObject {
 
                 if let result = result {
                     self.consecutiveErrors = 0
-                    let text = result.bestTranscription.formattedString
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !text.isEmpty {
-                        self.livePartialText = text
-                        if result.isFinal || self.shouldCommitEarly(text, language: self.activeLanguage) {
-                            self.commitAndRollover(cycle: myCycle)
+                    let fullText = result.bestTranscription.formattedString
+                    self.latestFullTranscript = fullText
+
+                    let tail = self.extractUncommittedTail(from: fullText)
+                    if !tail.isEmpty {
+                        self.livePartialText = tail
+                        if result.isFinal {
+                            self.commitTailAndRollover(cycle: myCycle)
                             return
                         }
-                        self.scheduleSilenceCommit(cycle: myCycle)
+                        if self.shouldCommitTailEarly(tail, language: self.activeLanguage) {
+                            // Advance delta cursor WITHOUT restarting SFSpeechRecognitionTask!
+                            // Eliminates the 1.5s JP/KR cold-start deadzone between TV sentences!
+                            self.commitTailInPlace(cycle: myCycle)
+                            return
+                        }
+                        self.scheduleSilenceCommitInPlace(cycle: myCycle)
                     } else if result.isFinal {
                         self.beginRecognitionCycle()
                         return
@@ -645,8 +701,6 @@ final class LiveInterpreterEngine: NSObject, ObservableObject {
                         self.onCommitSentence?(pending)
                     }
 
-                    // Normal silence timeouts (e.g. kAFAssistantErrorDomain 1110/203/216/301) are expected
-                    // during quiet scenes in a movie or pauses in conversation — keep listening smoothly!
                     let nsError = error as NSError
                     let isNormalSilenceOrCancel = [1110, 203, 209, 216, 301].contains(nsError.code)
                         || nsError.localizedDescription.localizedCaseInsensitiveContains("no speech")
@@ -663,7 +717,7 @@ final class LiveInterpreterEngine: NSObject, ObservableObject {
                     let restartToken = self.cycleID
                     self.recoveryRestartTask?.cancel()
                     self.recoveryRestartTask = Task { @MainActor [weak self] in
-                        try? await Task.sleep(nanoseconds: 350_000_000)
+                        try? await Task.sleep(nanoseconds: 250_000_000)
                         guard let self = self, !Task.isCancelled, self.isRunning, self.cycleID == restartToken else { return }
                         self.beginRecognitionCycle()
                     }
@@ -672,16 +726,43 @@ final class LiveInterpreterEngine: NSObject, ObservableObject {
         }
     }
 
-    private func scheduleSilenceCommit(cycle: Int) {
+    private func extractUncommittedTail(from fullText: String) -> String {
+        if fullText.count < committedCharCount {
+            // Apple recognizer occasionally normalizes/shortens earlier kanji/hangul slightly
+            committedCharCount = max(0, fullText.count - livePartialText.count)
+        }
+        guard committedCharCount < fullText.count else { return "" }
+        let startIdx = fullText.index(fullText.startIndex, offsetBy: committedCharCount)
+        return String(fullText[startIdx...])
+            .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ".,、，。")))
+    }
+
+    private func scheduleSilenceCommitInPlace(cycle: Int) {
         silenceCommitTask?.cancel()
+        // Crisp 0.72s pause trigger for JP/KR/ZH and 0.85s for English — feels genuinely simultaneous!
+        let delayNs: UInt64 = activeLanguage.isCJK ? 720_000_000 : 850_000_000
         silenceCommitTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 1_150_000_000)
+            try? await Task.sleep(nanoseconds: delayNs)
             guard let self = self, !Task.isCancelled, self.isRunning, self.cycleID == cycle else { return }
-            self.commitAndRollover(cycle: cycle)
+            self.commitTailInPlace(cycle: cycle)
         }
     }
 
-    private func commitAndRollover(cycle: Int) {
+    /// Commits only the newly spoken tail and advances the cursor WITHOUT interrupting the active STT session!
+    private func commitTailInPlace(cycle: Int) {
+        guard isRunning, cycleID == cycle else { return }
+        silenceCommitTask?.cancel()
+        silenceCommitTask = nil
+        let committed = livePartialText.trimmingCharacters(in: .whitespacesAndNewlines)
+        committedCharCount = latestFullTranscript.count
+        livePartialText = ""
+        if !committed.isEmpty {
+            onCommitSentence?(committed)
+        }
+    }
+
+    /// Commits remaining tail and rolls over the SFSpeechRecognitionTask cleanly at the 48s Apple cap.
+    private func commitTailAndRollover(cycle: Int) {
         guard isRunning, cycleID == cycle else { return }
         let committed = livePartialText.trimmingCharacters(in: .whitespacesAndNewlines)
         livePartialText = ""
@@ -691,37 +772,61 @@ final class LiveInterpreterEngine: NSObject, ObservableObject {
         }
     }
 
-    private func shouldCommitEarly(_ text: String, language: InterpreterLanguage) -> Bool {
-        let sentenceEnders: Set<Character> = [".", "?", "!", ";", ",", "。", "？", "！", "，", "、"]
-        let endsWithPunctuation = text.last.map { sentenceEnders.contains($0) } ?? false
+    private func shouldCommitTailEarly(_ tail: String, language: InterpreterLanguage) -> Bool {
+        let strongEnders: Set<Character> = [".", "?", "!", "。", "？", "！"]
+        let clauseEnders: Set<Character> = [",", ";", "，", "、"]
+        let lastChar = tail.last
+        let endsStrong = lastChar.map { strongEnders.contains($0) } ?? false
+        let endsClause = lastChar.map { clauseEnders.contains($0) } ?? false
+
         if language.isCJK {
-            if text.count >= 26 && endsWithPunctuation { return true }
-            return text.count >= 46
+            // Fast JP/KR/ZH TV streaming thresholds (down from 46 chars!)
+            if endsStrong && tail.count >= 6 { return true }
+            if endsClause && tail.count >= 12 { return true }
+            return tail.count >= 22
         } else {
-            let wordCount = text.split(whereSeparator: \.isWhitespace).count
-            if wordCount >= 16 && endsWithPunctuation { return true }
-            return wordCount >= 30
+            let wordCount = tail.split(whereSeparator: \.isWhitespace).count
+            if endsStrong && wordCount >= 4 { return true }
+            if endsClause && wordCount >= 9 { return true }
+            return wordCount >= 15
         }
     }
 
-    // MARK: - Audio Session & TTS Helpers
+    // MARK: - Non-Blocking Audio Session & TTS Helpers
 
-    private func configureLiveAudioSession() throws {
-        let session = AVAudioSession.sharedInstance()
-        let options: AVAudioSession.CategoryOptions = usePhoneMicWithGlassesA2DP
-            // Deliberately omit .allowBluetooth (HFP): keeps crisp iPhone mic + stereo glasses A2DP output!
-            ? [.allowBluetoothA2DP, .defaultToSpeaker]
-            : [.allowBluetooth, .allowBluetoothA2DP, .defaultToSpeaker]
-        try session.setCategory(.playAndRecord, mode: .default, options: options)
-        try session.setActive(true)
+    private func configureLiveAudioSessionAsync(useFarFieldPhoneMic: Bool, fallbackSpeakerOnly: Bool) async throws {
+        try await Task.detached(priority: .userInitiated) {
+            let session = AVAudioSession.sharedInstance()
+            try? session.setActive(false, options: .notifyOthersOnDeactivation)
+            if fallbackSpeakerOnly {
+                try session.setCategory(.playAndRecord, mode: .videoRecording, options: [.defaultToSpeaker])
+            } else if useFarFieldPhoneMic {
+                // `.videoRecording` activates iPhone's far-field ambient mic array (huge improvement for TV!),
+                // paired with `.allowBluetoothA2DP` (no HFP call mode) so glasses play stereo translations cleanly.
+                try session.setCategory(
+                    .playAndRecord,
+                    mode: .videoRecording,
+                    options: [.allowBluetoothA2DP, .defaultToSpeaker]
+                )
+            } else {
+                try session.setCategory(
+                    .playAndRecord,
+                    mode: .default,
+                    options: [.allowBluetooth, .allowBluetoothA2DP, .defaultToSpeaker]
+                )
+            }
+            try session.setActive(true)
+        }.value
         audioSessionConfigured = true
     }
 
-    private func configurePlaybackOnlyAudioSession() throws {
-        let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.playback, mode: .spokenAudio, options: [.mixWithOthers])
-        try session.setActive(true)
+    private func configurePlaybackOnlyAudioSessionAsync() {
         audioSessionConfigured = true
+        Task.detached(priority: .userInitiated) {
+            let session = AVAudioSession.sharedInstance()
+            try? session.setCategory(.playback, mode: .spokenAudio, options: [.mixWithOthers])
+            try? session.setActive(true)
+        }
     }
 
     private func speakImmediately(_ text: String, voiceCode: String) {

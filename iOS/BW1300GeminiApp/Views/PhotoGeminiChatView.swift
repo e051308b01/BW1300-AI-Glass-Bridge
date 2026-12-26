@@ -1163,18 +1163,18 @@ private struct SimultaneousInterpreterContent: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 6) {
                 Circle()
-                    .fill(interpreter.isRunning ? Color.green : Color.gray.opacity(0.45))
+                    .fill(interpreter.isStarting ? Color.orange : (interpreter.isRunning ? Color.green : Color.gray.opacity(0.45)))
                     .frame(width: 8, height: 8)
                 Text(interpreter.statusText)
                     .font(.caption2.weight(.medium))
                     .foregroundStyle(secondaryInk)
                     .lineLimit(1)
                 Spacer()
-                Text(interpreter.usePhoneMicWithGlassesA2DP ? "手機收音" : "眼鏡收音")
-                    .font(.caption2.weight(.semibold))
+                Text(interpreter.usePhoneMicWithGlassesA2DP ? "遠距電視收音" : "眼鏡收音")
+                    .font(.caption.weight(.semibold))
                     .foregroundStyle(accentColor)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
                     .background(accentColor.opacity(0.14), in: Capsule())
             }
             .padding(.horizontal, 18)
@@ -1189,7 +1189,7 @@ private struct SimultaneousInterpreterContent: View {
                                 Text("原文（\(vm.interpreterSource.displayName)）")
                                     .font(.headline)
                                     .foregroundStyle(secondaryInk)
-                                Text("點下方 ▶ 開始同聲傳譯。預設由手機收音、翻譯直接從 BW1300 眼鏡耳機播放。")
+                                Text("點下方 ▶ 開始同聲傳譯。預設為遠距電視收音（手機朝向電視或說話者），翻譯直接從 BW1300 眼鏡耳機播放。")
                                     .font(.subheadline)
                                     .foregroundStyle(mutedInk)
                                     .lineSpacing(4)
@@ -1460,16 +1460,23 @@ private struct SimultaneousInterpreterContent: View {
             } label: {
                 ZStack {
                     Circle()
-                        .fill(accentColor)
-                        .frame(width: 70, height: 70)
+                        .fill(interpreter.isStarting ? accentColor.opacity(0.6) : accentColor)
+                        .frame(width: 74, height: 74)
                         .shadow(color: accentColor.opacity(0.35), radius: 10, x: 0, y: 4)
-                    Image(systemName: interpreter.isRunning ? "pause.fill" : "play.fill")
-                        .font(.system(size: 26, weight: .bold))
-                        .foregroundStyle(.white)
-                        .offset(x: interpreter.isRunning ? 0 : 2)
+                    if interpreter.isStarting {
+                        ProgressView()
+                            .tint(.white)
+                            .scaleEffect(1.2)
+                    } else {
+                        Image(systemName: interpreter.isRunning ? "pause.fill" : "play.fill")
+                            .font(.system(size: 28, weight: .bold))
+                            .foregroundStyle(.white)
+                            .offset(x: interpreter.isRunning ? 0 : 2)
+                    }
                 }
             }
             .buttonStyle(.plain)
+            .disabled(interpreter.isStarting)
 
             Button {
                 vm.saveInterpreterToVoiceHistory()

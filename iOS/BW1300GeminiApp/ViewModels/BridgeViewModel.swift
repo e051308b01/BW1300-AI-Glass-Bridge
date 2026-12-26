@@ -1927,11 +1927,13 @@ final class BridgeViewModel: ObservableObject {
         ) else {
             throw BWGeminiError.missingAPIKey
         }
+        let onGlassesSubnet = BWNovatekClient.localWiFiIPv4Address()?.hasPrefix("192.168.1.") == true
         let config = BWGeminiConfiguration(
             apiKey: apiKey,
             model: "gemini-3.5-flash-lite",
             systemInstruction: "",
-            enableGoogleSearch: false
+            enableGoogleSearch: false,
+            preferCellular: onGlassesSubnet
         )
         return BWGeminiClient(configuration: config)
     }
