@@ -3798,11 +3798,11 @@ private struct GlassesRTSPLivePreviewContent: View {
 
     private var connectionOverlayCard: some View {
         VStack(spacing: 14) {
-            if engine.state == .connecting {
+            if engine.state == .connecting || (engine.state == .streaming && !engine.hasReceivedFrame) {
                 ProgressView()
                     .tint(.white)
                     .scaleEffect(1.2)
-                Text(engine.statusText)
+                Text(engine.state == .streaming ? "已連線，等待眼鏡傳送首張影像..." : engine.statusText)
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(.white)
                     .multilineTextAlignment(.center)

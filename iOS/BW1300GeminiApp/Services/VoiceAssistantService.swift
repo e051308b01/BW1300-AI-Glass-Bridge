@@ -71,12 +71,12 @@ final class VoiceAssistantService: NSObject, ObservableObject {
             )
             try session.setActive(true)
         case .liveStreamPhoneMicA2DP:
-            // Use iPhone mic + glasses A2DP earphones WITHOUT `.allowBluetooth` (HFP call mode),
-            // preventing BW1300 2.4GHz Wi-Fi/camera freezes during live RTSP streaming!
+            // Use iPhone mic + glasses A2DP earphones WITHOUT `.allowBluetooth` (HFP call mode)
+            // and WITHOUT `.mixWithOthers` (which caused AURemoteIO error 1852797029 'nope'!).
             try session.setCategory(
                 .playAndRecord,
-                mode: .default,
-                options: [.allowBluetoothA2DP, .defaultToSpeaker, .mixWithOthers]
+                mode: .measurement,
+                options: [.allowBluetoothA2DP, .defaultToSpeaker]
             )
             try session.setActive(true)
         case .none:
@@ -93,8 +93,14 @@ final class VoiceAssistantService: NSObject, ObservableObject {
         silenceSeconds: Double = 2.2,
         avoidBluetoothHFP: Bool = false
     ) async throws {
+        let wasSpeaking = synthesizer.isSpeaking || isSpeaking
         stopSpeaking()
         stopListening()
+
+        // Allow Apple's TTS AudioQueue to finish releasing hardware before AURemoteIO starts
+        if wasSpeaking {
+            try? await Task.sleep(nanoseconds: 160_000_000)
+        }
 
         let speechAllowed = await requestSpeechAuth()
         guard speechAllowed else { throw VoiceAssistantError.speechPermissionDenied }
@@ -106,13 +112,47 @@ final class VoiceAssistantService: NSObject, ObservableObject {
             throw VoiceAssistantError.recognizerUnavailable
         }
 
-        try ensureAudioRoute(avoidBluetoothHFP ? .liveStreamPhoneMicA2DP : .voiceBidirectional)
+        let targetRoute: AudioRouteMode = avoidBluetoothHFP ? .liveStreamPhoneMicA2DP : .voiceBidirectional
+        try ensureAudioRoute(targetRoute)
 
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
         if preferOnDevice && recognizer.supportsOnDeviceRecognition {
             request.requiresOnDeviceRecognition = true
         }
+
+        // Always reset AVAudioEngine after an AVAudioSession category switch so inputNode gets a fresh valid format.
+        func prepareAndStartEngine() throws {
+            if audioEngine.isRunning {
+                audioEngine.stop()
+            }
+            audioEngine.inputNode.removeTap(onBus: 0)
+            audioEngine.reset()
+
+            let inputNode = audioEngine.inputNode
+            let format = inputNode.outputFormat(forBus: 0)
+            guard format.sampleRate > 0, format.channelCount > 0 else {
+                throw VoiceAssistantError.recognizerUnavailable
+            }
+            inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak request] buffer, _ in
+                request?.append(buffer)
+            }
+            audioEngine.prepare()
+            try audioEngine.start()
+        }
+
+        do {
+            try prepareAndStartEngine()
+        } catch {
+            // Fallback: some Bluetooth headsets reject `.playAndRecord` + `.allowBluetoothA2DP` (`'nope'`).
+            // Retry cleanly with pure iPhone mic + speaker (`.defaultToSpeaker`) without touching HFP!
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker])
+            try session.setActive(true)
+            routeMode = .liveStreamPhoneMicA2DP
+            try prepareAndStartEngine()
+        }
+
         recognitionRequest = request
         autoSendEnabled = autoSendOnSilence
         self.silenceSeconds = max(1.0, silenceSeconds)
@@ -131,16 +171,6 @@ final class VoiceAssistantService: NSObject, ObservableObject {
                 ? "口袋連聊聆聽中（說完停頓 2 秒自動送出）..."
                 : "正在聆聽（支援眼鏡藍牙麥克風）..."
         }
-
-        let inputNode = audioEngine.inputNode
-        let format = inputNode.outputFormat(forBus: 0)
-        inputNode.removeTap(onBus: 0)
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak request] buffer, _ in
-            request?.append(buffer)
-        }
-
-        audioEngine.prepare()
-        try audioEngine.start()
 
         recognitionTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
             Task { @MainActor [weak self] in

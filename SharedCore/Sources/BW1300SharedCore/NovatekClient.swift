@@ -586,6 +586,19 @@ public final class BWNovatekClient: @unchecked Sendable {
         par: Int? = nil,
         timeout: TimeInterval = 3.5
     ) async -> (statusCode: Int?, data: Data?, utf8Preview: String?) {
+        var pathAndQuery = "/?custom=1&cmd=\(cmd)"
+        if let par = par {
+            pathAndQuery += "&par=\(par)"
+        }
+
+        #if canImport(Network)
+        return await Self.fetchHTTPGetViaWiFiNWConnection(
+            host: host,
+            port: UInt16(port),
+            pathAndQuery: pathAndQuery,
+            timeout: timeout
+        )
+        #else
         var components = URLComponents()
         components.scheme = "http"
         components.host = host
@@ -613,7 +626,138 @@ public final class BWNovatekClient: @unchecked Sendable {
         let preview = String(data: data.prefix(1024), encoding: .utf8)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return (http.statusCode, data, preview)
+        #endif
     }
+
+    #if canImport(Network)
+    private final class WiFiHTTPBox: @unchecked Sendable {
+        var finished = false
+        var rawResponse = Data()
+        var watchdog: DispatchWorkItem?
+    }
+
+    /// Sends an HTTP/1.1 GET strictly over the Wi-Fi (`en0`) interface via `NWConnection`,
+    /// bypassing iOS's default cellular (`4G/5G`) route when connected to the no-internet glasses AP!
+    private static func fetchHTTPGetViaWiFiNWConnection(
+        host: String,
+        port: UInt16,
+        pathAndQuery: String,
+        timeout: TimeInterval
+    ) async -> (statusCode: Int?, data: Data?, utf8Preview: String?) {
+        let reqText =
+            "GET \(pathAndQuery) HTTP/1.1\r\n" +
+            "Host: \(host)\r\n" +
+            "Accept-Encoding: identity\r\n" +
+            "Connection: close\r\n\r\n"
+        let wireRequest = Data(reqText.utf8)
+
+        return await withCheckedContinuation { continuation in
+            let queue = DispatchQueue(label: "bw1300.novatek.wifi.http", qos: .userInitiated)
+            let tcpOptions = NWProtocolTCP.Options()
+            tcpOptions.noDelay = true
+            let params = NWParameters(tls: nil, tcp: tcpOptions)
+            params.requiredInterfaceType = .wifi
+
+            let nwPort = NWEndpoint.Port(rawValue: port) ?? NWEndpoint.Port.http
+            let conn = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: params)
+            let box = WiFiHTTPBox()
+
+            @Sendable func finish(_ result: (statusCode: Int?, data: Data?, utf8Preview: String?)) {
+                guard !box.finished else { return }
+                box.finished = true
+                box.watchdog?.cancel()
+                box.watchdog = nil
+                conn.stateUpdateHandler = nil
+                conn.cancel()
+                continuation.resume(returning: result)
+            }
+
+            @Sendable func tryParse(forceEOF: Bool) {
+                let sep = Data([0x0D, 0x0A, 0x0D, 0x0A])
+                guard let sepRange = box.rawResponse.range(of: sep) else {
+                    if forceEOF { finish((nil, nil, nil)) }
+                    return
+                }
+                let headerData = box.rawResponse.subdata(in: 0..<sepRange.lowerBound)
+                let headerText = String(decoding: headerData, as: UTF8.self)
+                let bodySlice = box.rawResponse.subdata(in: sepRange.upperBound..<box.rawResponse.count)
+
+                let lines = headerText.components(separatedBy: "\r\n")
+                let firstParts = (lines.first ?? "").split(separator: " ")
+                let statusCode = firstParts.count >= 2 ? Int(firstParts[1]) : nil
+
+                var contentLength: Int?
+                for line in lines where line.lowercased().hasPrefix("content-length:") {
+                    let val = line.dropFirst("content-length:".count).trimmingCharacters(in: .whitespaces)
+                    contentLength = Int(val)
+                }
+
+                if let expected = contentLength {
+                    if bodySlice.count >= expected {
+                        let body = Data(bodySlice.prefix(expected))
+                        let preview = String(data: body.prefix(1024), encoding: .utf8)?
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        finish((statusCode, body, preview))
+                    } else if forceEOF {
+                        let preview = String(data: bodySlice.prefix(1024), encoding: .utf8)?
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        finish((statusCode, bodySlice, preview))
+                    }
+                } else if forceEOF {
+                    let preview = String(data: bodySlice.prefix(1024), encoding: .utf8)?
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    finish((statusCode, bodySlice, preview))
+                }
+            }
+
+            @Sendable func receiveNext() {
+                conn.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { data, _, isComplete, error in
+                    if let data, !data.isEmpty {
+                        box.rawResponse.append(data)
+                        tryParse(forceEOF: false)
+                        if box.finished { return }
+                    }
+                    if isComplete || error != nil {
+                        tryParse(forceEOF: true)
+                        return
+                    }
+                    if !box.finished {
+                        receiveNext()
+                    }
+                }
+            }
+
+            let watch = DispatchWorkItem {
+                if !box.rawResponse.isEmpty {
+                    tryParse(forceEOF: true)
+                } else {
+                    finish((nil, nil, nil))
+                }
+            }
+            box.watchdog = watch
+            queue.asyncAfter(deadline: .now() + max(0.8, timeout), execute: watch)
+
+            conn.stateUpdateHandler = { state in
+                switch state {
+                case .ready:
+                    conn.send(content: wireRequest, completion: .contentProcessed { sendErr in
+                        if sendErr != nil {
+                            finish((nil, nil, nil))
+                        } else {
+                            receiveNext()
+                        }
+                    })
+                case .failed:
+                    finish((nil, nil, nil))
+                default:
+                    break
+                }
+            }
+
+            conn.start(queue: queue)
+        }
+    }
+    #endif
 
     private static func looksLikeJPEG(_ data: Data) -> Bool {
         guard data.count > 1024 else { return false }

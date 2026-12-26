@@ -420,6 +420,14 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
         _ = setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size))
         var rcvBuf: Int32 = 524_288
         _ = setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcvBuf, socklen_t(MemoryLayout<Int32>.size))
+
+        // CRITICAL: Pin UDP socket strictly to Wi-Fi `en0` so punch packets and inbound RTP
+        // continue flowing even after iOS switches the default route / status bar to 4G/5G!
+        var en0Index = if_nametoindex("en0")
+        if en0Index > 0 {
+            _ = setsockopt(fd, IPPROTO_IP, IP_BOUND_IF, &en0Index, socklen_t(MemoryLayout<UInt32>.size))
+        }
+
         let flags = fcntl(fd, F_GETFL, 0)
         _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
 
@@ -427,7 +435,12 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
         addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         addr.sin_family = sa_family_t(AF_INET)
         addr.sin_port = port.bigEndian
-        addr.sin_addr = in_addr(s_addr: INADDR_ANY.bigEndian)
+        if let localIP = BWNovatekClient.localWiFiIPv4Address(),
+           inet_pton(AF_INET, localIP, &addr.sin_addr) == 1 {
+            // Bound directly to en0's 192.168.1.x interface address
+        } else {
+            addr.sin_addr = in_addr(s_addr: INADDR_ANY.bigEndian)
+        }
 
         let bindRes = withUnsafePointer(to: &addr) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
@@ -591,15 +604,15 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
                     self.consecutiveZeroFPSSeconds = 0
                 } else if elapsed >= 3 {
                     self.consecutiveZeroFPSSeconds += 1
-                    if self.consecutiveZeroFPSSeconds == 2 {
+                    if self.consecutiveZeroFPSSeconds == 2 && self.hasDecodedFirstIDR {
                         // Proactively flush display layer in case audio/VT triggered silent stall
                         self.hasDecodedFirstIDR = false
                         DispatchQueue.main.async { [weak self] in
                             self?.displayLayer?.sampleBufferRenderer.flush()
                         }
                         self.publishDiagnostic("畫面短暫停格，已自動重置解碼圖層...")
-                    } else if self.consecutiveZeroFPSSeconds == 5 {
-                        self.publishDiagnostic("連續 5 秒 0 fps，嘗試自動重連...")
+                    } else if self.consecutiveZeroFPSSeconds == 6 && self.hasReceivedFrame {
+                        self.publishDiagnostic("串流中斷 6 秒（0 fps），嘗試自動重連...")
                         if let cb = self.onStreamStalled {
                             DispatchQueue.main.async { cb() }
                         }
@@ -620,7 +633,7 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
             let item = DispatchWorkItem { [weak self] in
                 guard let self, self.phase == .playing, self.preferUDP, self.udpPacketsReceived == 0 else { return }
                 // Automatic fallback to TCP interleaved if UDP was blocked
-                self.publishDiagnostic("UDP 2.8s 無封包 → 自動切換 TCP")
+                self.publishDiagnostic("UDP 2.8s 0 封包 → 自動切換 TCP")
                 self.start(host: self.host, port: self.port, path: self.path, useUDP: false)
             }
             udpWatchdogWorkItem = item
@@ -644,14 +657,15 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
             cseq += 1
             let req = "TEARDOWN \(contentBase) RTSP/1.0\r\nCSeq: \(cseq)\r\nUser-Agent: BW1300Bridge/1.0\r\nSession: \(sid)\r\n\r\n"
             if let data = req.data(using: .utf8) {
-                // Wait for TEARDOWN to actually flush onto Wi-Fi before closing TCP,
-                // otherwise embedded LIVE555 keeps the old session locked until timeout!
-                conn.send(content: data, completion: .contentProcessed { _ in
-                    conn.cancel()
-                })
-                queue.asyncAfter(deadline: .now() + 0.25) {
+                // Wait for TEARDOWN to actually flush onto Wi-Fi before closing TCP (cancel once only).
+                let fallbackCancel = DispatchWorkItem {
                     conn.cancel()
                 }
+                conn.send(content: data, completion: .contentProcessed { _ in
+                    fallbackCancel.cancel()
+                    conn.cancel()
+                })
+                queue.asyncAfter(deadline: .now() + 0.25, execute: fallbackCancel)
             } else {
                 conn.cancel()
             }

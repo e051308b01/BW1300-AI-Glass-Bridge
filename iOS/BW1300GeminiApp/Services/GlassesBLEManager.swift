@@ -156,7 +156,9 @@ final class GlassesBLEManager: NSObject, ObservableObject {
                 try? await Task.sleep(nanoseconds: 15_000_000_000)
                 guard let self = self, self.readyContinuation != nil else { return }
                 self.isScanning = false
-                self.central?.stopScan()
+                if let c = self.central, c.state == .poweredOn {
+                    c.stopScan()
+                }
                 self.statusText = "找不到眼鏡，請確認已開機並靠近手機"
                 self.readyContinuation?.resume(throwing: GlassesBLEError.timeout("連線眼鏡"))
                 self.readyContinuation = nil
@@ -311,9 +313,11 @@ final class GlassesBLEManager: NSObject, ObservableObject {
     func disconnect() {
         autoReconnectEnabled = false
         isScanning = false
-        central?.stopScan()
-        if let p = peripheral {
-            central?.cancelPeripheralConnection(p)
+        if let c = central, c.state == .poweredOn {
+            c.stopScan()
+            if let p = peripheral {
+                c.cancelPeripheralConnection(p)
+            }
         }
         peripheral = nil
         writeChar = nil
