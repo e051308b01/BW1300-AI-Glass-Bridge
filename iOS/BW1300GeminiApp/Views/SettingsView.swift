@@ -19,9 +19,9 @@ private struct SettingsContent: View {
     @State private var showBLELog = false
 
     private let presetModels = [
-        "gemini-3.5-flash-lite",
+        "gemini-3.8-flash",
         "gemini-3.6-flash",
-        "gemini-3.8-flash"
+        "gemini-3.5-flash-lite"
     ]
 
     var body: some View {
@@ -80,7 +80,7 @@ private struct SettingsContent: View {
                 } header: {
                     Text("Gemini AI")
                 } footer: {
-                    Text("金鑰僅儲存在 iPhone 本機 Keychain，透過 HTTP Header 傳送。")
+                    Text("推薦使用 gemini-3.8-flash（視覺辨識最強、免費版金鑰亦可使用）。金鑰僅儲存在 iPhone 本機 Keychain。")
                 }
 
                 Section("自訂助理風格（System Prompt）") {
@@ -95,7 +95,7 @@ private struct SettingsContent: View {
                 }
 
                 Section {
-                    Toggle("按眼鏡按鈕拍照時自動問 Gemini 並播報", isOn: $vm.autoAskOnGlassesButtonPhoto)
+                    Toggle("按眼鏡按鈕自動問 Gemini（有連 Wi-Fi 優先抓高清原圖）", isOn: $vm.autoAskOnGlassesButtonPhoto)
                     Toggle("啟用 Google 即時搜尋（需 AI Studio 綁卡）", isOn: $vm.enableGoogleSearch)
                     Toggle("回到 App 自動下載眼鏡新照片", isOn: $vm.autoDownloadOnWiFiDetected)
                     Toggle("下載照片自動存入 iPhone 相簿", isOn: $vm.autoSaveToPhotosLibrary)

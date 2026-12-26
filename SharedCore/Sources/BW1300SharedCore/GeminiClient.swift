@@ -4,12 +4,12 @@ import FoundationNetworking
 #endif
 
 public struct BWGeminiConfiguration: Equatable, Sendable {
-    public static let defaultModel = "gemini-3.5-flash-lite"
+    public static let defaultModel = "gemini-3.8-flash"
     public static let defaultBaseURL = URL(string: "https://generativelanguage.googleapis.com/v1beta")!
     public static let defaultSystemInstruction = """
-    你是使用者的智慧眼鏡（BW1300）隨身 AI 助理。請使用繁體中文回答，語氣自然簡潔，適合手機閱讀或語音播報。
-    若使用者詢問最新展覽、新聞、天氣、營業時間或即時資訊，請直接使用 Google 搜尋工具查詢最新資料再回答。
-    回答照片問題時，請優先依據實際視覺內容；看不清楚或不確定的細節請直接說明，不要臆測。
+    你是使用者的智慧眼鏡（BW1300）隨身 AI 助理。請使用簡潔自然的繁體中文口語回答，適合手機閱讀或透過眼鏡耳機朗讀。
+    若收到眼鏡藍牙傳來的低解析度預覽圖，請盡力從輪廓、顏色、環境、擺設與上下文判別眼前物體並給出最有幫助的回答，不要動不動拒絕回答；只有真正辨識不出細小文字時，才簡短提醒「字太小了，可以連眼鏡 Wi-Fi 抓原圖或靠近一點」。
+    若已開啟 Google 搜尋工具且使用者詢問最新展覽、新聞、天氣或即時資訊，請直接查詢最新資料再回答。
     """
 
     public var apiKey: String

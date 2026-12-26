@@ -109,14 +109,19 @@ final class BridgeViewModel: ObservableObject {
         self.bleDevicePrefix = d.string(forKey: "bw1300.ios.blePrefix") ?? BW1300BLEConstants.defaultDevicePrefix
         self.fallbackSSID = d.string(forKey: "bw1300.ios.fallbackSSID") ?? "DH-wI-b294"
         let savedModel = d.string(forKey: "bw1300.ios.geminiModel")
-        if let savedModel, !["gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.5-pro"].contains(savedModel) {
+        let migrated38 = d.bool(forKey: "bw1300.ios.migratedTo38Flash")
+        if let savedModel,
+           !["gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.5-pro"].contains(savedModel),
+           !(savedModel == "gemini-3.5-flash-lite" && !migrated38) {
             self.geminiModel = savedModel
         } else {
             self.geminiModel = BWGeminiConfiguration.defaultModel
+            d.set(true, forKey: "bw1300.ios.migratedTo38Flash")
+            d.set(BWGeminiConfiguration.defaultModel, forKey: "bw1300.ios.geminiModel")
         }
         let savedPrompt = d.string(forKey: "bw1300.ios.geminiSystemPrompt")
         if let savedPrompt,
-           !(savedPrompt.hasPrefix("你是使用者的智慧眼鏡（BW1300）隨身 AI 助理。") && !savedPrompt.contains("Google 搜尋")) {
+           !(savedPrompt.hasPrefix("你是使用者的智慧眼鏡（BW1300）隨身 AI 助理。") && !savedPrompt.contains("低解析度預覽圖")) {
             self.geminiSystemPrompt = savedPrompt
         } else {
             self.geminiSystemPrompt = BWGeminiConfiguration.defaultSystemInstruction
@@ -139,12 +144,7 @@ final class BridgeViewModel: ObservableObject {
 
         ble.onPhysicalShutterPressed = { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self = self, self.autoAskOnGlassesButtonPhoto,
-                      !self.isCapturingBLEPhoto, !self.isAsking else { return }
-                // Camera just transitioned back to idle (isTakePhoto 1 -> 0); settle 1.2s then snap via BLE AA15.
-                try? await Task.sleep(nanoseconds: 1_200_000_000)
-                guard self.autoAskOnGlassesButtonPhoto, !self.isCapturingBLEPhoto else { return }
-                await self.captureThroughGlassesBLEAndAskGemini()
+                await self?.handlePhysicalShutterTriggered()
             }
         }
 
@@ -536,10 +536,75 @@ final class BridgeViewModel: ObservableObject {
         lastErrorMessage = nil
     }
 
-    // MARK: - Direct Glasses Lens Over BLE (`0x22` -> `AA15`, Zero Wi-Fi Switch!)
+    // MARK: - Direct Glasses Lens (HD Wi-Fi First + Enhanced BLE AA15 Fallback)
+
+    /// Smart dual-path handler triggered after pressing the glasses physical shutter button:
+    /// 1) If iPhone is currently on glasses Wi-Fi (`192.168.1.254`), downloads the brand-new 13MP full-res photo
+    ///    directly (NO second shutter click!), runs Apple Vision OCR, and asks Gemini over cellular 4G/5G!
+    /// 2) Otherwise, settles briefly and grabs an enhanced BLE AA15 frame without switching Wi-Fi.
+    private func handlePhysicalShutterTriggered() async {
+        guard autoAskOnGlassesButtonPhoto, !isCapturingBLEPhoto, !isAsking, !isAnalyzing else { return }
+        let startedAt = Date()
+
+        // Path 1: Fast check if iPhone is already connected to glasses Wi-Fi (13MP full-resolution!)
+        let quickProbe = makeQuickProbeClient()
+        if var items = try? await quickProbe.fetchMediaList() {
+            isOnGlassesWiFi = true
+            var newestPhoto = items.reversed().first {
+                $0.kind == .photo && mediaStore.existingRecord(matching: $0) == nil
+            }
+            if newestPhoto == nil {
+                // Firmware may still be flushing the newly captured 13MP JPEG to storage; retry once.
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                if let refreshed = try? await quickProbe.fetchMediaList() {
+                    items = refreshed
+                    newestPhoto = items.reversed().first {
+                        $0.kind == .photo && mediaStore.existingRecord(matching: $0) == nil
+                    }
+                }
+            }
+            glassesItems = items.reversed()
+
+            if let target = newestPhoto {
+                isCapturingBLEPhoto = true
+                lastErrorMessage = nil
+                pipelineStatus = "已偵測眼鏡 Wi-Fi，正在抓取 1300 萬高畫質原圖（\(target.name)）..."
+                defer { isCapturingBLEPhoto = false }
+
+                do {
+                    let (data, evidence) = try await novatek.downloadMedia(target)
+                    let record = try mediaStore.saveDownloadedPhoto(item: target, data: data, evidence: evidence)
+                    await autoSaveToPhotosIfEnabled(record: record, data: data)
+                    if attachOCRToGemini, let rows = try? await VisionOCRService.recognizeText(from: data) {
+                        mediaStore.updateOCR(rows.map(\.text), for: record.id)
+                    }
+                    pipelineStatus = "已透過 Wi-Fi 取得高畫質原圖（\(data.count / 1024) KB），正在交給 Gemini 分析！"
+                    openRecordInGemini(record.id)
+                    if hasGeminiAPIKey {
+                        await askGemini(
+                            for: record.id,
+                            question: "請直接告訴我眼前看到什麼？若畫面中有清楚文字或菜單重點，請直接幫我念出或翻譯；用簡短自然的繁體中文口語說明。"
+                        )
+                    }
+                    return
+                } catch {
+                    // Fall through to BLE AA15 if Wi-Fi download hiccups.
+                    lastErrorMessage = nil
+                }
+            }
+        }
+
+        // Path 2: Not on glasses Wi-Fi -> ensure at least 1.2s settle buffer, then grab enhanced BLE AA15 preview.
+        let remainingSettle = max(0.0, 1.2 - Date().timeIntervalSince(startedAt))
+        if remainingSettle > 0.05 {
+            try? await Task.sleep(nanoseconds: UInt64(remainingSettle * 1_000_000_000))
+        }
+        guard autoAskOnGlassesButtonPhoto, !isCapturingBLEPhoto else { return }
+        await captureThroughGlassesBLEAndAskGemini()
+    }
 
     /// Snaps a photo directly from the BW1300 glasses camera and streams the JPEG over BLE `AA15`
-    /// while iPhone stays on 4G/5G/Home Wi-Fi, then asks Gemini and speaks the answer into the glasses.
+    /// while iPhone stays on 4G/5G/Home Wi-Fi, enhances it with CoreImage, and asks Gemini.
     func captureThroughGlassesBLEAndAskGemini(
         question: String = "請直接告訴我眼前看到什麼？用簡短自然的繁體中文口語說明。"
     ) async {
@@ -550,11 +615,12 @@ final class BridgeViewModel: ObservableObject {
         defer { isCapturingBLEPhoto = false }
 
         do {
-            let jpeg = try await ble.capturePhotoOverBLE(devicePrefix: bleDevicePrefix, highQuality: true)
+            let rawJPEG = try await ble.capturePhotoOverBLE(devicePrefix: bleDevicePrefix, highQuality: true)
+            let enhancedJPEG = BLEImageEnhancer.enhanceIfLowResolution(rawJPEG)
             let stamp = Int(Date().timeIntervalSince1970)
-            let record = try mediaStore.saveImportedPhoto(name: "GlassesBLE_\(stamp).jpg", data: jpeg)
-            await autoSaveToPhotosIfEnabled(record: record, data: jpeg)
-            pipelineStatus = "已透過藍牙收到眼鏡照片（\(jpeg.count / 1024) KB），正在交給 Gemini 分析！"
+            let record = try mediaStore.saveImportedPhoto(name: "GlassesBLE_\(stamp).jpg", data: enhancedJPEG)
+            await autoSaveToPhotosIfEnabled(record: record, data: enhancedJPEG)
+            pipelineStatus = "已透過藍牙收到眼鏡照片（銳化後 \(enhancedJPEG.count / 1024) KB），正在交給 Gemini 分析！"
             openRecordInGemini(record.id)
             if hasGeminiAPIKey {
                 await askGemini(for: record.id, question: question)
@@ -565,15 +631,15 @@ final class BridgeViewModel: ObservableObject {
         }
     }
 
-    /// Triggered automatically when the glasses push a JPEG over BLE `AA15`
-    /// (for example after pressing the physical shutter button on the glasses).
+    /// Triggered automatically when the glasses push a JPEG over BLE `AA15`.
     private func handleUnsolicitedGlassesBLEPhoto(_ jpeg: Data) async {
         lastErrorMessage = nil
         do {
+            let enhancedJPEG = BLEImageEnhancer.enhanceIfLowResolution(jpeg)
             let stamp = Int(Date().timeIntervalSince1970)
-            let record = try mediaStore.saveImportedPhoto(name: "GlassesBtn_\(stamp).jpg", data: jpeg)
-            await autoSaveToPhotosIfEnabled(record: record, data: jpeg)
-            pipelineStatus = "已自動收到眼鏡實體拍照（\(jpeg.count / 1024) KB）！"
+            let record = try mediaStore.saveImportedPhoto(name: "GlassesBtn_\(stamp).jpg", data: enhancedJPEG)
+            await autoSaveToPhotosIfEnabled(record: record, data: enhancedJPEG)
+            pipelineStatus = "已自動收到眼鏡實體拍照（\(enhancedJPEG.count / 1024) KB）！"
             if autoAskOnGlassesButtonPhoto, hasGeminiAPIKey, !isAsking, !isAnalyzing, !isCapturingBLEPhoto {
                 openRecordInGemini(record.id)
                 await askGemini(

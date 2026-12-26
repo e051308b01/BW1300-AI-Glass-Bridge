@@ -52,8 +52,11 @@ struct AskGeminiIntent: AppIntent {
 
         let defaults = UserDefaults.standard
         let savedModel = defaults.string(forKey: "bw1300.ios.geminiModel")
+        let migrated38 = defaults.bool(forKey: "bw1300.ios.migratedTo38Flash")
         let model: String
-        if let savedModel, !["gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.5-pro"].contains(savedModel) {
+        if let savedModel,
+           !["gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.5-pro"].contains(savedModel),
+           !(savedModel == "gemini-3.5-flash-lite" && !migrated38) {
             model = savedModel
         } else {
             model = BWGeminiConfiguration.defaultModel
@@ -62,7 +65,7 @@ struct AskGeminiIntent: AppIntent {
         let savedPrompt = defaults.string(forKey: "bw1300.ios.geminiSystemPrompt")
         let systemPrompt: String
         if let savedPrompt,
-           !(savedPrompt.hasPrefix("你是使用者的智慧眼鏡（BW1300）隨身 AI 助理。") && !savedPrompt.contains("Google 搜尋")) {
+           !(savedPrompt.hasPrefix("你是使用者的智慧眼鏡（BW1300）隨身 AI 助理。") && !savedPrompt.contains("低解析度預覽圖")) {
             systemPrompt = savedPrompt
         } else {
             systemPrompt = BWGeminiConfiguration.defaultSystemInstruction
@@ -119,8 +122,11 @@ struct LookThroughGlassesIntent: AppIntent {
         let defaults = UserDefaults.standard
         let prefix = defaults.string(forKey: "bw1300.ios.blePrefix") ?? BW1300BLEConstants.defaultDevicePrefix
         let savedModel = defaults.string(forKey: "bw1300.ios.geminiModel")
+        let migrated38 = defaults.bool(forKey: "bw1300.ios.migratedTo38Flash")
         let model: String
-        if let savedModel, !["gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.5-pro"].contains(savedModel) {
+        if let savedModel,
+           !["gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.5-pro"].contains(savedModel),
+           !(savedModel == "gemini-3.5-flash-lite" && !migrated38) {
             model = savedModel
         } else {
             model = BWGeminiConfiguration.defaultModel
@@ -128,9 +134,10 @@ struct LookThroughGlassesIntent: AppIntent {
         let enableSearch = defaults.object(forKey: "bw1300.ios.enableGoogleSearch") as? Bool ?? false
 
         do {
-            let jpeg = try await Task { @MainActor in
+            let rawJPEG = try await Task { @MainActor in
                 try await GlassesBLEManager.shared.capturePhotoOverBLE(devicePrefix: prefix, highQuality: true)
             }.value
+            let enhancedJPEG = BLEImageEnhancer.enhanceIfLowResolution(rawJPEG)
 
             let voiceSystemPrompt = BWGeminiConfiguration.defaultSystemInstruction
                 + "\n請用簡潔、自然口語的繁體中文回答，適合直接透過語音念出，不要使用 Markdown 符號或星號。"
@@ -144,7 +151,7 @@ struct LookThroughGlassesIntent: AppIntent {
             )
 
             let question = "請直接告訴我眼前看到什麼？用簡短自然的繁體中文口語說明。"
-            let reply = try await client.ask(imageData: jpeg, question: question)
+            let reply = try await client.ask(imageData: enhancedJPEG, question: question)
             let cleanedReply = reply
                 .replacingOccurrences(of: "**", with: "")
                 .replacingOccurrences(of: "##", with: "")
