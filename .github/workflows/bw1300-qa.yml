@@ -55,6 +55,236 @@ jobs:
           set -euo pipefail
           swift test --package-path "$QA_ROOT/source/SharedCore" --scratch-path "$QA_ROOT/shared-build" 2>&1 | tee "$QA_ROOT/logs/shared-core.log"
 
+      - name: R2 core fault injection and recovery tests
+        id: r2
+        if: steps.prepare.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > "$QA_ROOT/source/SharedCore/Tests/BW1300SharedCoreTests/R2RegressionTests.swift" <<'SWIFT'
+          import Foundation
+          import XCTest
+          @testable import BW1300SharedCore
+          
+          // Deterministic transport fixtures: no external endpoint or real API key.
+          private final class R2URLProtocol: URLProtocol {
+              enum Reply { case http(Int, Data), failure(URLError.Code) }
+              private static let lock = NSLock()
+              private static var replies: [Reply] = []
+              private static var seen: [URLRequest] = []
+              static func configure(_ value: [Reply]) {
+                  lock.lock(); defer { lock.unlock() }
+                  replies = value; seen = []
+              }
+              static func requests() -> [URLRequest] {
+                  lock.lock(); defer { lock.unlock() }; return seen
+              }
+              override class func canInit(with request: URLRequest) -> Bool { true }
+              override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+              override func startLoading() {
+                  Self.lock.lock()
+                  Self.seen.append(request)
+                  let reply = Self.replies.isEmpty ? .failure(URLError.Code.resourceUnavailable) : Self.replies.removeFirst()
+                  Self.lock.unlock()
+                  switch reply {
+                  case .failure(let code): client?.urlProtocol(self, didFailWithError: URLError(code))
+                  case .http(let status, let body):
+                      let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: ["Content-Length": String(body.count)])!
+                      client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                      client?.urlProtocol(self, didLoad: body)
+                      client?.urlProtocolDidFinishLoading(self)
+                  }
+              }
+              override func stopLoading() {}
+          }
+          
+          final class R2RegressionTests: XCTestCase {
+              private var session: URLSession!
+              override func setUpWithError() throws {
+                  let cfg = URLSessionConfiguration.ephemeral
+                  cfg.protocolClasses = [R2URLProtocol.self]
+                  cfg.timeoutIntervalForRequest = 3
+                  session = URLSession(configuration: cfg)
+                  R2URLProtocol.configure([])
+              }
+              override func tearDownWithError() throws { session.invalidateAndCancel(); session = nil }
+              private func data(_ string: String) -> Data { Data(string.utf8) }
+              private var success: Data { data(#"{"candidates":[{"content":{"parts":[{"text":"模擬成功"}]}}]}"#) }
+              private var apiError: Data { data(#"{"error":{"message":"fixture error"}}"#) }
+              private func gem(_ key: String = "qa-fixture-not-a-secret", search: Bool = false) -> BWGeminiClient {
+                  BWGeminiClient(configuration: BWGeminiConfiguration(apiKey: key, model: "qa-primary", baseURL: URL(string: "https://qa.invalid/v1beta")!, enableGoogleSearch: search), session: session)
+              }
+              private func nov() -> BWNovatekClient { BWNovatekClient(host: "qa.invalid", session: session) }
+              private func item(_ bytes: Int64 = 4, name: String = "TEST.JPG") throws -> BWMediaItem {
+                  try BWMediaItem(name: name, remotePath: "A:/DCIM/100HUNTI/\(name)", bytes: bytes, recordedTime: "")
+              }
+              private func expectError<E: Error & Equatable, T>(_ expected: E, _ run: () async throws -> T, file: StaticString = #filePath, line: UInt = #line) async {
+                  do { _ = try await run(); XCTFail("Expected \(expected), got success", file: file, line: line) }
+                  catch { XCTAssertEqual(error as? E, expected, file: file, line: line) }
+              }
+              private func expectTransport<T>(_ code: URLError.Code, _ run: () async throws -> T, file: StaticString = #filePath, line: UInt = #line) async {
+                  do { _ = try await run(); XCTFail("Expected transport error", file: file, line: line) }
+                  catch { XCTAssertEqual((error as NSError).domain, NSURLErrorDomain, file: file, line: line); XCTAssertEqual((error as NSError).code, code.rawValue, file: file, line: line) }
+              }
+              func testGeminiSuccessAndPOST() async throws {
+                  R2URLProtocol.configure([.http(200, success)])
+                  let text = try await gem().ask(imageData:nil, question:"測試")
+                  XCTAssertEqual(text, "模擬成功")
+                  let requests = R2URLProtocol.requests()
+                  XCTAssertEqual(requests.count, 1); XCTAssertEqual(requests.first?.httpMethod, "POST")
+                  XCTAssertEqual(requests.first?.value(forHTTPHeaderField: "x-goog-api-key"), "qa-fixture-not-a-secret")
+              }
+              func testGeminiRateLimitFailover() async throws {
+                  R2URLProtocol.configure([.http(429, apiError), .http(200, success)])
+                  let text = try await gem().ask(imageData:nil, question:"測試")
+                  XCTAssertEqual(text, "模擬成功")
+                  let paths = R2URLProtocol.requests().compactMap { $0.url?.path }
+                  XCTAssertEqual(paths.count, 2); XCTAssertTrue(paths.first?.contains("qa-primary") == true); XCTAssertTrue(paths.last?.contains("gemini-3.8-flash") == true)
+              }
+              func testGeminiServerErrorFailover() async throws {
+                  R2URLProtocol.configure([.http(503, apiError), .http(502, apiError), .http(200, success)])
+                  let text = try await gem().ask(imageData:nil, question:"測試")
+                  XCTAssertEqual(text, "模擬成功"); XCTAssertEqual(R2URLProtocol.requests().count, 3)
+              }
+              func testGeminiExhaustedFailover() async {
+                  R2URLProtocol.configure(Array(repeating: .http(503, apiError), count: 4))
+                  await expectError(BWGeminiError.httpError(statusCode:503,message:"fixture error")) { try await self.gem().ask(imageData:nil,question:"測試") }
+                  XCTAssertEqual(R2URLProtocol.requests().count, 4)
+              }
+              func testGeminiUnauthorizedNoRetry() async {
+                  R2URLProtocol.configure([.http(401, apiError)])
+                  await expectError(BWGeminiError.httpError(statusCode:401,message:"fixture error")) { try await self.gem().ask(imageData:nil,question:"測試") }
+                  XCTAssertEqual(R2URLProtocol.requests().count,1)
+              }
+              func testGeminiMissingKeyNoNetwork() async {
+                  await expectError(BWGeminiError.missingAPIKey) { try await self.gem(" ").ask(imageData:nil,question:"測試") }
+                  XCTAssertTrue(R2URLProtocol.requests().isEmpty)
+              }
+              func testGeminiEmptyResponse() async {
+                  R2URLProtocol.configure([.http(200,data(#"{"candidates":[]}"#))])
+                  await expectError(BWGeminiError.emptyResponse) { try await self.gem().ask(imageData:nil,question:"測試") }
+              }
+              func testGeminiMalformedResponse() async {
+                  R2URLProtocol.configure([.http(200,data("not json"))])
+                  do { _ = try await gem().ask(imageData:nil,question:"測試"); XCTFail("Malformed JSON accepted") }
+                  catch { XCTAssertTrue(error is DecodingError || error is BWGeminiError) }
+                  XCTAssertEqual(R2URLProtocol.requests().count,1)
+              }
+              func testGeminiTimeout() async {
+                  R2URLProtocol.configure([.failure(.timedOut)])
+                  await expectTransport(.timedOut) { try await self.gem().ask(imageData:nil,question:"測試") }
+                  XCTAssertEqual(R2URLProtocol.requests().count,1)
+              }
+              func testGeminiDisconnectThenNewRequest() async throws {
+                  R2URLProtocol.configure([.failure(.networkConnectionLost), .http(200,success)])
+                  let client = gem()
+                  await expectTransport(.networkConnectionLost) { try await client.ask(imageData:nil,question:"first") }
+                  let result = try await client.ask(imageData:nil,question:"retry")
+                  XCTAssertEqual(result,"模擬成功"); XCTAssertEqual(R2URLProtocol.requests().count,2)
+              }
+              func testGeminiSearch403RetrySameModel() async throws {
+                  R2URLProtocol.configure([.http(403,apiError),.http(200,success)])
+                  let result = try await gem(search:true).ask(imageData:nil,question:"測試")
+                  XCTAssertEqual(result,"模擬成功")
+                  let paths = R2URLProtocol.requests().compactMap { $0.url?.path }
+                  XCTAssertEqual(paths.count,2); XCTAssertEqual(paths.first,paths.last)
+              }
+              func testGeminiModel404DoesNotFailover_CurrentBehavior() async {
+                  // Characterization: a retired or unavailable model returns 404 without fallback.
+                  R2URLProtocol.configure([.http(404,apiError),.http(200,success)])
+                  await expectError(BWGeminiError.httpError(statusCode:404,message:"fixture error")) { try await self.gem().ask(imageData:nil,question:"測試") }
+                  XCTAssertEqual(R2URLProtocol.requests().count,1)
+                  print("R2_FINDING=GEMINI_MODEL_404_NO_FAILOVER")
+              }
+              func testMediaListSuccessGET() async throws {
+                  let xml = "<LIST><FILE><NAME>TEST.JPG</NAME><FPATH>A:/DCIM/100HUNTI/TEST.JPG</FPATH><SIZE>4</SIZE></FILE></LIST>"
+                  R2URLProtocol.configure([.http(200,data(xml))])
+                  let value = try await nov().fetchMediaList()
+                  XCTAssertEqual(value.count,1); XCTAssertEqual(value.first?.name,"TEST.JPG")
+                  let request = R2URLProtocol.requests().first
+                  XCTAssertEqual(request?.httpMethod,"GET"); XCTAssertTrue(request?.url?.query?.contains("cmd=3015") == true)
+              }
+              func testMediaListHTTP503() async {
+                  R2URLProtocol.configure([.http(503,data("offline"))])
+                  await expectError(BWNovatekError.httpStatus(503)) { try await self.nov().fetchMediaList() }
+              }
+              func testMediaListMalformedXML() async {
+                  R2URLProtocol.configure([.http(200,data("<LIST><FILE>"))])
+                  await expectError(BWMediaError.invalidXML) { try await self.nov().fetchMediaList() }
+              }
+              func testMediaListDTDBlocked() async {
+                  R2URLProtocol.configure([.http(200,data("<!DOCTYPE LIST [<!ENTITY x 'bad'>]><LIST/>"))])
+                  await expectError(BWMediaError.invalidXML) { try await self.nov().fetchMediaList() }
+              }
+              func testMediaListOversize() async {
+                  R2URLProtocol.configure([.http(200,Data(repeating:65,count:1_048_577))])
+                  await expectError(BWMediaError.oversizedList) { try await self.nov().fetchMediaList() }
+              }
+              func testMediaDisconnectThenRecovery() async throws {
+                  R2URLProtocol.configure([.failure(.networkConnectionLost),.http(200,data("<LIST/>"))])
+                  let client = nov()
+                  await expectTransport(.networkConnectionLost) { try await client.fetchMediaList() }
+                  let value = try await client.fetchMediaList(); XCTAssertTrue(value.isEmpty)
+              }
+              func testMediaDownloadCorruptJPEG() async throws {
+                  let media = try item()
+                  R2URLProtocol.configure([.http(200,Data([0xff,0xd8,0,0]))])
+                  await expectError(BWDownloadError.invalidJPEG) { try await self.nov().downloadMedia(media) }
+              }
+              func testMediaDownloadTruncated() async throws {
+                  let media = try item(8)
+                  R2URLProtocol.configure([.http(200,Data([0xff,0xd8,0xff,0xd9]))])
+                  await expectError(BWDownloadError.sizeMismatch) { try await self.nov().downloadMedia(media) }
+              }
+              func testMediaOverLimitBeforeRequest() async throws {
+                  let media = try item(5)
+                  await expectError(BWNovatekError.responseTooLarge(limit:4)) { try await self.nov().downloadMedia(media,maxPhotoBytes:4) }
+                  XCTAssertTrue(R2URLProtocol.requests().isEmpty)
+              }
+              func testMediaOversizedActualResponse() async throws {
+                  let media = try item(4)
+                  R2URLProtocol.configure([.http(200,Data(repeating:0,count:5))])
+                  await expectError(BWNovatekError.responseTooLarge(limit:4)) { try await self.nov().downloadMedia(media,maxPhotoBytes:4) }
+              }
+              func testMediaUnsafeMetadata() {
+                  XCTAssertThrowsError(try BWMediaItem(name:"TEST.JPG",remotePath:"A:/DCIM/../TEST.JPG",bytes:4,recordedTime:"")) { XCTAssertEqual($0 as? BWMediaError,.unsafePathOrMetadata) }
+              }
+              func testBLETruncatedAndBadHeader() {
+                  XCTAssertThrowsError(try BWBLECodec.decode(Data([0xab,0x55]))) { XCTAssertEqual($0 as? BWBLEError,.frameTooShort) }
+                  XCTAssertThrowsError(try BWBLECodec.decode(Data([0,0,0,2,1,1]))) { XCTAssertEqual($0 as? BWBLEError,.invalidHeader) }
+              }
+              func testBLELengthAndChecksumThenRecovery() throws {
+                  let valid = try BWBLECodec.makeCommand(0x67,payload:Data([1]))
+                  var badLength = valid; badLength[3] = 0
+                  XCTAssertThrowsError(try BWBLECodec.decode(badLength)) { XCTAssertEqual($0 as? BWBLEError,.lengthMismatch) }
+                  var badChecksum = valid; badChecksum[badChecksum.count-1] ^= 0xff
+                  XCTAssertThrowsError(try BWBLECodec.decode(badChecksum)) { XCTAssertEqual($0 as? BWBLEError,.checksumMismatch) }
+                  let frame = try BWBLECodec.decode(valid); XCTAssertEqual(frame.command,0x67); XCTAssertEqual(frame.payload,Data([1]))
+              }
+              func testBLEOversizedPayload() {
+                  XCTAssertThrowsError(try BWBLECodec.makeCommand(0x67,payload:Data(repeating:0,count:65_534))) { XCTAssertEqual($0 as? BWBLEError,.payloadTooLarge) }
+              }
+              func testRTSPUnreachableEndpointBounded() async {
+                  let client = BWNovatekClient(host:"127.0.0.1",port:1,session:session)
+                  let start = Date()
+                  let report = await client.probeRTSPDescribe(targetHost:"127.0.0.1",port:1,timeout:1.2)
+                  XCTAssertFalse(report.isEmpty); XCTAssertFalse(report.contains("200 OK")); XCTAssertLessThan(Date().timeIntervalSince(start),8)
+                  print("R2_RTSP_UNREACHABLE=\(report)")
+              }
+              func testRTSPPrepareWithoutGatewayBounded() async {
+                  let client = BWNovatekClient(host:"127.0.0.1",port:1,session:session)
+                  let start = Date()
+                  let result = await client.prepareLiveViewRTSP()
+                  XCTAssertFalse(result.httpReachable); XCTAssertEqual(result.host,"127.0.0.1"); XCTAssertEqual(result.port,554)
+                  XCTAssertLessThan(Date().timeIntervalSince(start),12)
+                  print("R2_RTSP_PREPARE=\(result.diagnostic)")
+              }
+          }
+          SWIFT
+          swift test --package-path "$QA_ROOT/source/SharedCore" --scratch-path "$QA_ROOT/shared-build" --filter R2RegressionTests 2>&1 | tee "$QA_ROOT/logs/r2-regression.log"
+          grep -q 'Executed 28 tests, with 0 failures' "$QA_ROOT/logs/r2-regression.log"
+
       - name: Generate isolated XCUITest project
         id: generate
         if: steps.prepare.outcome == 'success'
@@ -116,6 +346,27 @@ jobs:
 
               func testRepeatedTabSwitching() {
                   checkTabs(launchApp(), rounds: 3)
+              }
+
+              func testBackgroundForegroundRecovery() {
+                  let app = launchApp()
+                  checkTabs(app, rounds: 1)
+                  XCUIDevice.shared.press(.home)
+                  XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10) || app.state == .runningBackgroundSuspended)
+                  app.activate()
+                  XCTAssertTrue(app.wait(for: .runningForeground, timeout: 20))
+                  XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 15))
+                  checkTabs(app, rounds: 1)
+              }
+
+              func testTerminateAndRelaunchRecovery() {
+                  let app = launchApp()
+                  checkTabs(app, rounds: 1)
+                  app.terminate()
+                  XCTAssertTrue(app.wait(for: .notRunning, timeout: 15))
+                  app.launch()
+                  XCTAssertTrue(app.wait(for: .runningForeground, timeout: 25))
+                  checkTabs(app, rounds: 1)
               }
           }
           SWIFT
@@ -201,6 +452,7 @@ jobs:
         env:
           PREP: ${{ steps.prepare.outcome }}
           CORE: ${{ steps.core.outcome }}
+          R2: ${{ steps.r2.outcome }}
           GENERATE: ${{ steps.generate.outcome }}
           SIMULATOR: ${{ steps.simulator.outcome }}
           BUILD: ${{ steps.build.outcome }}
@@ -214,6 +466,8 @@ jobs:
             echo "QA_HEAD=$GITHUB_SHA"
             echo "SOURCE_INTEGRITY=$PREP"
             echo "SHARED_CORE_TEST=$CORE"
+            echo "R2_FAULT_INJECTION=$R2"
+            echo "R2_UI_LIFECYCLE=$UI"
             echo "XCODEGEN=$GENERATE"
             echo "SIMULATOR_BOOT=$SIMULATOR"
             echo "IOS_BUILD=$BUILD"
@@ -222,19 +476,19 @@ jobs:
             echo 'RTSP_HARDWARE=UNVERIFIED'
             echo 'GEMINI_LIVE=UNVERIFIED'
             echo 'AUDIO_HARDWARE=UNVERIFIED'
-            if [[ "$PREP" == success && "$CORE" == success && "$GENERATE" == success && "$SIMULATOR" == success && "$BUILD" == success && "$UI" == success ]]; then
-              echo 'FINAL=PASS_SIMULATOR_ONLY'
+            if [[ "$PREP" == success && "$CORE" == success && "$R2" == success && "$GENERATE" == success && "$SIMULATOR" == success && "$BUILD" == success && "$UI" == success ]]; then
+              echo 'FINAL=PASS_R2_SIMULATED_ONLY'
             else
               echo 'FINAL=HOLD'
             fi
           } | tee "$RUNNER_TEMP/BW1300_QA/logs/QA_RESULT.txt" | tee -a "$GITHUB_STEP_SUMMARY"
-          grep -qx 'FINAL=PASS_SIMULATOR_ONLY' "$RUNNER_TEMP/BW1300_QA/logs/QA_RESULT.txt"
+          grep -qx 'FINAL=PASS_R2_SIMULATED_ONLY' "$RUNNER_TEMP/BW1300_QA/logs/QA_RESULT.txt"
 
       - name: Preserve QA report and test logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: BW1300-QA-report
+          name: BW1300-R2-QA-report
           path: ${{ runner.temp }}/BW1300_QA/logs/
           retention-days: 7
           if-no-files-found: warn
