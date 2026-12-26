@@ -79,6 +79,12 @@ final class BridgeViewModel: ObservableObject {
     // Experimental direct glasses live-view / remote shutter / BLE AA15 direct photo
     @Published var showRTSPLivePreview = false
     @Published var rtspSnapshotFeedback: String?
+    @Published var isLiveRTSPAsking = false
+    @Published var liveRTSPLastQuestion: String?
+    @Published var liveRTSPLastReply: String?
+    @Published var liveRTSPLastError: String?
+    @Published var liveRTSPChatHistory: [BWGeminiChatTurn] = []
+    @Published var liveRTSPTransportBadge: String?
     @Published var isCapturingBLEPhoto = false
     @Published var isLiveLooking = false
     @Published var liveCameraProbeReport: String?
@@ -124,6 +130,9 @@ final class BridgeViewModel: ObservableObject {
     }
     @Published var autoAskOnGlassesButtonPhoto: Bool {
         didSet { UserDefaults.standard.set(autoAskOnGlassesButtonPhoto, forKey: "bw1300.ios.autoAskOnGlassesButton") }
+    }
+    @Published var selectedVisionMode: BWGeminiVisionMode {
+        didSet { UserDefaults.standard.set(selectedVisionMode.rawValue, forKey: "bw1300.ios.visionMode") }
     }
     @Published var interpreterSource: InterpreterLanguage {
         didSet { UserDefaults.standard.set(interpreterSource.rawValue, forKey: "bw1300.ios.interpreterSource") }
@@ -180,6 +189,8 @@ final class BridgeViewModel: ObservableObject {
         self.attachOCRToGemini = d.object(forKey: "bw1300.ios.attachOCR") as? Bool ?? true
         self.enableGoogleSearch = d.object(forKey: "bw1300.ios.enableGoogleSearch") as? Bool ?? false
         self.autoAskOnGlassesButtonPhoto = d.object(forKey: "bw1300.ios.autoAskOnGlassesButton") as? Bool ?? true
+        self.selectedVisionMode = d.string(forKey: "bw1300.ios.visionMode")
+            .flatMap(BWGeminiVisionMode.init(rawValue:)) ?? .standard
         let initialSource = d.string(forKey: "bw1300.ios.interpreterSource")
             .flatMap(InterpreterLanguage.init(rawValue:)) ?? .english
         let savedTarget = d.string(forKey: "bw1300.ios.interpreterTarget")
@@ -822,10 +833,112 @@ final class BridgeViewModel: ObservableObject {
         rtspConnectTaskID = nil
         rtspAutoResetAttempted = false
         rtspEngine.onHandshakeTimeout = nil
+        if voice.isListening {
+            _ = voice.stopListening()
+            voice.onAutoCommitTranscript = nil
+        }
+        voice.stopSpeaking()
         rtspEngine.stop()
         if alsoStopHotspot {
             ble.stopLivePreviewWiFi()
         }
+    }
+
+    /// Stage 3 (Dual-Path Live AI): Captures the current upright RTSP frame WITHOUT stopping glasses Wi-Fi,
+    /// sends it to Gemini strictly over iPhone 4G/5G cellular (`requiredInterfaceType = .cellular`),
+    /// and speaks the vivid Vision-Mode reply directly into the glasses earphones!
+    func askLiveRTSPWithGemini(question: String? = nil, rotationDegrees: Int = 270) async {
+        guard !isLiveRTSPAsking else { return }
+        guard let jpeg = rtspEngine.captureCurrentFrameJPEG(rotationDegrees: rotationDegrees), jpeg.count > 1024 else {
+            liveRTSPLastError = "尚未收到完整即時畫面，請稍候 1 秒再問。"
+            return
+        }
+
+        let cleanedQ = question?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let prompt = cleanedQ.isEmpty ? selectedVisionMode.defaultLivePrompt : cleanedQ
+
+        isLiveRTSPAsking = true
+        liveRTSPLastError = nil
+        liveRTSPLastQuestion = prompt
+        defer { isLiveRTSPAsking = false }
+
+        let generator = UIImpactFeedbackGenerator(style: .light)
+        generator.impactOccurred()
+
+        do {
+            let client = try makeGeminiClient(
+                preferCellular: true,
+                visionMode: selectedVisionMode,
+                forceDisableGoogleSearch: true
+            )
+            let reply = try await client.ask(
+                imageData: jpeg,
+                question: prompt,
+                history: liveRTSPChatHistory
+            )
+            let newTurns = [
+                BWGeminiChatTurn(role: .user, text: prompt),
+                BWGeminiChatTurn(role: .model, text: reply)
+            ]
+            liveRTSPChatHistory.append(contentsOf: newTurns)
+            if liveRTSPChatHistory.count > 8 {
+                liveRTSPChatHistory = Array(liveRTSPChatHistory.suffix(8))
+            }
+            liveRTSPLastReply = reply
+            liveRTSPTransportBadge = "4G/5G 同步"
+
+            if selectedVisionMode == .playfulDebate {
+                viveeState.affinity += 1
+                viveeBubble = reply
+            }
+            if autoSpeakAnswers {
+                let pitch: Float = (selectedVisionMode == .playfulDebate) ? viveeState.persona.pitch : 1.0
+                voice.speak(reply, pitchMultiplier: pitch)
+            }
+        } catch {
+            liveRTSPLastError = error.localizedDescription
+        }
+    }
+
+    /// Toggles on-device offline speech recognition while connected to glasses Wi-Fi,
+    /// then automatically sends the spoken question + live glasses frame to Gemini over 4G/5G!
+    func toggleLiveRTSPVoiceQuestion(rotationDegrees: Int = 270) async {
+        if voice.isListening {
+            let spoken = voice.stopListening()
+            voice.onAutoCommitTranscript = nil
+            if !spoken.isEmpty {
+                await askLiveRTSPWithGemini(question: spoken, rotationDegrees: rotationDegrees)
+            }
+            return
+        }
+
+        liveRTSPLastError = nil
+        voice.onAutoCommitTranscript = { [weak self] transcript in
+            guard let self, self.showRTSPLivePreview else { return }
+            self.voice.onAutoCommitTranscript = nil
+            Task { @MainActor [weak self] in
+                await self?.askLiveRTSPWithGemini(question: transcript, rotationDegrees: rotationDegrees)
+            }
+        }
+        do {
+            try await voice.startListening(
+                autoSendOnSilence: true,
+                preferOnDevice: true,
+                silenceSeconds: 1.8
+            )
+        } catch {
+            voice.onAutoCommitTranscript = nil
+            liveRTSPLastError = error.localizedDescription
+        }
+    }
+
+    func clearLiveRTSPConversation() {
+        voice.stopSpeaking()
+        liveRTSPChatHistory.removeAll()
+        liveRTSPLastQuestion = nil
+        liveRTSPLastReply = nil
+        liveRTSPLastError = nil
+        liveRTSPTransportBadge = nil
     }
 
     /// Stage 2: Instant hardware-decoded HD JPEG snapshot from the live RTSP stream.
@@ -1072,8 +1185,16 @@ final class BridgeViewModel: ObservableObject {
         defer { isAsking = false }
 
         do {
-            let useVIVEE = viveeState.usePersonaForGlassesVision
-            let client = try (useVIVEE ? makeVIVEEClient() : makeGeminiClient())
+            let useCustomMode = selectedVisionMode != .standard
+            let useVIVEE = !useCustomMode && viveeState.usePersonaForGlassesVision
+            let client: BWGeminiClient
+            if useCustomMode {
+                client = try makeGeminiClient(visionMode: selectedVisionMode)
+            } else if useVIVEE {
+                client = try makeVIVEEClient()
+            } else {
+                client = try makeGeminiClient()
+            }
             let ocrHints = attachOCRToGemini ? record.ocrLines : []
             let reply = try await client.ask(
                 imageData: data,
@@ -1088,12 +1209,13 @@ final class BridgeViewModel: ObservableObject {
                 ],
                 for: recordID
             )
-            if useVIVEE {
+            let isCompanionStyle = useVIVEE || selectedVisionMode == .playfulDebate
+            if isCompanionStyle {
                 viveeState.affinity += 1
                 viveeBubble = reply
             }
             if autoSpeakAnswers {
-                voice.speak(reply, pitchMultiplier: useVIVEE ? viveeState.persona.pitch : 1.0)
+                voice.speak(reply, pitchMultiplier: isCompanionStyle ? viveeState.persona.pitch : 1.0)
             }
         } catch {
             lastErrorMessage = friendlyGeminiError(error)
@@ -1725,18 +1847,32 @@ final class BridgeViewModel: ObservableObject {
         return BWGeminiClient(configuration: config)
     }
 
-    private func makeGeminiClient() throws -> BWGeminiClient {
+    private func makeGeminiClient(
+        preferCellular: Bool = false,
+        visionMode: BWGeminiVisionMode? = nil,
+        forceDisableGoogleSearch: Bool = false
+    ) throws -> BWGeminiClient {
         guard let apiKey = KeychainStore.read(
             service: KeychainSecretKey.geminiService,
             account: KeychainSecretKey.geminiAccount
         ) else {
             throw BWGeminiError.missingAPIKey
         }
+        let instruction: String
+        if let mode = visionMode, mode != .standard {
+            instruction = mode.buildSystemInstruction(
+                baseInstruction: geminiSystemPrompt,
+                companionName: viveeState.displayName
+            )
+        } else {
+            instruction = geminiSystemPrompt
+        }
         let config = BWGeminiConfiguration(
             apiKey: apiKey,
             model: geminiModel,
-            systemInstruction: geminiSystemPrompt,
-            enableGoogleSearch: enableGoogleSearch
+            systemInstruction: instruction,
+            enableGoogleSearch: forceDisableGoogleSearch ? false : enableGoogleSearch,
+            preferCellular: preferCellular
         )
         return BWGeminiClient(configuration: config)
     }

@@ -34,12 +34,9 @@ private struct PhotoGeminiChatContent: View {
         mediaStore.records.first(where: { $0.id == recordID })
     }
 
-    private let quickPrompts = [
-        "這張照片重點是什麼？",
-        "請翻譯畫面中的文字",
-        "這是什麼東西？",
-        "整理畫面中的文字與數字"
-    ]
+    private var quickPrompts: [String] {
+        vm.selectedVisionMode.quickPrompts
+    }
 
     var body: some View {
         Group {
@@ -49,6 +46,7 @@ private struct PhotoGeminiChatContent: View {
                         ScrollView {
                             VStack(alignment: .leading, spacing: 14) {
                                 photoPreviewCard(rec)
+                                visionModePickerRow
                                 quickActionRow(rec)
 
                                 if let err = vm.lastErrorMessage {
@@ -200,6 +198,50 @@ private struct PhotoGeminiChatContent: View {
                     }
                 }
                 .padding(10)
+            }
+        }
+    }
+
+    private var visionModePickerRow: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(BWGeminiVisionMode.allCases) { mode in
+                        let selected = vm.selectedVisionMode == mode
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.18)) {
+                                vm.selectedVisionMode = mode
+                            }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: mode.systemImage)
+                                    .font(.caption.weight(.semibold))
+                                Text(mode.shortTitle)
+                                    .font(.caption.weight(.semibold))
+                            }
+                            .foregroundStyle(selected ? Color.white : Color.primary)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 7)
+                            .background(
+                                selected ? Color.accentColor : Color(.secondarySystemGroupedBackground),
+                                in: Capsule()
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            if vm.selectedVisionMode != .standard {
+                HStack(spacing: 5) {
+                    Image(systemName: vm.selectedVisionMode.systemImage)
+                        .font(.caption2)
+                        .foregroundStyle(Color.accentColor)
+                    Text("\(vm.selectedVisionMode.shortTitle)：\(vm.selectedVisionMode.subtitle)")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 4)
             }
         }
     }
@@ -3388,7 +3430,12 @@ struct GlassesRTSPLivePreviewView: View {
     @EnvironmentObject private var vm: BridgeViewModel
 
     var body: some View {
-        GlassesRTSPLivePreviewContent(vm: vm, engine: vm.rtspEngine, ble: vm.ble)
+        GlassesRTSPLivePreviewContent(
+            vm: vm,
+            engine: vm.rtspEngine,
+            ble: vm.ble,
+            voice: vm.voice
+        )
     }
 }
 
@@ -3396,6 +3443,7 @@ private struct GlassesRTSPLivePreviewContent: View {
     @ObservedObject var vm: BridgeViewModel
     @ObservedObject var engine: GlassesRTSPLiveEngine
     @ObservedObject var ble: GlassesBLEManager
+    @ObservedObject var voice: VoiceAssistantService
     @Environment(\.scenePhase) private var scenePhase
 
     @State private var fillScreen = false
@@ -3412,6 +3460,10 @@ private struct GlassesRTSPLivePreviewContent: View {
         let mins = engine.elapsedSeconds / 60
         let secs = engine.elapsedSeconds % 60
         return String(format: "%02d:%02d", mins, secs)
+    }
+
+    private var showLiveAICard: Bool {
+        voice.isListening || vm.isLiveRTSPAsking || vm.liveRTSPLastReply != nil || vm.liveRTSPLastError != nil
     }
 
     var body: some View {
@@ -3441,9 +3493,13 @@ private struct GlassesRTSPLivePreviewContent: View {
                     .padding(.horizontal, 24)
             }
 
-            // Camera HUD (Top status bar + Bottom capture deck)
+            // Camera HUD (Top status bar + Vision Modes + Live AI Card + Bottom capture deck)
             VStack(spacing: 0) {
                 topHUDBar
+                if engine.hasReceivedFrame {
+                    liveVisionModeBar
+                        .padding(.top, 8)
+                }
                 if engine.elapsedSeconds >= 120 {
                     thermalWarningBanner
                         .padding(.top, 8)
@@ -3459,6 +3515,12 @@ private struct GlassesRTSPLivePreviewContent: View {
                         .transition(.opacity)
                 }
                 Spacer()
+                if showLiveAICard {
+                    liveAIAnswerCard
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, 10)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
                 bottomControlDeck
             }
         }
@@ -3474,6 +3536,162 @@ private struct GlassesRTSPLivePreviewContent: View {
         .onDisappear {
             vm.stopRTSPLiveStream(alsoStopHotspot: false)
         }
+    }
+
+    private var liveVisionModeBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 7) {
+                ForEach(BWGeminiVisionMode.allCases) { mode in
+                    let selected = vm.selectedVisionMode == mode
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            vm.selectedVisionMode = mode
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: mode.systemImage)
+                                .font(.caption2.weight(.bold))
+                            Text(mode.shortTitle)
+                                .font(.caption2.weight(.semibold))
+                        }
+                        .foregroundStyle(selected ? .black : .white)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(
+                            selected ? Color.white : Color.black.opacity(0.52),
+                            in: Capsule()
+                        )
+                        .overlay(
+                            Capsule()
+                                .stroke(Color.white.opacity(selected ? 0 : 0.22), lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 16)
+        }
+    }
+
+    private var liveAIAnswerCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                if voice.isListening {
+                    Circle()
+                        .fill(Color.red)
+                        .frame(width: 8, height: 8)
+                    Text("離線聆聽中（停頓即送出）")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.white)
+                } else if vm.isLiveRTSPAsking {
+                    ProgressView()
+                        .tint(.white)
+                        .controlSize(.small)
+                    Text("4G/5G 同步詢問・\(vm.selectedVisionMode.shortTitle)...")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.white)
+                } else {
+                    Image(systemName: vm.selectedVisionMode.systemImage)
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.yellow)
+                    Text(vm.selectedVisionMode.shortTitle)
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.white)
+                    if let badge = vm.liveRTSPTransportBadge {
+                        Text(badge)
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.green)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.green.opacity(0.22), in: Capsule())
+                    }
+                }
+
+                Spacer()
+
+                if let reply = vm.liveRTSPLastReply, !vm.isLiveRTSPAsking && !voice.isListening {
+                    Button {
+                        if voice.isSpeaking {
+                            voice.stopSpeaking()
+                        } else {
+                            let pitch: Float = (vm.selectedVisionMode == .playfulDebate) ? vm.viveeState.persona.pitch : 1.0
+                            voice.speak(reply, pitchMultiplier: pitch)
+                        }
+                    } label: {
+                        Image(systemName: voice.isSpeaking ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(voice.isSpeaking ? .orange : .white)
+                            .padding(6)
+                            .background(Color.white.opacity(0.14), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Button {
+                    withAnimation(.easeOut(duration: 0.18)) {
+                        if voice.isListening {
+                            _ = voice.stopListening()
+                            voice.onAutoCommitTranscript = nil
+                        }
+                        vm.clearLiveRTSPConversation()
+                    }
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(.white.opacity(0.8))
+                        .padding(6)
+                        .background(Color.white.opacity(0.12), in: Circle())
+                }
+                .buttonStyle(.plain)
+            }
+
+            if voice.isListening {
+                Text(voice.liveTranscript.isEmpty ? "請直接對著眼鏡或手機說出你的問題（例如：這是什麼？用英文形容它）..." : voice.liveTranscript)
+                    .font(.subheadline)
+                    .foregroundStyle(.white.opacity(0.95))
+                    .lineLimit(3)
+            } else if let err = vm.liveRTSPLastError {
+                Text(err)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                Button {
+                    Task { await vm.captureRTSPFrame(saveToPhotos: true, openInGemini: true, rotationDegrees: rotationDegrees) }
+                } label: {
+                    Label("改為截圖並切回網路問 AI", systemImage: "arrow.triangle.2.circlepath")
+                        .font(.caption2.weight(.semibold))
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.orange)
+                .controlSize(.small)
+            } else if let reply = vm.liveRTSPLastReply {
+                ScrollView {
+                    Text(reply)
+                        .font(.subheadline)
+                        .foregroundStyle(.white)
+                        .lineSpacing(3)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 132)
+
+                HStack {
+                    Spacer()
+                    Button {
+                        Task { await vm.captureRTSPFrame(saveToPhotos: true, openInGemini: true, rotationDegrees: rotationDegrees) }
+                    } label: {
+                        Label("存這張圖進完整對話", systemImage: "arrow.up.right.square")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.white.opacity(0.8))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(13)
+        .background(Color.black.opacity(0.74), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .stroke(Color.white.opacity(0.18), lineWidth: 1)
+        )
     }
 
     private var topHUDBar: some View {
@@ -3706,16 +3924,16 @@ private struct GlassesRTSPLivePreviewContent: View {
     }
 
     private var bottomControlDeck: some View {
-        HStack(spacing: 28) {
-            // Save crisp HD live snapshot to iPhone Photos without stopping stream
+        HStack(spacing: 18) {
+            // 1. Save crisp HD live snapshot to iPhone Photos without stopping stream
             Button {
                 Task { await vm.captureRTSPFrame(saveToPhotos: true, openInGemini: false, rotationDegrees: rotationDegrees) }
             } label: {
                 VStack(spacing: 5) {
                     Image(systemName: "square.and.arrow.down")
-                        .font(.system(size: 19, weight: .semibold))
+                        .font(.system(size: 18, weight: .semibold))
                         .foregroundStyle(engine.hasReceivedFrame ? .white : .white.opacity(0.35))
-                        .frame(width: 50, height: 50)
+                        .frame(width: 48, height: 48)
                         .background(Color.white.opacity(0.15), in: Circle())
                     Text("存相簿")
                         .font(.caption2.weight(.medium))
@@ -3725,31 +3943,57 @@ private struct GlassesRTSPLivePreviewContent: View {
             .buttonStyle(.plain)
             .disabled(!engine.hasReceivedFrame)
 
-            // Main shutter: Capture HD frame, stop hotspot to restore internet, open in Gemini!
+            // 2. Main Shutter: Instant 1-tap 4G/5G Live Look & Speak in selected Vision Mode (NO Wi-Fi disconnect!)
             Button {
-                Task { await vm.captureRTSPFrame(saveToPhotos: true, openInGemini: true, rotationDegrees: rotationDegrees) }
+                Task { await vm.askLiveRTSPWithGemini(question: nil, rotationDegrees: rotationDegrees) }
             } label: {
                 VStack(spacing: 5) {
                     ZStack {
                         Circle()
                             .stroke(Color.white, lineWidth: 3.5)
-                            .frame(width: 72, height: 72)
+                            .frame(width: 68, height: 68)
                         Circle()
                             .fill(engine.hasReceivedFrame ? Color.white : Color.white.opacity(0.3))
-                            .frame(width: 58, height: 58)
-                        Image(systemName: "sparkles")
-                            .font(.system(size: 22, weight: .bold))
-                            .foregroundStyle(.black)
+                            .frame(width: 55, height: 55)
+                        if vm.isLiveRTSPAsking {
+                            ProgressView()
+                                .tint(.black)
+                        } else {
+                            Image(systemName: vm.selectedVisionMode.systemImage)
+                                .font(.system(size: 21, weight: .bold))
+                                .foregroundStyle(.black)
+                        }
                     }
-                    Text("截圖問 AI")
+                    Text("看眼前問")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.white)
                 }
             }
             .buttonStyle(.plain)
-            .disabled(!engine.hasReceivedFrame)
+            .disabled(!engine.hasReceivedFrame || vm.isLiveRTSPAsking)
 
-            // Reconnect (with Novatek LiveView reset) or stop hotspot cleanly to cool glasses
+            // 3. Live Voice Question (On-device offline STT -> 4G/5G Gemini -> Glasses earphones!)
+            Button {
+                Task { await vm.toggleLiveRTSPVoiceQuestion(rotationDegrees: rotationDegrees) }
+            } label: {
+                VStack(spacing: 5) {
+                    Image(systemName: voice.isListening ? "waveform" : "mic.fill")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 48, height: 48)
+                        .background(
+                            voice.isListening ? Color.red : Color.blue.opacity(engine.hasReceivedFrame ? 0.75 : 0.25),
+                            in: Circle()
+                        )
+                    Text(voice.isListening ? "送出" : "語音問")
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.white.opacity(0.9))
+                }
+            }
+            .buttonStyle(.plain)
+            .disabled(!engine.hasReceivedFrame || vm.isLiveRTSPAsking)
+
+            // 4. Reconnect (with Novatek LiveView reset) or stop hotspot cleanly to cool glasses
             Button {
                 if engine.state == .streaming {
                     vm.stopRTSPLiveStream(alsoStopHotspot: true)
@@ -3761,9 +4005,9 @@ private struct GlassesRTSPLivePreviewContent: View {
             } label: {
                 VStack(spacing: 5) {
                     Image(systemName: engine.state == .streaming ? "stop.fill" : "arrow.clockwise")
-                        .font(.system(size: 19, weight: .semibold))
+                        .font(.system(size: 18, weight: .semibold))
                         .foregroundStyle(engine.state == .streaming ? .red : .white)
-                        .frame(width: 50, height: 50)
+                        .frame(width: 48, height: 48)
                         .background(Color.white.opacity(0.15), in: Circle())
                     Text(engine.state == .streaming ? "關熱點" : "重連")
                         .font(.caption2.weight(.medium))
@@ -3772,13 +4016,13 @@ private struct GlassesRTSPLivePreviewContent: View {
             }
             .buttonStyle(.plain)
         }
-        .padding(.horizontal, 24)
+        .padding(.horizontal, 20)
         .padding(.top, 14)
         .padding(.bottom, 22)
         .frame(maxWidth: .infinity)
         .background(
             LinearGradient(
-                colors: [Color.black.opacity(0.0), Color.black.opacity(0.75)],
+                colors: [Color.black.opacity(0.0), Color.black.opacity(0.8)],
                 startPoint: .top,
                 endPoint: .bottom
             )

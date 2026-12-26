@@ -75,7 +75,13 @@ final class VoiceAssistantService: NSObject, ObservableObject {
         routeMode = target
     }
 
-    func startListening(autoSendOnSilence: Bool = false) async throws {
+    private var silenceSeconds: Double = 2.2
+
+    func startListening(
+        autoSendOnSilence: Bool = false,
+        preferOnDevice: Bool = false,
+        silenceSeconds: Double = 2.2
+    ) async throws {
         stopSpeaking()
         stopListening()
 
@@ -93,13 +99,23 @@ final class VoiceAssistantService: NSObject, ObservableObject {
 
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
+        if preferOnDevice && recognizer.supportsOnDeviceRecognition {
+            request.requiresOnDeviceRecognition = true
+        }
         recognitionRequest = request
         autoSendEnabled = autoSendOnSilence
+        self.silenceSeconds = max(1.0, silenceSeconds)
         liveTranscript = ""
         isListening = true
-        statusText = autoSendOnSilence
-            ? "口袋連聊聆聽中（說完停頓 2 秒自動送出）..."
-            : "正在聆聽（支援眼鏡藍牙麥克風）..."
+        if preferOnDevice {
+            statusText = autoSendOnSilence
+                ? "即時語音提問聆聽中（離線辨識，停頓即自動送出）..."
+                : "正在離線聆聽（支援眼鏡藍牙麥克風）..."
+        } else {
+            statusText = autoSendOnSilence
+                ? "口袋連聊聆聽中（說完停頓 2 秒自動送出）..."
+                : "正在聆聽（支援眼鏡藍牙麥克風）..."
+        }
 
         let inputNode = audioEngine.inputNode
         let format = inputNode.outputFormat(forBus: 0)
@@ -139,8 +155,9 @@ final class VoiceAssistantService: NSObject, ObservableObject {
 
     private func scheduleSilenceAutoCommit() {
         silenceTimerTask?.cancel()
+        let delayNs = UInt64(silenceSeconds * 1_000_000_000)
         silenceTimerTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 2_200_000_000)
+            try? await Task.sleep(nanoseconds: delayNs)
             guard let self = self, !Task.isCancelled, self.isListening, self.autoSendEnabled else { return }
             let committed = self.stopListening()
             if !committed.isEmpty {
@@ -167,7 +184,13 @@ final class VoiceAssistantService: NSObject, ObservableObject {
     }
 
     func speak(_ text: String, pitchMultiplier: Float = 1.0) {
-        let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleaned = text
+            .replacingOccurrences(of: "**", with: "")
+            .replacingOccurrences(of: "__", with: "")
+            .replacingOccurrences(of: "`", with: "")
+            .replacingOccurrences(of: "#", with: "")
+            .replacingOccurrences(of: "* ", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty else { return }
         stopSpeaking()
 
