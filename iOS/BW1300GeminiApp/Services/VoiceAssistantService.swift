@@ -1,6 +1,7 @@
 import Foundation
 import AVFoundation
 import Speech
+import Network
 
 enum VoiceAssistantError: Error, LocalizedError {
     case speechPermissionDenied
@@ -870,6 +871,854 @@ extension LiveInterpreterEngine: AVSpeechSynthesizerDelegate {
             if self.pendingSpeechQueue.isEmpty {
                 self.isSpeaking = false
             }
+        }
+    }
+}
+
+// MARK: - Gemini Live Real-Time Bidirectional Voice Engine (Stage 1: Audio-Only, Free-Tier Friendly)
+
+enum GeminiLiveVoicePreset: String, CaseIterable, Identifiable {
+    case aoede = "Aoede"
+    case kore = "Kore"
+    case puck = "Puck"
+    case fenrir = "Fenrir"
+    case charon = "Charon"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .aoede: return "Aoede・自然女聲"
+        case .kore: return "Kore・清晰知性"
+        case .puck: return "Puck・輕快活潑"
+        case .fenrir: return "Fenrir・沉穩男聲"
+        case .charon: return "Charon・低沉磁性"
+        }
+    }
+
+    var shortName: String { rawValue }
+}
+
+/// Thread-safe audio resampler + 100ms chunker running on the AVAudioEngine tap thread.
+/// Converts hardware mic buffers (48kHz/44.1kHz/24kHz/16kHz) to raw 16kHz 16-bit mono little-endian PCM.
+private final class LiveAudioResampler {
+    private let lock = NSLock()
+    private let targetFormat = AVAudioFormat(
+        commonFormat: .pcmFormatInt16,
+        sampleRate: 16_000,
+        channels: 1,
+        interleaved: true
+    )!
+    private var converter: AVAudioConverter?
+    private var pendingPCM = Data()
+    private var muted = false
+    private var sendingEnabled = false
+    /// 100 ms of 16 kHz mono Int16 PCM = 1600 samples * 2 bytes = 3200 bytes.
+    private let chunkByteThreshold = 3200
+
+    func configure(from inputFormat: AVAudioFormat) {
+        lock.lock()
+        converter = AVAudioConverter(from: inputFormat, to: targetFormat)
+        pendingPCM.removeAll(keepingCapacity: true)
+        lock.unlock()
+    }
+
+    func setMuted(_ isMuted: Bool) {
+        lock.lock()
+        muted = isMuted
+        if isMuted {
+            pendingPCM.removeAll(keepingCapacity: true)
+        }
+        lock.unlock()
+    }
+
+    func setSendingEnabled(_ enabled: Bool) {
+        lock.lock()
+        sendingEnabled = enabled
+        if !enabled {
+            pendingPCM.removeAll(keepingCapacity: true)
+        }
+        lock.unlock()
+    }
+
+    func reset() {
+        lock.lock()
+        converter = nil
+        pendingPCM.removeAll(keepingCapacity: false)
+        sendingEnabled = false
+        lock.unlock()
+    }
+
+    func process(buffer: AVAudioPCMBuffer) -> (chunk: Data?, level: Float) {
+        lock.lock()
+        defer { lock.unlock() }
+
+        guard sendingEnabled, !muted, let converter, buffer.frameLength > 0 else {
+            return (nil, 0)
+        }
+
+        let ratio = targetFormat.sampleRate / max(8_000, buffer.format.sampleRate)
+        let outCapacity = max(64, AVAudioFrameCount(ceil(Double(buffer.frameLength) * ratio)) + 16)
+        guard let outBuffer = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: outCapacity) else {
+            return (nil, 0)
+        }
+
+        var hasSupplied = false
+        var convError: NSError?
+        let status = converter.convert(to: outBuffer, error: &convError) { _, outStatus in
+            if hasSupplied {
+                outStatus.pointee = .noDataNow
+                return nil
+            }
+            hasSupplied = true
+            outStatus.pointee = .haveData
+            return buffer
+        }
+
+        guard status != .error, convError == nil, outBuffer.frameLength > 0,
+              let int16Ptr = outBuffer.int16ChannelData?[0] else {
+            return (nil, 0)
+        }
+
+        let sampleCount = Int(outBuffer.frameLength)
+        var sumSquares: Double = 0
+        for i in 0..<sampleCount {
+            let s = Double(int16Ptr[i])
+            sumSquares += s * s
+        }
+        let rms = sqrt(sumSquares / Double(max(1, sampleCount))) / 32768.0
+        let level = Float(min(1.0, max(0.0, rms * 5.5)))
+
+        pendingPCM.append(UnsafeBufferPointer(start: int16Ptr, count: sampleCount))
+
+        if pendingPCM.count >= chunkByteThreshold {
+            let chunk = pendingPCM
+            pendingPCM.removeAll(keepingCapacity: true)
+            return (chunk, level)
+        }
+        return (nil, level)
+    }
+}
+
+/// Real-time full-duplex audio conversation engine backed by Google Gemini Live API (`BidiGenerateContent` WebSocket).
+/// Uses `NWConnection` + `NWProtocolWebSocket` so it can pin to 4G/5G cellular while iPhone stays on glasses Wi-Fi.
+@MainActor
+final class GeminiLiveVoiceEngine: ObservableObject {
+    static let defaultModel = "gemini-live-1"
+
+    @Published var isConnecting = false
+    @Published var isConnected = false
+    @Published var isMicMuted = false
+    @Published var isModelSpeaking = false
+    @Published var micLevel: Float = 0
+    @Published var statusText = "點擊下方按鈕，直接開口與 Gemini 即時聊天"
+    @Published var liveUserTranscript = ""
+    @Published var liveModelTranscript = ""
+    @Published var lastErrorMessage: String?
+    @Published var selectedVoice: GeminiLiveVoicePreset {
+        didSet {
+            UserDefaults.standard.set(selectedVoice.rawValue, forKey: "bw1300.ios.liveVoicePreset")
+        }
+    }
+
+    /// Invoked whenever a Live turn completes (or is interrupted) so transcripts are saved into voice chat history.
+    var onCompleteTurn: (@MainActor (_ userText: String, _ modelText: String) -> Void)?
+
+    private let wsQueue = DispatchQueue(label: "bw1300.gemini.live.ws", qos: .userInitiated)
+    private let audioEngine = AVAudioEngine()
+    private let playerNode = AVAudioPlayerNode()
+    private let resampler = LiveAudioResampler()
+    private let playbackFormat24k = AVAudioFormat(
+        commonFormat: .pcmFormatFloat32,
+        sampleRate: 24_000,
+        channels: 1,
+        interleaved: false
+    )!
+
+    private var connection: NWConnection?
+    private var sessionID: Int = 0
+    private var setupCompleted = false
+    private var audioGraphAttached = false
+    private var audioSessionActive = false
+    private var pendingPlaybackBuffers = 0
+    private var resumptionHandle: String?
+    private var reconnectAttempts = 0
+    private var routeRebuildTask: Task<Void, Never>?
+    private var setupTimeoutTask: Task<Void, Never>?
+    private var routeObserver: NSObjectProtocol?
+    private var lastLevelUpdateAt: TimeInterval = 0
+
+    private var activeAPIKey = ""
+    private var activeModel = GeminiLiveVoiceEngine.defaultModel
+    private var activeSystemPrompt = ""
+    private var activePreferCellular = false
+
+    init() {
+        let saved = UserDefaults.standard.string(forKey: "bw1300.ios.liveVoicePreset")
+        self.selectedVoice = saved.flatMap(GeminiLiveVoicePreset.init(rawValue:)) ?? .aoede
+        routeObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            let reasonRaw = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt ?? 0
+            Task { @MainActor [weak self] in
+                self?.handleAudioRouteChange(reasonRaw: reasonRaw)
+            }
+        }
+    }
+
+    deinit {
+        if let routeObserver {
+            NotificationCenter.default.removeObserver(routeObserver)
+        }
+    }
+
+    // MARK: - Public Controls
+
+    func connect(
+        apiKey: String,
+        model: String = GeminiLiveVoiceEngine.defaultModel,
+        systemPrompt: String,
+        preferCellular: Bool
+    ) async {
+        guard !isConnecting, !isConnected else { return }
+
+        let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedKey.isEmpty else {
+            lastErrorMessage = "尚未設定 Gemini API Key，請先到「設定」頁輸入。"
+            return
+        }
+
+        lastErrorMessage = nil
+        isConnecting = true
+        statusText = "正在確認麥克風權限..."
+
+        let micAllowed = await AVAudioApplication.requestRecordPermission()
+        guard micAllowed else {
+            isConnecting = false
+            statusText = "需要麥克風權限才能即時通話"
+            lastErrorMessage = VoiceAssistantError.micPermissionDenied.localizedDescription
+            return
+        }
+
+        activeAPIKey = trimmedKey
+        activeModel = model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? Self.defaultModel
+            : model.trimmingCharacters(in: .whitespacesAndNewlines)
+        activeSystemPrompt = systemPrompt
+        activePreferCellular = preferCellular
+        reconnectAttempts = 0
+
+        await openConnection(resumingWith: resumptionHandle)
+    }
+
+    func disconnect(userInitiated: Bool = true, clearHistoryHandle: Bool = true) {
+        sessionID += 1
+        setupTimeoutTask?.cancel()
+        setupTimeoutTask = nil
+        routeRebuildTask?.cancel()
+        routeRebuildTask = nil
+
+        flushPendingTranscripts()
+
+        resampler.reset()
+        teardownAudioEngine(deactivateSession: true)
+
+        if let conn = connection {
+            connection = nil
+            sendCloseAndCancel(conn)
+        }
+
+        setupCompleted = false
+        isConnecting = false
+        isConnected = false
+        isModelSpeaking = false
+        isMicMuted = false
+        micLevel = 0
+        pendingPlaybackBuffers = 0
+
+        if userInitiated {
+            statusText = "已結束即時對話，點擊下方按鈕可隨時再開始"
+        }
+        if clearHistoryHandle {
+            resumptionHandle = nil
+        }
+    }
+
+    func toggleMute() {
+        guard isConnected else { return }
+        isMicMuted.toggle()
+        resampler.setMuted(isMicMuted)
+        if isMicMuted {
+            micLevel = 0
+            statusText = "麥克風已靜音（閒置逾 2 分鐘將自動斷線）"
+        } else {
+            statusText = "已連線・直接開口說話（可隨時打斷）"
+        }
+    }
+
+    func interruptModelPlayback() {
+        pendingPlaybackBuffers = 0
+        isModelSpeaking = false
+        if playerNode.isPlaying {
+            playerNode.stop()
+        }
+        if audioEngine.isRunning {
+            playerNode.play()
+        }
+    }
+
+    func sendText(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isConnected, setupCompleted, !trimmed.isEmpty, let conn = connection else { return }
+        interruptModelPlayback()
+        if !liveUserTranscript.isEmpty {
+            liveUserTranscript += " "
+        }
+        liveUserTranscript += trimmed
+        let payload: [String: Any] = [
+            "realtimeInput": [
+                "text": trimmed
+            ]
+        ]
+        sendJSON(payload, on: conn)
+    }
+
+    func resetSessionMemory() {
+        resumptionHandle = nil
+        liveUserTranscript = ""
+        liveModelTranscript = ""
+    }
+
+    // MARK: - WebSocket Connection Lifecycle
+
+    private func openConnection(resumingWith handle: String?) async {
+        sessionID += 1
+        let sid = sessionID
+        setupCompleted = false
+        isConnecting = true
+        statusText = handle == nil ? "正在連線 Gemini Live..." : "正在無縫續接 Gemini Live..."
+
+        // Configure audio session off MainActor first so it's ready as soon as setupComplete arrives.
+        do {
+            try await configureVoiceChatAudioSessionAsync(fallbackSpeakerOnly: false)
+        } catch {
+            do {
+                try await configureVoiceChatAudioSessionAsync(fallbackSpeakerOnly: true)
+            } catch {
+                guard sid == sessionID else { return }
+                isConnecting = false
+                lastErrorMessage = "無法啟動音訊裝置：\(error.localizedDescription)"
+                statusText = "音訊啟動失敗"
+                return
+            }
+        }
+
+        guard sid == sessionID else { return }
+
+        guard let encodedKey = activeAPIKey.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+              let url = URL(string: "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=\(encodedKey)") else {
+            isConnecting = false
+            lastErrorMessage = "API Key 格式無法建立連線網址。"
+            return
+        }
+
+        let wsOptions = NWProtocolWebSocket.Options()
+        wsOptions.autoReplyPing = true
+        wsOptions.maximumMessageSize = 16 * 1024 * 1024
+
+        let params = NWParameters.tls
+        params.defaultProtocolStack.applicationProtocols.insert(wsOptions, at: 0)
+        if activePreferCellular {
+            params.requiredInterfaceType = .cellular
+        }
+
+        let conn = NWConnection(to: .url(url), using: params)
+        self.connection = conn
+
+        setupTimeoutTask?.cancel()
+        setupTimeoutTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 14_000_000_000)
+            guard !Task.isCancelled, let self, self.sessionID == sid, !self.setupCompleted else { return }
+            self.handleConnectionFailure(
+                sid: sid,
+                message: "連線 Gemini Live 逾時（14 秒），請確認行動網路或 Wi-Fi 暢通後再試。",
+                allowAutoResume: false
+            )
+        }
+
+        conn.stateUpdateHandler = { [weak self] state in
+            Task { @MainActor [weak self] in
+                guard let self, self.sessionID == sid else { return }
+                switch state {
+                case .ready:
+                    self.statusText = "已建立通道，正在初始化語音模型..."
+                    self.sendSetupMessage(on: conn, resumptionHandle: handle)
+                    self.receiveNextMessage(on: conn, sid: sid)
+                case .waiting(let err):
+                    self.statusText = "等待網路連線中..."
+                    _ = err
+                case .failed(let err):
+                    self.handleConnectionFailure(
+                        sid: sid,
+                        message: "網路連線失敗：\(err.localizedDescription)",
+                        allowAutoResume: self.setupCompleted
+                    )
+                case .cancelled:
+                    break
+                default:
+                    break
+                }
+            }
+        }
+
+        conn.start(queue: wsQueue)
+    }
+
+    private func sendSetupMessage(on conn: NWConnection, resumptionHandle: String?) {
+        let modelPath = activeModel.hasPrefix("models/") ? activeModel : "models/\(activeModel)"
+        var resumptionDict: [String: Any] = [:]
+        if let handle = resumptionHandle, !handle.isEmpty {
+            resumptionDict["handle"] = handle
+        }
+
+        let setup: [String: Any] = [
+            "setup": [
+                "model": modelPath,
+                "generationConfig": [
+                    "responseModalities": ["AUDIO"],
+                    "speechConfig": [
+                        "voiceConfig": [
+                            "prebuiltVoiceConfig": [
+                                "voiceName": selectedVoice.rawValue
+                            ]
+                        ]
+                    ]
+                ],
+                "inputAudioTranscription": [String: Any](),
+                "outputAudioTranscription": [String: Any](),
+                "contextWindowCompression": [
+                    "slidingWindow": [String: Any]()
+                ],
+                "sessionResumption": resumptionDict,
+                "systemInstruction": [
+                    "parts": [
+                        ["text": activeSystemPrompt]
+                    ]
+                ]
+            ]
+        ]
+        sendJSON(setup, on: conn)
+    }
+
+    private func receiveNextMessage(on conn: NWConnection, sid: Int) {
+        conn.receiveMessage { [weak self] data, context, _, error in
+            guard let self else { return }
+            if let error {
+                Task { @MainActor in
+                    guard self.sessionID == sid else { return }
+                    self.handleConnectionFailure(
+                        sid: sid,
+                        message: "即時語音連線中斷：\(error.localizedDescription)",
+                        allowAutoResume: self.setupCompleted
+                    )
+                }
+                return
+            }
+
+            let wsMeta = context?.protocolMetadata(definition: NWProtocolWebSocket.definition) as? NWProtocolWebSocket.Metadata
+            if wsMeta?.opcode == .close {
+                let codeDesc = wsMeta.map { Self.describeCloseCode($0.closeCode) } ?? "closed"
+                let reason: String = {
+                    guard let data, !data.isEmpty else { return "" }
+                    if let s = String(data: data, encoding: .utf8) {
+                        return s.trimmingCharacters(in: .whitespacesAndNewlines)
+                    }
+                    if data.count > 2, let s = String(data: data.dropFirst(2), encoding: .utf8) {
+                        return s.trimmingCharacters(in: .whitespacesAndNewlines)
+                    }
+                    return ""
+                }()
+                Task { @MainActor in
+                    guard self.sessionID == sid else { return }
+                    self.handleServerClose(sid: sid, codeDesc: codeDesc, reason: reason)
+                }
+                return
+            }
+
+            if let data, !data.isEmpty,
+               (wsMeta == nil || wsMeta?.opcode == .text || wsMeta?.opcode == .binary) {
+                Task { @MainActor in
+                    guard self.sessionID == sid else { return }
+                    self.handleServerJSON(data, sid: sid)
+                }
+            }
+
+            Task { @MainActor in
+                guard self.sessionID == sid, self.connection === conn else { return }
+                self.receiveNextMessage(on: conn, sid: sid)
+            }
+        }
+    }
+
+    private func handleServerJSON(_ data: Data, sid: Int) {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return
+        }
+
+        if root["setupComplete"] != nil {
+            setupTimeoutTask?.cancel()
+            setupTimeoutTask = nil
+            setupCompleted = true
+            isConnecting = false
+            isConnected = true
+            reconnectAttempts = 0
+            do {
+                try startAudioEngineGraph()
+                resampler.setMuted(isMicMuted)
+                resampler.setSendingEnabled(true)
+                statusText = "已連線・直接開口說話（可隨時打斷）"
+            } catch {
+                // Retry once with speaker-only `.voiceChat` if Bluetooth route failed (`1852797029`).
+                Task { @MainActor [weak self] in
+                    guard let self, self.sessionID == sid else { return }
+                    do {
+                        try await self.configureVoiceChatAudioSessionAsync(fallbackSpeakerOnly: true)
+                        guard self.sessionID == sid else { return }
+                        try self.startAudioEngineGraph()
+                        self.resampler.setMuted(self.isMicMuted)
+                        self.resampler.setSendingEnabled(true)
+                        self.statusText = "已連線（手機揚聲器）・直接開口說話"
+                    } catch {
+                        self.handleConnectionFailure(
+                            sid: sid,
+                            message: "麥克風與播音引擎啟動失敗：\(error.localizedDescription)",
+                            allowAutoResume: false
+                        )
+                    }
+                }
+            }
+            return
+        }
+
+        if let update = root["sessionResumptionUpdate"] as? [String: Any],
+           let resumable = update["resumable"] as? Bool, resumable,
+           let newHandle = update["newHandle"] as? String, !newHandle.isEmpty {
+            resumptionHandle = newHandle
+        }
+
+        if root["goAway"] != nil {
+            statusText = "連線即將刷新，自動續接中..."
+            attemptAutoResume(sid: sid)
+            return
+        }
+
+        if let serverContent = root["serverContent"] as? [String: Any] {
+            if let interrupted = serverContent["interrupted"] as? Bool, interrupted {
+                interruptModelPlayback()
+                flushPendingTranscripts()
+            }
+
+            if let inputTrans = serverContent["inputTranscription"] as? [String: Any],
+               let chunk = inputTrans["text"] as? String, !chunk.isEmpty {
+                liveUserTranscript += chunk
+            }
+
+            if let outputTrans = serverContent["outputTranscription"] as? [String: Any],
+               let chunk = outputTrans["text"] as? String, !chunk.isEmpty {
+                liveModelTranscript += chunk
+            }
+
+            if let modelTurn = serverContent["modelTurn"] as? [String: Any],
+               let parts = modelTurn["parts"] as? [[String: Any]] {
+                for part in parts {
+                    if let inlineData = part["inlineData"] as? [String: Any],
+                       let mime = inlineData["mimeType"] as? String,
+                       mime.lowercased().hasPrefix("audio/"),
+                       let b64 = inlineData["data"] as? String,
+                       let pcmData = Data(base64Encoded: b64) {
+                        schedulePCM24kPlayback(pcmData)
+                    }
+                }
+            }
+
+            if let turnComplete = serverContent["turnComplete"] as? Bool, turnComplete {
+                flushPendingTranscripts()
+            }
+        }
+    }
+
+    private func handleServerClose(sid: Int, codeDesc: String, reason: String) {
+        let lower = reason.lowercased()
+        let friendly: String
+        if lower.contains("inactivity") {
+            friendly = "因超過 2 分鐘未說話，Gemini Live 已自動休眠斷線，點按鈕即可重新開始。"
+        } else if lower.contains("quota") || lower.contains("resource_exhausted") || lower.contains("429") || lower.contains("rate") {
+            friendly = "免費方案目前達到即時語音配額上限，請稍候片刻再試，或暫時切換到「傳統問答」模式。"
+        } else if lower.contains("api key") || lower.contains("permission") || lower.contains("unauthorized") {
+            friendly = "API Key 驗證未通過或尚未支援 \(activeModel)：\(reason)"
+        } else if lower.contains("not found") || lower.contains("unsupported") {
+            friendly = "模型 \(activeModel) 目前不可用（\(reason)）。"
+        } else if !reason.isEmpty {
+            friendly = "Gemini Live 已關閉連線（\(codeDesc)）：\(reason)"
+        } else {
+            friendly = "Gemini Live 連線已結束（\(codeDesc)）。"
+        }
+
+        let canResume = setupCompleted && !lower.contains("inactivity") && !lower.contains("quota") && !lower.contains("api key") && !lower.contains("not found")
+        handleConnectionFailure(sid: sid, message: friendly, allowAutoResume: canResume)
+    }
+
+    private func handleConnectionFailure(sid: Int, message: String, allowAutoResume: Bool) {
+        guard sid == sessionID else { return }
+
+        if allowAutoResume, resumptionHandle != nil, reconnectAttempts < 2 {
+            attemptAutoResume(sid: sid)
+            return
+        }
+
+        disconnect(userInitiated: false, clearHistoryHandle: !allowAutoResume)
+        lastErrorMessage = message
+        statusText = "連線已中斷"
+    }
+
+    private func attemptAutoResume(sid: Int) {
+        guard sid == sessionID, let handle = resumptionHandle, reconnectAttempts < 2 else { return }
+        reconnectAttempts += 1
+        let attempt = reconnectAttempts
+
+        resampler.setSendingEnabled(false)
+        if let conn = connection {
+            connection = nil
+            sendCloseAndCancel(conn)
+        }
+        setupCompleted = false
+        isConnected = false
+        isConnecting = true
+        statusText = "正在自動續接對話（第 \(attempt) 次）..."
+
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(attempt) * 800_000_000)
+            guard let self, self.isConnecting else { return }
+            await self.openConnection(resumingWith: handle)
+        }
+    }
+
+    private func flushPendingTranscripts() {
+        let userText = liveUserTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+        let modelText = liveModelTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+        liveUserTranscript = ""
+        liveModelTranscript = ""
+        if !userText.isEmpty || !modelText.isEmpty {
+            onCompleteTurn?(userText, modelText)
+        }
+    }
+
+    private func sendAudioChunk(_ pcm16k: Data) {
+        guard let conn = connection, setupCompleted else { return }
+        let payload: [String: Any] = [
+            "realtimeInput": [
+                "audio": [
+                    "mimeType": "audio/pcm;rate=16000",
+                    "data": pcm16k.base64EncodedString()
+                ]
+            ]
+        ]
+        sendJSON(payload, on: conn)
+    }
+
+    private func sendJSON(_ object: [String: Any], on conn: NWConnection) {
+        guard let data = try? JSONSerialization.data(withJSONObject: object) else { return }
+        let meta = NWProtocolWebSocket.Metadata(opcode: .text)
+        let context = NWConnection.ContentContext(identifier: "liveJSON", metadata: [meta])
+        conn.send(content: data, contentContext: context, isComplete: true, completion: .contentProcessed { _ in })
+    }
+
+    private func sendCloseAndCancel(_ conn: NWConnection) {
+        let meta = NWProtocolWebSocket.Metadata(opcode: .close)
+        meta.closeCode = .protocolCode(.normalClosure)
+        let context = NWConnection.ContentContext(identifier: "liveClose", metadata: [meta])
+        conn.send(content: nil, contentContext: context, isComplete: true, completion: .contentProcessed { _ in
+            conn.cancel()
+        })
+    }
+
+    private nonisolated static func describeCloseCode(_ code: NWProtocolWebSocket.CloseCode) -> String {
+        switch code {
+        case .protocolCode(let defined):
+            return "\(defined)"
+        case .applicationCode(let raw):
+            return "\(raw)"
+        case .privateCode(let raw):
+            return "\(raw)"
+        @unknown default:
+            return "unknown"
+        }
+    }
+
+    // MARK: - Full-Duplex Audio Engine (16kHz Mic Tap + 24kHz PlayerNode)
+
+    private func configureVoiceChatAudioSessionAsync(fallbackSpeakerOnly: Bool) async throws {
+        try await Task.detached(priority: .userInitiated) {
+            let session = AVAudioSession.sharedInstance()
+            try? session.setActive(false, options: .notifyOthersOnDeactivation)
+            let options: AVAudioSession.CategoryOptions = fallbackSpeakerOnly
+                ? [.defaultToSpeaker]
+                : [.allowBluetooth, .allowBluetoothA2DP, .defaultToSpeaker]
+            // `.voiceChat` enables Apple's hardware Acoustic Echo Cancellation (AEC) so speaker audio doesn't self-interrupt.
+            try session.setCategory(.playAndRecord, mode: .voiceChat, options: options)
+            try? session.setPreferredSampleRate(24_000)
+            try? session.setPreferredIOBufferDuration(0.02)
+            try session.setActive(true)
+        }.value
+        audioSessionActive = true
+    }
+
+    private func startAudioEngineGraph() throws {
+        if audioEngine.isRunning {
+            audioEngine.stop()
+        }
+        audioEngine.inputNode.removeTap(onBus: 0)
+        if playerNode.isPlaying {
+            playerNode.stop()
+        }
+        if audioGraphAttached {
+            audioEngine.detach(playerNode)
+            audioGraphAttached = false
+        }
+        audioEngine.reset()
+
+        audioEngine.attach(playerNode)
+        audioEngine.connect(playerNode, to: audioEngine.mainMixerNode, format: playbackFormat24k)
+        audioGraphAttached = true
+
+        let inputNode = audioEngine.inputNode
+        let inputFormat = inputNode.outputFormat(forBus: 0)
+        guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else {
+            throw NSError(
+                domain: "BW1300GeminiLive",
+                code: 2,
+                userInfo: [NSLocalizedDescriptionKey: "找不到可用的麥克風輸入格式，請重新開啟即時對話。"]
+            )
+        }
+
+        resampler.configure(from: inputFormat)
+        let localResampler = resampler
+        let sid = sessionID
+
+        inputNode.installTap(onBus: 0, bufferSize: 2048, format: inputFormat) { [weak self] buffer, _ in
+            let (chunk, level) = localResampler.process(buffer: buffer)
+            if let chunk {
+                Task { @MainActor [weak self] in
+                    guard let self, self.sessionID == sid, self.isConnected else { return }
+                    self.sendAudioChunk(chunk)
+                    let now = Date().timeIntervalSinceReferenceDate
+                    if now - self.lastLevelUpdateAt > 0.08 {
+                        self.lastLevelUpdateAt = now
+                        self.micLevel = level
+                    }
+                }
+            } else if level > 0.01 {
+                Task { @MainActor [weak self] in
+                    guard let self, self.sessionID == sid, self.isConnected else { return }
+                    let now = Date().timeIntervalSinceReferenceDate
+                    if now - self.lastLevelUpdateAt > 0.08 {
+                        self.lastLevelUpdateAt = now
+                        self.micLevel = level
+                    }
+                }
+            }
+        }
+
+        audioEngine.prepare()
+        try audioEngine.start()
+        playerNode.play()
+    }
+
+    private func teardownAudioEngine(deactivateSession: Bool) {
+        if playerNode.isPlaying {
+            playerNode.stop()
+        }
+        if audioEngine.isRunning {
+            audioEngine.stop()
+        }
+        audioEngine.inputNode.removeTap(onBus: 0)
+        if audioGraphAttached {
+            audioEngine.detach(playerNode)
+            audioGraphAttached = false
+        }
+        audioEngine.reset()
+
+        if deactivateSession && audioSessionActive {
+            audioSessionActive = false
+            Task.detached(priority: .utility) {
+                try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            }
+        }
+    }
+
+    private func schedulePCM24kPlayback(_ pcm16Data: Data) {
+        let sampleCount = pcm16Data.count / 2
+        guard sampleCount > 0, audioEngine.isRunning else { return }
+        guard let buffer = AVAudioPCMBuffer(
+            pcmFormat: playbackFormat24k,
+            frameCapacity: AVAudioFrameCount(sampleCount)
+        ), let floatChannel = buffer.floatChannelData?[0] else {
+            return
+        }
+
+        buffer.frameLength = AVAudioFrameCount(sampleCount)
+        pcm16Data.withUnsafeBytes { raw in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            for i in 0..<sampleCount {
+                let lo = UInt16(bytes[i * 2])
+                let hi = UInt16(bytes[i * 2 + 1])
+                let sample = Int16(bitPattern: lo | (hi << 8))
+                floatChannel[i] = Float(sample) / 32768.0
+            }
+        }
+
+        if !playerNode.isPlaying {
+            playerNode.play()
+        }
+        pendingPlaybackBuffers += 1
+        isModelSpeaking = true
+
+        let sid = sessionID
+        playerNode.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.sessionID == sid else { return }
+                self.pendingPlaybackBuffers = max(0, self.pendingPlaybackBuffers - 1)
+                if self.pendingPlaybackBuffers == 0 {
+                    self.isModelSpeaking = false
+                }
+            }
+        }
+    }
+
+    private func handleAudioRouteChange(reasonRaw: UInt) {
+        guard isConnected, setupCompleted else { return }
+        guard let reason = AVAudioSession.RouteChangeReason(rawValue: reasonRaw) else { return }
+        switch reason {
+        case .newDeviceAvailable, .oldDeviceUnavailable, .override, .routeConfigurationChange:
+            routeRebuildTask?.cancel()
+            let sid = sessionID
+            routeRebuildTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 350_000_000)
+                guard !Task.isCancelled, let self, self.sessionID == sid, self.isConnected else { return }
+                do {
+                    self.resampler.setSendingEnabled(false)
+                    try self.startAudioEngineGraph()
+                    self.resampler.setMuted(self.isMicMuted)
+                    self.resampler.setSendingEnabled(true)
+                } catch {
+                    self.lastErrorMessage = "切換耳機後重啟音訊失敗，請重新開啟即時對話。"
+                    self.disconnect(userInitiated: false, clearHistoryHandle: false)
+                }
+            }
+        default:
+            break
         }
     }
 }

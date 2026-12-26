@@ -316,7 +316,7 @@ private struct GlassesSyncDashboard: View {
                             Text("語音聊")
                                 .font(.headline)
                                 .foregroundStyle(.primary)
-                            Text("免手持耳機對話")
+                            Text("Gemini Live 即時通話")
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)

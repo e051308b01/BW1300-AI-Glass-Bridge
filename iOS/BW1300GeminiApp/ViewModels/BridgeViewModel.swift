@@ -26,6 +26,7 @@ final class BridgeViewModel: ObservableObject {
     let rtspEngine = GlassesRTSPLiveEngine()
     let mediaStore = LocalMediaStore()
     let voice = VoiceAssistantService()
+    let liveVoice = GeminiLiveVoiceEngine()
     let interpreter = LiveInterpreterEngine()
     private let novatek = BWNovatekClient()
 
@@ -234,6 +235,21 @@ final class BridgeViewModel: ObservableObject {
 
         interpreter.onEngineError = { [weak self] message in
             self?.interpreterError = message
+        }
+
+        liveVoice.onCompleteTurn = { [weak self] userText, modelText in
+            guard let self else { return }
+            var turns: [BWGeminiChatTurn] = []
+            if !userText.isEmpty {
+                turns.append(BWGeminiChatTurn(role: .user, text: userText))
+            }
+            if !modelText.isEmpty {
+                turns.append(BWGeminiChatTurn(role: .model, text: modelText))
+            }
+            guard !turns.isEmpty else { return }
+            let sid = self.mediaStore.appendVoiceTurns(turns, sessionID: self.activeVoiceSessionID)
+            self.activeVoiceSessionID = sid
+            self.voiceChatHistory.append(contentsOf: turns)
         }
 
         // Automatically connect BLE on launch so user never has to tap "查電量" manually.
@@ -625,9 +641,54 @@ final class BridgeViewModel: ObservableObject {
 
     func clearVoiceChat() {
         voice.stopSpeaking()
+        liveVoice.resetSessionMemory()
         activeVoiceSessionID = nil
         voiceChatHistory.removeAll()
         lastErrorMessage = nil
+    }
+
+    func toggleGeminiLiveVoice() async {
+        if liveVoice.isConnected || liveVoice.isConnecting {
+            stopGeminiLiveVoice()
+        } else {
+            await startGeminiLiveVoice()
+        }
+    }
+
+    func startGeminiLiveVoice() async {
+        lastErrorMessage = nil
+        liveVoice.lastErrorMessage = nil
+        guard let apiKey = KeychainStore.read(
+            service: KeychainSecretKey.geminiService,
+            account: KeychainSecretKey.geminiAccount
+        )?.trimmingCharacters(in: .whitespacesAndNewlines), !apiKey.isEmpty else {
+            liveVoice.lastErrorMessage = "尚未設定 Gemini API Key，請先到「設定」頁輸入。"
+            return
+        }
+
+        // Ensure other audio engines release the session cleanly before opening full-duplex voice chat.
+        if interpreter.isRunning {
+            interpreter.stop(deactivateAudioSession: false)
+        }
+        voice.resetAudioRoute()
+
+        let onGlassesSubnet = BWNovatekClient.localWiFiIPv4Address()?.hasPrefix("192.168.1.") == true
+        let systemPrompt = """
+        你是一位透過智慧眼鏡或耳機與使用者即時對話的 AI 語音夥伴。
+        請一律使用自然、口語、親切的台灣繁體中文回答（若使用者改講其他語言，則配合該語言回答）。
+        回答請簡短流暢、像真人聊天一樣，不要唸出 Markdown 符號、星號或條列編號，重點控制在 2 到 4 句內，方便隨時互動與打斷。
+        """
+
+        await liveVoice.connect(
+            apiKey: apiKey,
+            model: GeminiLiveVoiceEngine.defaultModel,
+            systemPrompt: systemPrompt,
+            preferCellular: onGlassesSubnet
+        )
+    }
+
+    func stopGeminiLiveVoice() {
+        liveVoice.disconnect(userInitiated: true, clearHistoryHandle: false)
     }
 
     // MARK: - Direct Glasses Lens (HD Wi-Fi First + Enhanced BLE AA15 Fallback)
@@ -1314,6 +1375,9 @@ final class BridgeViewModel: ObservableObject {
     // MARK: - Simultaneous Interpretation (英 / 韓 / 日 ⇄ 繁中)
 
     func openInterpreter() {
+        if liveVoice.isConnected || liveVoice.isConnecting {
+            liveVoice.disconnect(userInitiated: false, clearHistoryHandle: false)
+        }
         voice.resetAudioRoute()
         interpreterError = nil
         interpreterSaveNotice = nil
@@ -1339,6 +1403,9 @@ final class BridgeViewModel: ObservableObject {
         guard hasGeminiAPIKey else {
             interpreterError = "尚未設定 Gemini API Key，請先到「設定」頁輸入後即可開始同聲傳譯。"
             return
+        }
+        if liveVoice.isConnected || liveVoice.isConnecting {
+            liveVoice.disconnect(userInitiated: false, clearHistoryHandle: false)
         }
         voice.resetAudioRoute()
         do {
