@@ -800,8 +800,8 @@ final class BridgeViewModel: ObservableObject {
     }
 
     /// Stage 2: Instant hardware-decoded HD JPEG snapshot from the live RTSP stream.
-    func captureRTSPFrame(saveToPhotos: Bool, openInGemini: Bool) async {
-        guard let jpeg = rtspEngine.captureCurrentFrameJPEG(), jpeg.count > 1024 else {
+    func captureRTSPFrame(saveToPhotos: Bool, openInGemini: Bool, rotationDegrees: Int = 270) async {
+        guard let jpeg = rtspEngine.captureCurrentFrameJPEG(rotationDegrees: rotationDegrees), jpeg.count > 1024 else {
             rtspSnapshotFeedback = "尚未收到完整畫面，請稍候 1 秒再截圖。"
             return
         }

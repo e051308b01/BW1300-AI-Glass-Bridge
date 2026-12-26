@@ -118,7 +118,7 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
     }
 
     private let queue = DispatchQueue(label: "bw1300.rtsp.live.engine", qos: .userInteractive)
-    private let pixelLock = NSLock()
+    private let gopLock = NSLock()
     private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
 
     private var connection: NWConnection?
@@ -134,14 +134,19 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
     private var sessionID: String?
     private var videoChannel: UInt8 = 0
     private var cseq: Int = 0
-    private var receiveBuffer = Data()
 
-    // H.264 RFC 6184 depacketization & VideoToolbox state
+    // Zero-copy read buffer with O(1) cursor (avoids memmove on every RTP packet!)
+    private var receiveBuffer = Data()
+    private var readOffset: Int = 0
+
+    // H.264 RFC 6184 depacketization state
     private var spsData: Data?
     private var ppsData: Data?
     private var formatDescription: CMVideoFormatDescription?
-    private var decompressionSession: VTDecompressionSession?
-    private var latestPixelBuffer: CVPixelBuffer?
+
+    // Lightweight latest-GOP ring buffer for zero-overhead live playback + instant on-demand HD snapshots
+    private var latestGOPFormat: CMVideoFormatDescription?
+    private var latestGOPFrames: [Data] = []
 
     private var fuBuffer = Data()
     private var isAssemblingFU = false
@@ -174,6 +179,8 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
             self.phase = .awaitingDescribe
             self.cseq = 0
             self.receiveBuffer.removeAll(keepingCapacity: true)
+            self.receiveBuffer.reserveCapacity(262_144)
+            self.readOffset = 0
             self.spsData = nil
             self.ppsData = nil
             self.hasDecodedFirstIDR = false
@@ -182,7 +189,9 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
 
             self.publishState(.connecting, status: "正在連線眼鏡 RTSP 串流...")
 
-            let params = NWParameters.tcp
+            let tcpOptions = NWProtocolTCP.Options()
+            tcpOptions.noDelay = true
+            let params = NWParameters(tls: nil, tcp: tcpOptions)
             params.requiredInterfaceType = .wifi
             let nwPort = NWEndpoint.Port(rawValue: port) ?? NWEndpoint.Port(integerLiteral: 554)
             let conn = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: params)
@@ -223,14 +232,60 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
         }
     }
 
-    /// Captures the latest hardware-decoded live video frame as a crisp JPEG (0.90 quality).
-    func captureCurrentFrameJPEG() -> Data? {
-        pixelLock.lock()
-        let pb = latestPixelBuffer
-        pixelLock.unlock()
+    /// On-demand hardware decode of the latest cached GOP into a crisp upright JPEG (zero cost during playback!).
+    func captureCurrentFrameJPEG(rotationDegrees: Int = 0) -> Data? {
+        gopLock.lock()
+        let fmt = latestGOPFormat
+        let frames = latestGOPFrames
+        gopLock.unlock()
 
-        guard let pixelBuffer = pb else { return nil }
-        let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
+        guard let formatDesc = fmt, !frames.isEmpty else { return nil }
+
+        let attrs: [CFString: Any] = [
+            kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferIOSurfacePropertiesKey: [:] as [String: Any]
+        ]
+        var vtOut: VTDecompressionSession?
+        guard VTDecompressionSessionCreate(
+            allocator: kCFAllocatorDefault,
+            formatDescription: formatDesc,
+            decoderSpecification: nil,
+            imageBufferAttributes: attrs as CFDictionary,
+            outputCallback: nil,
+            decompressionSessionOut: &vtOut
+        ) == noErr, let vt = vtOut else {
+            return nil
+        }
+        defer { VTDecompressionSessionInvalidate(vt) }
+
+        var decodedPixelBuffer: CVPixelBuffer?
+        for avcc in frames {
+            guard let sb = createSampleBuffer(fromAVCC: avcc, formatDescription: formatDesc) else { continue }
+            _ = VTDecompressionSessionDecodeFrame(
+                vt,
+                sampleBuffer: sb,
+                flags: [],
+                infoFlagsOut: nil
+            ) { status, _, imageBuffer, _, _ in
+                if status == noErr, let pb = imageBuffer {
+                    decodedPixelBuffer = pb
+                }
+            }
+        }
+
+        guard let pixelBuffer = decodedPixelBuffer else { return nil }
+        var ciImage = CIImage(cvPixelBuffer: pixelBuffer)
+        let normRot = ((rotationDegrees % 360) + 360) % 360
+        switch normRot {
+        case 90:
+            ciImage = ciImage.oriented(.right)
+        case 180:
+            ciImage = ciImage.oriented(.down)
+        case 270:
+            ciImage = ciImage.oriented(.left)
+        default:
+            break
+        }
         guard let cgImage = ciContext.createCGImage(ciImage, from: ciImage.extent) else {
             return nil
         }
@@ -319,32 +374,30 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
         phase = .idle
         sessionID = nil
         receiveBuffer.removeAll(keepingCapacity: false)
+        readOffset = 0
         fuBuffer.removeAll(keepingCapacity: false)
         isAssemblingFU = false
         accessUnitAVCC.removeAll(keepingCapacity: false)
         currentFrameIsIDR = false
         currentTimestamp = nil
         hasDecodedFirstIDR = false
-
-        if let vt = decompressionSession {
-            VTDecompressionSessionInvalidate(vt)
-            decompressionSession = nil
-        }
         formatDescription = nil
-        pixelLock.lock()
-        latestPixelBuffer = nil
-        pixelLock.unlock()
+
+        gopLock.lock()
+        latestGOPFormat = nil
+        latestGOPFrames.removeAll(keepingCapacity: false)
+        gopLock.unlock()
 
         DispatchQueue.main.async { [weak self] in
             self?.displayLayer?.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
         }
     }
 
-    // MARK: - Unified TCP Interleaved ($) + RTSP Text Framing Loop
+    // MARK: - Zero-Copy TCP Interleaved ($) + RTSP Text Framing Loop
 
     private func receiveLoopLocked() {
         guard let conn = connection else { return }
-        conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
+        conn.receive(minimumIncompleteLength: 1, maximumLength: 131_072) { [weak self] data, _, isComplete, error in
             guard let self else { return }
             if let data, !data.isEmpty {
                 self.receiveBuffer.append(data)
@@ -374,59 +427,73 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
         let headerSep = Data([0x0D, 0x0A, 0x0D, 0x0A]) // \r\n\r\n
         let rtspPrefix = Data("RTSP/".utf8)
 
-        while !receiveBuffer.isEmpty {
-            let first = receiveBuffer[receiveBuffer.startIndex]
+        while readOffset < receiveBuffer.count {
+            let remaining = receiveBuffer.count - readOffset
+            let first = receiveBuffer[readOffset]
 
             // Case 1: RTSP Interleaved Binary Frame: `$` (0x24) + channel(1) + length(2) + payload
             if first == 0x24 {
-                guard receiveBuffer.count >= 4 else { return }
-                let s = receiveBuffer.startIndex
-                let channel = receiveBuffer[s + 1]
-                let len = (Int(receiveBuffer[s + 2]) << 8) | Int(receiveBuffer[s + 3])
-                guard receiveBuffer.count >= 4 + len else { return }
+                guard remaining >= 4 else { break }
+                let channel = receiveBuffer[readOffset + 1]
+                let len = (Int(receiveBuffer[readOffset + 2]) << 8) | Int(receiveBuffer[readOffset + 3])
+                guard remaining >= 4 + len else { break }
 
-                let payload = receiveBuffer.subdata(in: (s + 4)..<(s + 4 + len))
-                receiveBuffer.removeSubrange(s..<(s + 4 + len))
+                let payloadStart = readOffset + 4
+                let payloadEnd = payloadStart + len
+                readOffset = payloadEnd
 
-                if channel == videoChannel {
+                if channel == videoChannel && len >= 13 {
+                    let payload = receiveBuffer.subdata(in: payloadStart..<payloadEnd)
                     handleRTPVideoPacketLocked(payload)
                 }
                 continue
             }
 
             // Case 2: RTSP Text Response (`RTSP/1.0 200 OK...`)
-            if receiveBuffer.count >= 5,
-               receiveBuffer.prefix(5) == rtspPrefix {
-                guard let sepRange = receiveBuffer.range(of: headerSep) else { return }
-                let headerData = receiveBuffer.subdata(in: receiveBuffer.startIndex..<sepRange.lowerBound)
+            if remaining >= 5 &&
+               receiveBuffer[readOffset] == 0x52 && // R
+               receiveBuffer[readOffset + 1] == 0x54 && // T
+               receiveBuffer[readOffset + 2] == 0x53 && // S
+               receiveBuffer[readOffset + 3] == 0x50 && // P
+               receiveBuffer[readOffset + 4] == 0x2F {  // /
+                let searchRange = readOffset..<receiveBuffer.count
+                guard let sepRange = receiveBuffer.range(of: headerSep, in: searchRange) else { break }
+                let headerData = receiveBuffer.subdata(in: readOffset..<sepRange.lowerBound)
                 let headerText = String(decoding: headerData, as: UTF8.self)
                 let contentLength = parseContentLength(from: headerText)
-                let totalLen = receiveBuffer.distance(from: receiveBuffer.startIndex, to: sepRange.upperBound) + contentLength
-                guard receiveBuffer.count >= totalLen else { return }
+                let bodyEnd = sepRange.upperBound + contentLength
+                guard bodyEnd <= receiveBuffer.count else { break }
 
-                let bodyStart = sepRange.upperBound
-                let bodyEnd = receiveBuffer.index(bodyStart, offsetBy: contentLength)
                 let bodyText = contentLength > 0
-                    ? String(decoding: receiveBuffer.subdata(in: bodyStart..<bodyEnd), as: UTF8.self)
+                    ? String(decoding: receiveBuffer.subdata(in: sepRange.upperBound..<bodyEnd), as: UTF8.self)
                     : ""
-                receiveBuffer.removeSubrange(receiveBuffer.startIndex..<bodyEnd)
-
+                readOffset = bodyEnd
                 handleRTSPResponseLocked(headers: headerText, body: bodyText)
                 continue
             }
 
             // Case 3: Resync forward to next `$` (0x24) or `RTSP/`
-            let nextDollar = receiveBuffer.dropFirst().firstIndex(of: 0x24)
-            let nextRTSP = receiveBuffer.dropFirst().range(of: rtspPrefix)?.lowerBound
+            let searchRange = (readOffset + 1)..<receiveBuffer.count
+            let nextDollar = receiveBuffer[searchRange].firstIndex(of: 0x24)
+            let nextRTSP = receiveBuffer.range(of: rtspPrefix, in: searchRange)?.lowerBound
             if let cut = [nextDollar, nextRTSP].compactMap({ $0 }).min() {
-                receiveBuffer.removeSubrange(receiveBuffer.startIndex..<cut)
+                readOffset = cut
             } else {
-                // Keep up to 4 trailing bytes in case "RTSP/" spans packets
-                if receiveBuffer.count > 4 {
-                    receiveBuffer.removeFirst(receiveBuffer.count - 4)
+                // Keep at most 4 trailing bytes in case "RTSP/" spans packets
+                if remaining > 4 {
+                    readOffset = receiveBuffer.count - 4
                 }
-                return
+                break
             }
+        }
+
+        // Compact buffer in O(1) amortized fashion while guaranteeing startIndex == 0
+        if readOffset >= receiveBuffer.count {
+            receiveBuffer.removeAll(keepingCapacity: true)
+            readOffset = 0
+        } else if readOffset >= 65_536 {
+            receiveBuffer = Data(receiveBuffer.dropFirst(readOffset))
+            readOffset = 0
         }
     }
 
@@ -500,7 +567,7 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
                        let pps = Data(base64Encoded: sets[1].trimmingCharacters(in: .whitespacesAndNewlines)) {
                         spsData = sps
                         ppsData = pps
-                        rebuildDecoderIfReadyLocked()
+                        rebuildFormatDescriptionIfReadyLocked()
                     }
                 }
             }
@@ -619,14 +686,14 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
         if naluType == 7 { // SPS
             if spsData != nalu {
                 spsData = nalu
-                rebuildDecoderIfReadyLocked()
+                rebuildFormatDescriptionIfReadyLocked()
             }
             return
         }
         if naluType == 8 { // PPS
             if ppsData != nalu {
                 ppsData = nalu
-                rebuildDecoderIfReadyLocked()
+                rebuildFormatDescriptionIfReadyLocked()
             }
             return
         }
@@ -641,7 +708,7 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
         accessUnitAVCC.append(nalu)
     }
 
-    private func rebuildDecoderIfReadyLocked() {
+    private func rebuildFormatDescriptionIfReadyLocked() {
         guard let sps = spsData, let pps = ppsData else { return }
 
         var fmtOut: CMVideoFormatDescription?
@@ -674,27 +741,6 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
         DispatchQueue.main.async { [weak self] in
             self?.videoDimensionsText = "\(dims.width)×\(dims.height)"
         }
-
-        if let oldVT = decompressionSession {
-            VTDecompressionSessionInvalidate(oldVT)
-            decompressionSession = nil
-        }
-
-        let attrs: [CFString: Any] = [
-            kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA,
-            kCVPixelBufferIOSurfacePropertiesKey: [:] as [String: Any]
-        ]
-        var vtOut: VTDecompressionSession?
-        if VTDecompressionSessionCreate(
-            allocator: kCFAllocatorDefault,
-            formatDescription: fmt,
-            decoderSpecification: nil,
-            imageBufferAttributes: attrs as CFDictionary,
-            outputCallback: nil,
-            decompressionSessionOut: &vtOut
-        ) == noErr {
-            decompressionSession = vtOut
-        }
     }
 
     private func flushAccessUnitLocked() {
@@ -709,40 +755,35 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
             hasDecodedFirstIDR = true
         }
 
+        // Cache compressed GOP frames in RAM (zero CPU/GPU decode work until snapshot is requested!)
+        gopLock.lock()
+        latestGOPFormat = fmt
+        if isIDR {
+            latestGOPFrames.removeAll(keepingCapacity: true)
+        }
+        if latestGOPFrames.count < 90 {
+            latestGOPFrames.append(avcc)
+        }
+        gopLock.unlock()
+
         guard let sampleBuffer = createSampleBuffer(fromAVCC: avcc, formatDescription: fmt) else {
             return
         }
 
         framesInCurrentSecond += 1
 
-        // 1. Hardware render directly into AVSampleBufferDisplayLayer (zero-copy, ultra-low latency)
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            if let renderer = self.displayLayer?.sampleBufferRenderer {
-                if renderer.status == .failed {
-                    renderer.flush()
-                }
-                if renderer.isReadyForMoreMediaData {
-                    renderer.enqueue(sampleBuffer)
-                }
+        // Direct hardware rendering on Apple's media engine (AVSampleBufferDisplayLayer)
+        if let renderer = displayLayer?.sampleBufferRenderer {
+            if renderer.status == .failed {
+                renderer.flush()
             }
-            if !self.hasReceivedFrame {
-                self.hasReceivedFrame = true
+            if renderer.isReadyForMoreMediaData {
+                renderer.enqueue(sampleBuffer)
             }
         }
-
-        // 2. Hardware decode latest frame into CVPixelBuffer for instant HD snapshots
-        if let vt = decompressionSession {
-            _ = VTDecompressionSessionDecodeFrame(
-                vt,
-                sampleBuffer: sampleBuffer,
-                flags: [],
-                infoFlagsOut: nil
-            ) { [weak self] decodeStatus, _, imageBuffer, _, _ in
-                guard let self, decodeStatus == noErr, let pb = imageBuffer else { return }
-                self.pixelLock.lock()
-                self.latestPixelBuffer = pb
-                self.pixelLock.unlock()
+        if !hasReceivedFrame {
+            DispatchQueue.main.async { [weak self] in
+                self?.hasReceivedFrame = true
             }
         }
     }
@@ -777,10 +818,9 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
 
         var sampleBuffer: CMSampleBuffer?
         var sampleSize = length
-        let now = CMClockGetTime(CMClockGetHostTimeClock())
         var timing = CMSampleTimingInfo(
-            duration: CMTime(value: 1, timescale: 30),
-            presentationTimeStamp: now,
+            duration: .invalid,
+            presentationTimeStamp: .zero,
             decodeTimeStamp: .invalid
         )
         guard CMSampleBufferCreateReady(

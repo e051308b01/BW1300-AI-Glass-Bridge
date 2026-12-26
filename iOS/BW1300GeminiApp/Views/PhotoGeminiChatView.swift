@@ -3399,6 +3399,7 @@ private struct GlassesRTSPLivePreviewContent: View {
     @Environment(\.scenePhase) private var scenePhase
 
     @State private var fillScreen = false
+    @AppStorage("bw1300.ios.rtspRotationDegrees") private var rotationDegrees: Int = 270
     @State private var localWiFiIP: String? = BWNovatekClient.localWiFiIPv4Address()
     @State private var isWakingHotspot = false
     @State private var wakeFeedback: String?
@@ -3417,14 +3418,22 @@ private struct GlassesRTSPLivePreviewContent: View {
         ZStack {
             Color.black.ignoresSafeArea()
 
-            // Hardware-accelerated H.264 AVSampleBufferDisplayLayer viewport
-            RTSPVideoDisplayView(engine: engine, fillScreen: fillScreen)
-                .ignoresSafeArea()
-                .onTapGesture {
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        fillScreen.toggle()
-                    }
+            // Hardware-accelerated H.264 AVSampleBufferDisplayLayer viewport with upright sensor rotation
+            GeometryReader { geo in
+                let isQuarterTurn = (rotationDegrees % 180) != 0
+                let targetW = isQuarterTurn ? geo.size.height : geo.size.width
+                let targetH = isQuarterTurn ? geo.size.width : geo.size.height
+                RTSPVideoDisplayView(engine: engine, fillScreen: fillScreen)
+                    .frame(width: targetW, height: targetH)
+                    .rotationEffect(.degrees(Double(rotationDegrees)))
+                    .position(x: geo.size.width * 0.5, y: geo.size.height * 0.5)
+            }
+            .ignoresSafeArea()
+            .onTapGesture {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    fillScreen.toggle()
                 }
+            }
 
             // Guided connection card when not yet rendering frames
             if !engine.hasReceivedFrame {
@@ -3468,56 +3477,72 @@ private struct GlassesRTSPLivePreviewContent: View {
     }
 
     private var topHUDBar: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             Button {
                 vm.stopRTSPLiveStream(alsoStopHotspot: true)
                 vm.showRTSPLivePreview = false
             } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 16, weight: .bold))
+                    .font(.system(size: 15, weight: .bold))
                     .foregroundStyle(.white)
-                    .frame(width: 38, height: 38)
+                    .frame(width: 36, height: 36)
                     .background(Color.white.opacity(0.16), in: Circle())
             }
             .buttonStyle(.plain)
 
-            HStack(spacing: 6) {
+            HStack(spacing: 5) {
                 Circle()
                     .fill(engine.state == .streaming ? Color.red : Color.orange)
-                    .frame(width: 8, height: 8)
+                    .frame(width: 7, height: 7)
                 if engine.state == .streaming {
-                    Text("LIVE")
-                        .font(.caption.weight(.heavy))
+                    Text("LIVE · \(engine.currentFPS) fps")
+                        .font(.caption2.monospacedDigit().weight(.bold))
                         .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                     if !engine.videoDimensionsText.isEmpty {
                         Text(engine.videoDimensionsText)
                             .font(.caption2.monospacedDigit())
-                            .foregroundStyle(.white.opacity(0.85))
+                            .foregroundStyle(.white.opacity(0.75))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
-                    Text("\(engine.currentFPS) fps")
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.white.opacity(0.75))
                 } else {
                     Text(engine.statusText)
-                        .font(.caption.weight(.semibold))
+                        .font(.caption2.weight(.semibold))
                         .foregroundStyle(.white)
                         .lineLimit(1)
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .background(Color.black.opacity(0.55), in: Capsule())
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(Color.black.opacity(0.58), in: Capsule())
 
-            Spacer()
+            Spacer(minLength: 4)
 
             if engine.state == .streaming {
                 Text(elapsedFormatted)
-                    .font(.caption.monospacedDigit().weight(.semibold))
+                    .font(.caption2.monospacedDigit().weight(.semibold))
                     .foregroundStyle(.white)
-                    .padding(.horizontal, 10)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, 9)
                     .padding(.vertical, 6)
-                    .background(Color.black.opacity(0.55), in: Capsule())
+                    .background(Color.black.opacity(0.58), in: Capsule())
             }
+
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    rotationDegrees = (rotationDegrees + 90) % 360
+                }
+            } label: {
+                Image(systemName: "rotate.right")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 34, height: 34)
+                    .background(Color.white.opacity(0.16), in: Circle())
+            }
+            .buttonStyle(.plain)
 
             Button {
                 withAnimation(.easeInOut(duration: 0.2)) {
@@ -3525,14 +3550,14 @@ private struct GlassesRTSPLivePreviewContent: View {
                 }
             } label: {
                 Image(systemName: fillScreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(.white)
-                    .frame(width: 36, height: 36)
+                    .frame(width: 34, height: 34)
                     .background(Color.white.opacity(0.16), in: Circle())
             }
             .buttonStyle(.plain)
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 14)
         .padding(.top, 12)
     }
 
@@ -3664,7 +3689,7 @@ private struct GlassesRTSPLivePreviewContent: View {
         HStack(spacing: 28) {
             // Save crisp HD live snapshot to iPhone Photos without stopping stream
             Button {
-                Task { await vm.captureRTSPFrame(saveToPhotos: true, openInGemini: false) }
+                Task { await vm.captureRTSPFrame(saveToPhotos: true, openInGemini: false, rotationDegrees: rotationDegrees) }
             } label: {
                 VStack(spacing: 5) {
                     Image(systemName: "square.and.arrow.down")
@@ -3682,7 +3707,7 @@ private struct GlassesRTSPLivePreviewContent: View {
 
             // Main shutter: Capture HD frame, stop hotspot to restore internet, open in Gemini!
             Button {
-                Task { await vm.captureRTSPFrame(saveToPhotos: true, openInGemini: true) }
+                Task { await vm.captureRTSPFrame(saveToPhotos: true, openInGemini: true, rotationDegrees: rotationDegrees) }
             } label: {
                 VStack(spacing: 5) {
                     ZStack {
