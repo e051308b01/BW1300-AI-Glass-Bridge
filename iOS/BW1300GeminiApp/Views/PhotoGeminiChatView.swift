@@ -3477,88 +3477,90 @@ private struct GlassesRTSPLivePreviewContent: View {
     }
 
     private var topHUDBar: some View {
-        HStack(spacing: 8) {
-            Button {
-                vm.stopRTSPLiveStream(alsoStopHotspot: true)
-                vm.showRTSPLivePreview = false
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 15, weight: .bold))
-                    .foregroundStyle(.white)
-                    .frame(width: 36, height: 36)
-                    .background(Color.white.opacity(0.16), in: Circle())
-            }
-            .buttonStyle(.plain)
+        VStack(spacing: 6) {
+            HStack(spacing: 8) {
+                Button {
+                    vm.stopRTSPLiveStream(alsoStopHotspot: true)
+                    vm.showRTSPLivePreview = false
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 36, height: 36)
+                        .background(Color.black.opacity(0.45), in: Circle())
+                }
+                .buttonStyle(.plain)
 
-            HStack(spacing: 5) {
-                Circle()
-                    .fill(engine.state == .streaming ? Color.red : Color.orange)
-                    .frame(width: 7, height: 7)
-                if engine.state == .streaming {
-                    Text("LIVE · \(engine.currentFPS) fps")
-                        .font(.caption2.monospacedDigit().weight(.bold))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                    if !engine.videoDimensionsText.isEmpty {
-                        Text(engine.videoDimensionsText)
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(.white.opacity(0.75))
+                Spacer(minLength: 4)
+
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(engine.state == .streaming ? Color.red : Color.orange)
+                        .frame(width: 7, height: 7)
+                    if engine.state == .streaming {
+                        Text("LIVE · \(engine.currentFPS) fps · \(engine.transportModeLabel)")
+                            .font(.caption.monospacedDigit().weight(.bold))
+                            .foregroundStyle(.white)
                             .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
+                            .minimumScaleFactor(0.8)
+                    } else {
+                        Text(engine.statusText)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
                     }
-                } else {
-                    Text(engine.statusText)
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Color.black.opacity(0.58), in: Capsule())
+
+                Spacer(minLength: 4)
+
+                HStack(spacing: 6) {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            rotationDegrees = (rotationDegrees + 90) % 360
+                        }
+                    } label: {
+                        Image(systemName: "rotate.right")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 36, height: 36)
+                            .background(Color.black.opacity(0.45), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            fillScreen.toggle()
+                        }
+                    } label: {
+                        Image(systemName: fillScreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 36, height: 36)
+                            .background(Color.black.opacity(0.45), in: Circle())
+                    }
+                    .buttonStyle(.plain)
                 }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(Color.black.opacity(0.58), in: Capsule())
-
-            Spacer(minLength: 4)
+            .padding(.horizontal, 16)
+            .padding(.top, 10)
 
             if engine.state == .streaming {
-                Text(elapsedFormatted)
-                    .font(.caption2.monospacedDigit().weight(.semibold))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 6)
-                    .background(Color.black.opacity(0.58), in: Capsule())
-            }
-
-            Button {
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    rotationDegrees = (rotationDegrees + 90) % 360
+                HStack(spacing: 8) {
+                    if !engine.videoDimensionsText.isEmpty {
+                        Text(engine.videoDimensionsText)
+                    }
+                    Text(elapsedFormatted)
                 }
-            } label: {
-                Image(systemName: "rotate.right")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 34, height: 34)
-                    .background(Color.white.opacity(0.16), in: Circle())
+                .font(.caption2.monospacedDigit().weight(.semibold))
+                .foregroundStyle(.white.opacity(0.88))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(Color.black.opacity(0.45), in: Capsule())
             }
-            .buttonStyle(.plain)
-
-            Button {
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    fillScreen.toggle()
-                }
-            } label: {
-                Image(systemName: fillScreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 34, height: 34)
-                    .background(Color.white.opacity(0.16), in: Circle())
-            }
-            .buttonStyle(.plain)
         }
-        .padding(.horizontal, 14)
-        .padding(.top, 12)
     }
 
     private var thermalWarningBanner: some View {

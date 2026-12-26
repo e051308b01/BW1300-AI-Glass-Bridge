@@ -1,6 +1,7 @@
 import Foundation
 import NetworkExtension
 import Network
+import Darwin
 import AVFoundation
 import CoreMedia
 import VideoToolbox
@@ -102,6 +103,7 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
     @Published var state: StreamState = .idle
     @Published var statusText: String = "尚未連線"
     @Published var videoDimensionsText: String = ""
+    @Published var transportModeLabel: String = "UDP"
     @Published var currentFPS: Int = 0
     @Published var elapsedSeconds: Int = 0
     @Published var hasReceivedFrame: Bool = false
@@ -124,10 +126,23 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
     private var connection: NWConnection?
     private var keepaliveTimer: DispatchSourceTimer?
     private var statsTimer: DispatchSourceTimer?
+    private var udpWatchdogWorkItem: DispatchWorkItem?
     private var phase: RTSPPhase = .idle
+
+    // Transport mode: UDP primary (Novatek LIVE555 native 30fps!) with automatic TCP interleaved fallback
+    private var preferUDP: Bool = true
+    private var rtpSocketFD: Int32 = -1
+    private var rtcpSocketFD: Int32 = -1
+    private var rtpReadSource: DispatchSourceRead?
+    private var rtcpReadSource: DispatchSourceRead?
+    private var clientRTPPort: UInt16 = 0
+    private var clientRTCPPort: UInt16 = 0
+    private var udpPacketsReceived: Int = 0
+    private var udpReadScratch = [UInt8](repeating: 0, count: 65_536)
 
     private var host: String = BWNovatekClient.defaultGatewayHost
     private var port: UInt16 = 554
+    private var path: String = "/xxx.mov"
     private var rtspURL: String = "rtsp://192.168.1.254/xxx.mov"
     private var contentBase: String = "rtsp://192.168.1.254/xxx.mov"
     private var videoControlURL: String = "rtsp://192.168.1.254/xxx.mov/track1"
@@ -150,6 +165,7 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
 
     private var fuBuffer = Data()
     private var isAssemblingFU = false
+    private var lastRTPSequence: UInt16?
     private var accessUnitAVCC = Data()
     private var currentFrameIsIDR = false
     private var currentTimestamp: UInt32?
@@ -162,7 +178,12 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
         stop()
     }
 
-    func start(host: String = BWNovatekClient.defaultGatewayHost, port: UInt16 = 554, path: String = "/xxx.mov") {
+    func start(
+        host: String = BWNovatekClient.defaultGatewayHost,
+        port: UInt16 = 554,
+        path: String = "/xxx.mov",
+        useUDP: Bool = true
+    ) {
         let normalizedPath = path.hasPrefix("/") ? path : "/\(path)"
         let authority = port == 554 ? host : "\(host):\(port)"
         let urlString = "rtsp://\(authority)\(normalizedPath)"
@@ -173,6 +194,8 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
 
             self.host = host
             self.port = port
+            self.path = normalizedPath
+            self.preferUDP = useUDP
             self.rtspURL = urlString
             self.contentBase = urlString
             self.videoControlURL = urlString
@@ -183,11 +206,16 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
             self.readOffset = 0
             self.spsData = nil
             self.ppsData = nil
+            self.lastRTPSequence = nil
             self.hasDecodedFirstIDR = false
             self.framesInCurrentSecond = 0
+            self.udpPacketsReceived = 0
             self.streamStartDate = nil
 
-            self.publishState(.connecting, status: "正在連線眼鏡 RTSP 串流...")
+            DispatchQueue.main.async {
+                self.transportModeLabel = useUDP ? "UDP" : "TCP"
+            }
+            self.publishState(.connecting, status: useUDP ? "正在連線眼鏡 RTSP（UDP 高速模式）..." : "正在連線眼鏡 RTSP（TCP 備援模式）...")
 
             let tcpOptions = NWProtocolTCP.Options()
             tcpOptions.noDelay = true
@@ -293,6 +321,143 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
         return uiImage.jpegData(compressionQuality: 0.90)
     }
 
+    // MARK: - POSIX UDP RTP / RTCP Receivers (Zero-Stall Novatek LIVE555 Mode)
+
+    private func openUDPPairLocked() -> Bool {
+        closeUDPPairLocked()
+        var candidate: UInt16 = 56_000
+        while candidate < 56_400 {
+            let rtpPort = candidate
+            let rtcpPort = candidate + 1
+            if let fd1 = createBoundUDPSocket(port: rtpPort) {
+                if let fd2 = createBoundUDPSocket(port: rtcpPort) {
+                    rtpSocketFD = fd1
+                    rtcpSocketFD = fd2
+                    clientRTPPort = rtpPort
+                    clientRTCPPort = rtcpPort
+                    startUDPReadSourcesLocked()
+                    return true
+                }
+                Darwin.close(fd1)
+            }
+            candidate += 2
+        }
+        return false
+    }
+
+    private func createBoundUDPSocket(port: UInt16) -> Int32? {
+        let fd = Darwin.socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
+        guard fd >= 0 else { return nil }
+
+        var reuse: Int32 = 1
+        _ = setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size))
+        var rcvBuf: Int32 = 524_288
+        _ = setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcvBuf, socklen_t(MemoryLayout<Int32>.size))
+        let flags = fcntl(fd, F_GETFL, 0)
+        _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
+
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = port.bigEndian
+        addr.sin_addr = in_addr(s_addr: INADDR_ANY.bigEndian)
+
+        let bindRes = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        if bindRes == 0 {
+            return fd
+        }
+        Darwin.close(fd)
+        return nil
+    }
+
+    private func startUDPReadSourcesLocked() {
+        let fd1 = rtpSocketFD
+        if fd1 >= 0 {
+            let src = DispatchSource.makeReadSource(fileDescriptor: fd1, queue: queue)
+            src.setEventHandler { [weak self] in
+                guard let self, self.rtpSocketFD >= 0 else { return }
+                while true {
+                    let count = self.udpReadScratch.withUnsafeMutableBytes { rawBuf -> Int in
+                        guard let base = rawBuf.baseAddress else { return -1 }
+                        return Darwin.recv(self.rtpSocketFD, base, rawBuf.count, 0)
+                    }
+                    if count <= 0 { break }
+                    self.udpPacketsReceived += 1
+                    let packet = Data(bytes: self.udpReadScratch, count: count)
+                    self.handleRTPVideoPacketLocked(packet)
+                }
+            }
+            src.setCancelHandler {
+                Darwin.close(fd1)
+            }
+            src.resume()
+            rtpReadSource = src
+        }
+
+        // Drain RTCP packets so iOS never emits ICMP Port Unreachable back to LIVE555!
+        let fd2 = rtcpSocketFD
+        if fd2 >= 0 {
+            let src2 = DispatchSource.makeReadSource(fileDescriptor: fd2, queue: queue)
+            src2.setEventHandler {
+                var discard = [UInt8](repeating: 0, count: 2048)
+                while true {
+                    let n = discard.withUnsafeMutableBytes { rawBuf -> Int in
+                        guard let base = rawBuf.baseAddress else { return -1 }
+                        return Darwin.recv(fd2, base, rawBuf.count, 0)
+                    }
+                    if n <= 0 { break }
+                }
+            }
+            src2.setCancelHandler {
+                Darwin.close(fd2)
+            }
+            src2.resume()
+            rtcpReadSource = src2
+        }
+    }
+
+    private func sendUDPPunchPacket(fd: Int32, remoteHost: String, remotePort: UInt16) {
+        guard fd >= 0, remotePort > 0 else { return }
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = remotePort.bigEndian
+        guard inet_pton(AF_INET, remoteHost, &addr.sin_addr) == 1 else { return }
+
+        var punch: [UInt8] = [0x80, 0x00, 0x00, 0x00]
+        _ = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                Darwin.sendto(fd, &punch, punch.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+    }
+
+    private func closeUDPPairLocked() {
+        if let src = rtpReadSource {
+            rtpSocketFD = -1
+            rtpReadSource = nil
+            src.cancel()
+        } else if rtpSocketFD >= 0 {
+            Darwin.close(rtpSocketFD)
+            rtpSocketFD = -1
+        }
+
+        if let src2 = rtcpReadSource {
+            rtcpSocketFD = -1
+            rtcpReadSource = nil
+            src2.cancel()
+        } else if rtcpSocketFD >= 0 {
+            Darwin.close(rtcpSocketFD)
+            rtcpSocketFD = -1
+        }
+        clientRTPPort = 0
+        clientRTCPPort = 0
+    }
+
     // MARK: - RTSP Control Plane (DESCRIBE -> SETUP -> PLAY -> Keepalive -> TEARDOWN)
 
     private func sendDescribeLocked() {
@@ -304,8 +469,15 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
     private func sendSetupLocked() {
         phase = .awaitingSetup
         cseq += 1
-        let req = "SETUP \(videoControlURL) RTSP/1.0\r\nCSeq: \(cseq)\r\nUser-Agent: BW1300Bridge/1.0\r\nTransport: RTP/AVP/TCP;unicast;interleaved=0-1\r\n\r\n"
-        sendTextLocked(req)
+        if preferUDP && openUDPPairLocked() {
+            let req = "SETUP \(videoControlURL) RTSP/1.0\r\nCSeq: \(cseq)\r\nUser-Agent: BW1300Bridge/1.0\r\nTransport: RTP/AVP;unicast;client_port=\(clientRTPPort)-\(clientRTCPPort)\r\n\r\n"
+            sendTextLocked(req)
+        } else {
+            preferUDP = false
+            DispatchQueue.main.async { self.transportModeLabel = "TCP" }
+            let req = "SETUP \(videoControlURL) RTSP/1.0\r\nCSeq: \(cseq)\r\nUser-Agent: BW1300Bridge/1.0\r\nTransport: RTP/AVP/TCP;unicast;interleaved=0-1\r\n\r\n"
+            sendTextLocked(req)
+        }
     }
 
     private func sendPlayLocked() {
@@ -331,7 +503,7 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
     private func startTimersLocked() {
         keepaliveTimer?.cancel()
         let ka = DispatchSource.makeTimerSource(queue: queue)
-        ka.schedule(deadline: .now() + 25, repeating: 25)
+        ka.schedule(deadline: .now() + 15, repeating: 15)
         ka.setEventHandler { [weak self] in
             self?.sendKeepaliveLocked()
         }
@@ -353,9 +525,22 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
         }
         st.resume()
         statsTimer = st
+
+        udpWatchdogWorkItem?.cancel()
+        if preferUDP {
+            let item = DispatchWorkItem { [weak self] in
+                guard let self, self.phase == .playing, self.preferUDP, self.udpPacketsReceived == 0 else { return }
+                // Automatic fallback to TCP interleaved if UDP was blocked
+                self.start(host: self.host, port: self.port, path: self.path, useUDP: false)
+            }
+            udpWatchdogWorkItem = item
+            queue.asyncAfter(deadline: .now() + 2.8, execute: item)
+        }
     }
 
     private func teardownLocked(sendRTSPTeardown: Bool) {
+        udpWatchdogWorkItem?.cancel()
+        udpWatchdogWorkItem = nil
         if sendRTSPTeardown, let sid = sessionID, let conn = connection {
             cseq += 1
             let req = "TEARDOWN \(contentBase) RTSP/1.0\r\nCSeq: \(cseq)\r\nUser-Agent: BW1300Bridge/1.0\r\nSession: \(sid)\r\n\r\n"
@@ -367,6 +552,7 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
         keepaliveTimer = nil
         statsTimer?.cancel()
         statsTimer = nil
+        closeUDPPairLocked()
 
         connection?.stateUpdateHandler = nil
         connection?.cancel()
@@ -377,6 +563,7 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
         readOffset = 0
         fuBuffer.removeAll(keepingCapacity: false)
         isAssemblingFU = false
+        lastRTPSequence = nil
         accessUnitAVCC.removeAll(keepingCapacity: false)
         currentFrameIsIDR = false
         currentTimestamp = nil
@@ -499,7 +686,14 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
 
     private func handleRTSPResponseLocked(headers: String, body: String) {
         let firstLine = headers.components(separatedBy: "\r\n").first ?? ""
-        guard firstLine.contains("200") else {
+        if !firstLine.contains("200") {
+            // If UDP SETUP was rejected (e.g. 461 Unsupported Transport), seamlessly retry with TCP!
+            if phase == .awaitingSetup && preferUDP {
+                closeUDPPairLocked()
+                preferUDP = false
+                sendSetupLocked()
+                return
+            }
             publishState(.failed("RTSP 伺服器回應異常：\(firstLine)"), status: firstLine)
             teardownLocked(sendRTSPTeardown: false)
             return
@@ -518,12 +712,23 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
             if let rawSession = parseHeader("Session", in: headers) {
                 sessionID = rawSession.split(separator: ";").first.map(String.init)?.trimmingCharacters(in: .whitespaces)
             }
-            if let transport = parseHeader("Transport", in: headers),
-               let range = transport.range(of: "interleaved=") {
-                let tail = transport[range.upperBound...]
-                let digits = tail.prefix(while: { $0.isNumber })
-                if let ch = UInt8(digits) {
-                    videoChannel = ch
+            if let transport = parseHeader("Transport", in: headers) {
+                if let range = transport.range(of: "interleaved=") {
+                    let tail = transport[range.upperBound...]
+                    let digits = tail.prefix(while: { $0.isNumber })
+                    if let ch = UInt8(digits) {
+                        videoChannel = ch
+                    }
+                } else if preferUDP, let range = transport.range(of: "server_port=") {
+                    let tail = String(transport[range.upperBound...])
+                    let portPart = tail.split(separator: ";").first.map(String.init) ?? tail
+                    let parts = portPart.split(separator: "-").compactMap { UInt16($0.trimmingCharacters(in: .whitespaces)) }
+                    if let srvRTP = parts.first {
+                        sendUDPPunchPacket(fd: rtpSocketFD, remoteHost: host, remotePort: srvRTP)
+                        if parts.count > 1 {
+                            sendUDPPunchPacket(fd: rtcpSocketFD, remoteHost: host, remotePort: parts[1])
+                        }
+                    }
                 }
             }
             sendPlayLocked()
@@ -601,7 +806,17 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
         let hasExtension = (b0 & 0x10) != 0
         let csrcCount = Int(b0 & 0x0F)
         let marker = (packet[1] & 0x80) != 0
+        let seq = (UInt16(packet[2]) << 8) | UInt16(packet[3])
         let timestamp = (UInt32(packet[4]) << 24) | (UInt32(packet[5]) << 16) | (UInt32(packet[6]) << 8) | UInt32(packet[7])
+
+        // If a UDP packet was dropped mid-FU-A, drop the partial fragment cleanly instead of feeding corrupt data
+        if let prevSeq = lastRTPSequence, seq != prevSeq &+ 1 {
+            if isAssemblingFU {
+                isAssemblingFU = false
+                fuBuffer.removeAll(keepingCapacity: true)
+            }
+        }
+        lastRTPSequence = seq
 
         var offset = 12 + csrcCount * 4
         if hasExtension {
@@ -776,6 +991,10 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
         if let renderer = displayLayer?.sampleBufferRenderer {
             if renderer.status == .failed {
                 renderer.flush()
+                if !isIDR {
+                    hasDecodedFirstIDR = false
+                    return
+                }
             }
             if renderer.isReadyForMoreMediaData {
                 renderer.enqueue(sampleBuffer)
