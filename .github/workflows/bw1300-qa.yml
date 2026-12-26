@@ -1,0 +1,240 @@
+name: BW1300 isolated cloud QA
+
+on:
+  push:
+    branches: ['qa/automated-testing']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bw1300-isolated-qa
+  cancel-in-progress: true
+
+jobs:
+  qa:
+    runs-on: macos-15
+    timeout-minutes: 25
+    env:
+      BASE: 43945503eafc5fdc7103c7732de7f40917186e02
+    steps:
+      - name: Checkout QA branch
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify isolated source and environment
+        id: prepare
+        shell: bash
+        run: |
+          set -euo pipefail
+          ROOT="$RUNNER_TEMP/BW1300_QA"
+          mkdir -p "$ROOT/source" "$ROOT/logs"
+          echo "QA_ROOT=$ROOT" >> "$GITHUB_ENV"
+          echo "SOURCE_BASE=$BASE"
+          echo "QA_HEAD=$(git rev-parse HEAD)"
+          git cat-file -e "$BASE^{commit}"
+          git merge-base --is-ancestor "$BASE" HEAD
+          git diff --exit-code "$BASE" HEAD -- iOS SharedCore macOS
+          CHANGED=$(git diff --name-only "$BASE" HEAD)
+          test "$CHANGED" = '.github/workflows/bw1300-qa.yml'
+          echo 'ORIGINAL_SOURCE_UNCHANGED=PASS'
+          git archive "$BASE" | tar -xf - -C "$ROOT/source"
+          xcodebuild -version
+          swift --version
+          echo 'SOURCE_EXPORT=PASS'
+
+      - name: SharedCore unit tests
+        id: core
+        if: steps.prepare.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          swift test --package-path "$QA_ROOT/source/SharedCore" --scratch-path "$QA_ROOT/shared-build" 2>&1 | tee "$QA_ROOT/logs/shared-core.log"
+
+      - name: Generate isolated XCUITest project
+        id: generate
+        if: steps.prepare.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v xcodegen >/dev/null; then
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+          fi
+          cd "$QA_ROOT/source/iOS"
+          mkdir -p BW1300AuditUITests
+          cat > BW1300AuditUITests/SmokeTests.swift <<'SWIFT'
+          import XCTest
+
+          final class SmokeTests: XCTestCase {
+              override func setUpWithError() throws {
+                  continueAfterFailure = false
+              }
+
+              private func launchApp() -> XCUIApplication {
+                  let app = XCUIApplication()
+                  app.launch()
+                  XCTAssertTrue(app.wait(for: .runningForeground, timeout: 25))
+                  let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+                  let alert = system.alerts.firstMatch
+                  if alert.exists {
+                      for label in ["Don't Allow", "不允許", "Don’t Allow"] {
+                          if alert.buttons[label].exists {
+                              alert.buttons[label].tap()
+                              break
+                          }
+                      }
+                  }
+                  return app
+              }
+
+              private func checkTabs(_ app: XCUIApplication, rounds: Int) {
+                  for _ in 0..<rounds {
+                      for title in ["眼鏡", "夥伴", "紀錄", "設定"] {
+                          let button = app.tabBars.buttons[title]
+                          XCTAssertTrue(button.waitForExistence(timeout: 12), "TAB_NOT_FOUND: \(title)")
+                          button.tap()
+                          let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "selected == true"), object: button)
+                          XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 8), .completed, "TAB_NOT_SELECTED: \(title)")
+                          XCTAssertEqual(app.state, .runningForeground)
+                      }
+                  }
+              }
+
+              func testAppLaunch() {
+                  let app = launchApp()
+                  XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 15))
+              }
+
+              func testMainTabs() {
+                  checkTabs(launchApp(), rounds: 1)
+              }
+
+              func testRepeatedTabSwitching() {
+                  checkTabs(launchApp(), rounds: 3)
+              }
+          }
+          SWIFT
+          cat >> project.yml <<'YAML'
+
+            BW1300AuditUITests:
+              type: bundle.ui-testing
+              platform: iOS
+              deploymentTarget: '17.0'
+              sources:
+                - BW1300AuditUITests
+              dependencies:
+                - target: BW1300GeminiApp
+              settings:
+                base:
+                  PRODUCT_BUNDLE_IDENTIFIER: local.bw1300.audit.uitests
+                  GENERATE_INFOPLIST_FILE: YES
+                  SWIFT_VERSION: '5.0'
+
+          schemes:
+            BW1300Audit:
+              build:
+                targets:
+                  BW1300GeminiApp: all
+                  BW1300AuditUITests: [test]
+              test:
+                targets:
+                  - BW1300AuditUITests
+          YAML
+          xcodegen generate 2>&1 | tee "$QA_ROOT/logs/xcodegen.log"
+          echo 'TEMPORARY_TEST_TARGET=PASS'
+
+      - name: Select and boot iPhone simulator
+        id: simulator
+        if: steps.generate.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcrun simctl list devices available -j > "$QA_ROOT/devices.json"
+          SIM=$(python3 - "$QA_ROOT/devices.json" <<'PY'
+          import json, sys, re
+          data = json.load(open(sys.argv[1]))['devices']
+          choices = []
+          for runtime, devices in data.items():
+              if 'iOS-' not in runtime:
+                  continue
+              version = tuple(map(int, re.findall(r'\d+', runtime.split('iOS-')[-1])))
+              for device in devices:
+                  if device.get('isAvailable') and device['name'].startswith('iPhone'):
+                      choices.append((device['name'] == 'iPhone 16 Pro', version, device['udid']))
+          if not choices:
+              raise SystemExit('No iPhone simulator is available')
+          print(max(choices)[2])
+          PY
+          )
+          echo "SIMULATOR_ID=$SIM" >> "$GITHUB_ENV"
+          echo "SIMULATOR_ID=$SIM"
+          xcrun simctl boot "$SIM" || true
+          xcrun simctl bootstatus "$SIM" -b 2>&1 | tee "$QA_ROOT/logs/simulator.log"
+
+      - name: Build original iOS App and UI test runner
+        id: build
+        if: steps.generate.outcome == 'success' && steps.simulator.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -project "$QA_ROOT/source/iOS/BW1300GeminiApp.xcodeproj" -scheme BW1300Audit -destination "platform=iOS Simulator,id=$SIMULATOR_ID" -derivedDataPath "$QA_ROOT/DerivedData" -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO build-for-testing 2>&1 | tee "$QA_ROOT/logs/ios-build.log"
+
+      - name: Launch App and exercise four tabs
+        id: ui
+        if: steps.build.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -project "$QA_ROOT/source/iOS/BW1300GeminiApp.xcodeproj" -scheme BW1300Audit -destination "platform=iOS Simulator,id=$SIMULATOR_ID" -derivedDataPath "$QA_ROOT/DerivedData" -parallel-testing-enabled NO -resultBundlePath "$QA_ROOT/logs/UITest.xcresult" CODE_SIGNING_ALLOWED=NO test-without-building 2>&1 | tee "$QA_ROOT/logs/ui-test.log"
+
+      - name: QA summary and release gate
+        if: always()
+        shell: bash
+        env:
+          PREP: ${{ steps.prepare.outcome }}
+          CORE: ${{ steps.core.outcome }}
+          GENERATE: ${{ steps.generate.outcome }}
+          SIMULATOR: ${{ steps.simulator.outcome }}
+          BUILD: ${{ steps.build.outcome }}
+          UI: ${{ steps.ui.outcome }}
+        run: |
+          set -u
+          mkdir -p "$RUNNER_TEMP/BW1300_QA/logs"
+          {
+            echo '===== BW1300 CLOUD QA ====='
+            echo "SOURCE_BASE=$BASE"
+            echo "QA_HEAD=$GITHUB_SHA"
+            echo "SOURCE_INTEGRITY=$PREP"
+            echo "SHARED_CORE_TEST=$CORE"
+            echo "XCODEGEN=$GENERATE"
+            echo "SIMULATOR_BOOT=$SIMULATOR"
+            echo "IOS_BUILD=$BUILD"
+            echo "UI_TEST=$UI"
+            echo 'BLE_HARDWARE=UNVERIFIED'
+            echo 'RTSP_HARDWARE=UNVERIFIED'
+            echo 'GEMINI_LIVE=UNVERIFIED'
+            echo 'AUDIO_HARDWARE=UNVERIFIED'
+            if [[ "$PREP" == success && "$CORE" == success && "$GENERATE" == success && "$SIMULATOR" == success && "$BUILD" == success && "$UI" == success ]]; then
+              echo 'FINAL=PASS_SIMULATOR_ONLY'
+            else
+              echo 'FINAL=HOLD'
+            fi
+          } | tee "$RUNNER_TEMP/BW1300_QA/logs/QA_RESULT.txt" | tee -a "$GITHUB_STEP_SUMMARY"
+          grep -qx 'FINAL=PASS_SIMULATOR_ONLY' "$RUNNER_TEMP/BW1300_QA/logs/QA_RESULT.txt"
+
+      - name: Preserve QA report and test logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: BW1300-QA-report
+          path: ${{ runner.temp }}/BW1300_QA/logs/
+          retention-days: 7
+          if-no-files-found: warn
