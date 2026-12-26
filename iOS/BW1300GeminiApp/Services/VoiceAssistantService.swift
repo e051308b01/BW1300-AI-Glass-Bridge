@@ -1000,17 +1000,20 @@ private final class LiveAudioResampler {
     }
 }
 
-/// Lock-protected 20-second Float32 ring buffer at 24 kHz with 240 ms jitter pre-buffer and click-free fading.
+/// Lock-protected 20-second Float32 ring buffer at 24 kHz with 360 ms initial pre-buffer,
+/// fast 100 ms mid-turn resume cushion, and click-free fading.
 /// Fed on background network receive threads and drained on CoreAudio's real-time `AVAudioSourceNode` render thread.
 private final class LivePCMPlaybackBuffer {
     private let lock = NSLock()
     private let capacity: Int = 24_000 * 20 // 20 seconds @ 24 kHz
-    private let prebufferSamples: Int = 5_760 // 240 ms jitter cushion @ 24 kHz
+    private let initialPrebufferSamples: Int = 8_640 // 360 ms initial jitter cushion @ 24 kHz
+    private let resumePrebufferSamples: Int = 2_400 // 100 ms fast mid-sentence resume @ 24 kHz
     private var ring: [Float]
     private var readIndex: Int = 0
     private var writeIndex: Int = 0
     private var count: Int = 0
     private var isPriming: Bool = true
+    private var hasStartedCurrentTurn: Bool = false
     private var turnEnded: Bool = false
     private var wasOutputting: Bool = false
 
@@ -1047,8 +1050,12 @@ private final class LivePCMPlaybackBuffer {
                 count += 1
             }
         }
-        if isPriming && count >= prebufferSamples {
-            isPriming = false
+        if isPriming {
+            let threshold = hasStartedCurrentTurn ? resumePrebufferSamples : initialPrebufferSamples
+            if count >= threshold {
+                isPriming = false
+                hasStartedCurrentTurn = true
+            }
         }
         lock.unlock()
     }
@@ -1058,6 +1065,9 @@ private final class LivePCMPlaybackBuffer {
         turnEnded = true
         if count > 0 {
             isPriming = false
+            hasStartedCurrentTurn = true
+        } else {
+            hasStartedCurrentTurn = false
         }
         lock.unlock()
     }
@@ -1068,6 +1078,7 @@ private final class LivePCMPlaybackBuffer {
         writeIndex = 0
         count = 0
         isPriming = true
+        hasStartedCurrentTurn = false
         turnEnded = false
         wasOutputting = false
         lock.unlock()
@@ -1077,6 +1088,9 @@ private final class LivePCMPlaybackBuffer {
         lock.lock()
         if (isPriming && !turnEnded) || count == 0 {
             if count == 0 {
+                if turnEnded {
+                    hasStartedCurrentTurn = false
+                }
                 isPriming = true
                 turnEnded = false
                 wasOutputting = false
@@ -1113,6 +1127,9 @@ private final class LivePCMPlaybackBuffer {
             }
             for i in available..<frameCount {
                 outPtr[i] = 0
+            }
+            if turnEnded {
+                hasStartedCurrentTurn = false
             }
             isPriming = true
             turnEnded = false
