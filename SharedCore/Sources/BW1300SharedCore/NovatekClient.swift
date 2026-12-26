@@ -318,17 +318,88 @@ public final class BWNovatekClient: @unchecked Sendable {
         )
     }
 
-    /// Read-only TCP port 554 RTSP `DESCRIBE` probe to inspect SDP video codec & stream readiness.
-    public func probeRTSPDescribe(path: String = "/xxx.mov") async -> String {
+    /// Read-only TCP RTSP `DESCRIBE` probe on a given port and path to inspect SDP video codec & stream readiness.
+    public func probeRTSPDescribe(
+        port: UInt16 = 554,
+        path: String = "/xxx.mov",
+        timeout: TimeInterval = 2.8
+    ) async -> String {
         #if canImport(Network)
         let normalizedPath = path.hasPrefix("/") ? path : "/\(path)"
-        let probe = RTSPDescribeProbe(host: host, path: normalizedPath)
+        let probe = RTSPDescribeProbe(host: host, port: port, path: normalizedPath, timeout: timeout)
         return await withCheckedContinuation { continuation in
             probe.start(continuation: continuation)
         }
         #else
         return "此平台不支援 Network.framework RTSP 探測"
         #endif
+    }
+
+    /// Full multi-endpoint Novatek LiveView + RTSP SDP diagnostic sweep.
+    /// Probes HTTP CGI (`3012`, `3001=1`, `2015=1`, `2019`), MJPEG (`:8192`), and RTSP `DESCRIBE`
+    /// across any `2019`-reported URL plus common Novatek/E09 endpoints (`:554/xxx.mov`, `:8554/ch0`, `:554/live`, `:8554/live`).
+    public func probeAllLiveStreamEndpoints() async -> BWFullRTSPProbeReport {
+        let fw = await queryRawCGI(cmd: 3012)
+        let initial2019 = await queryRawCGI(cmd: 2019)
+        let mode1 = try? await switchMode(1)
+        if mode1 != nil {
+            try? await Task.sleep(nanoseconds: 350_000_000)
+        }
+        let live2015 = await queryRawCGI(cmd: 2015, par: 1)
+        if live2015 != nil {
+            try? await Task.sleep(nanoseconds: 450_000_000)
+        }
+        let after2019 = await queryRawCGI(cmd: 2019)
+        let effective2019 = after2019 ?? initial2019
+        let mjpegOK = await checkMJPEGEndpoint()
+
+        var candidates: [(port: UInt16, path: String)] = []
+        if let xml = effective2019 {
+            for link in Self.extractRTSPLinks(from: xml) {
+                if let parsed = URL(string: link) {
+                    let p = UInt16(parsed.port ?? 554)
+                    let path = parsed.path.isEmpty ? "/xxx.mov" : parsed.path
+                    if !candidates.contains(where: { $0.port == p && $0.path == path }) {
+                        candidates.append((p, path))
+                    }
+                }
+            }
+        }
+        for fallback: (UInt16, String) in [
+            (554, "/xxx.mov"),
+            (8554, "/ch0"),
+            (554, "/live"),
+            (8554, "/live")
+        ] {
+            if !candidates.contains(where: { $0.port == fallback.0 && $0.path == fallback.1 }) {
+                candidates.append(fallback)
+            }
+        }
+
+        var entries: [BWRTSPEndpointProbe] = []
+        var workingURL: String? = nil
+
+        for c in candidates {
+            let urlStr = "rtsp://\(host)\(c.port == 554 ? "" : ":\(c.port)")\(c.path)"
+            let response = await probeRTSPDescribe(port: c.port, path: c.path, timeout: 2.5)
+            let hasSDP = response.contains("200 OK") && (response.contains("m=video") || response.contains("v=0"))
+            entries.append(BWRTSPEndpointProbe(url: urlStr, hasValidSDP: hasSDP, response: response))
+            if hasSDP && workingURL == nil {
+                workingURL = urlStr
+                break
+            }
+        }
+
+        return BWFullRTSPProbeReport(
+            gatewayHost: host,
+            firmwareXML: fw,
+            modeSwitchXML: mode1,
+            liveViewStartXML: live2015,
+            streamInfo2019XML: effective2019,
+            mjpegPort8192Reachable: mjpegOK,
+            workingRTSPURL: workingURL,
+            endpointProbes: entries
+        )
     }
 
     private func queryRawCGI(cmd: Int, par: Int? = nil) async -> String? {
@@ -399,12 +470,26 @@ public final class BWNovatekClient: @unchecked Sendable {
         let val = String(xml[range]).trimmingCharacters(in: .whitespacesAndNewlines)
         return val.isEmpty ? nil : val
     }
+
+    private static func extractRTSPLinks(from text: String) -> [String] {
+        let pattern = #"rtsp://[^\s<>"']+"#
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
+            return []
+        }
+        let matches = regex.matches(in: text, range: NSRange(text.startIndex..., in: text))
+        return matches.compactMap { match in
+            guard let range = Range(match.range, in: text) else { return nil }
+            return String(text[range])
+        }
+    }
 }
 
 #if canImport(Network)
 private final class RTSPDescribeProbe: @unchecked Sendable {
     private let host: String
+    private let port: UInt16
     private let path: String
+    private let timeout: TimeInterval
     private let queue = DispatchQueue(label: "bw1300.rtsp.probe")
     private let connection: NWConnection
     private var continuation: CheckedContinuation<String, Never>?
@@ -413,12 +498,15 @@ private final class RTSPDescribeProbe: @unchecked Sendable {
     private var shortDrainScheduled = false
     private var lastWaitingReason: String?
 
-    init(host: String, path: String) {
+    init(host: String, port: UInt16 = 554, path: String, timeout: TimeInterval = 2.8) {
         self.host = host
+        self.port = port
         self.path = path
+        self.timeout = timeout
+        let nwPort = NWEndpoint.Port(rawValue: port) ?? NWEndpoint.Port(integerLiteral: 554)
         self.connection = NWConnection(
             host: NWEndpoint.Host(host),
-            port: NWEndpoint.Port(integerLiteral: 554),
+            port: nwPort,
             using: .tcp
         )
     }
@@ -426,13 +514,13 @@ private final class RTSPDescribeProbe: @unchecked Sendable {
     func start(continuation: CheckedContinuation<String, Never>) {
         self.continuation = continuation
 
-        queue.asyncAfter(deadline: .now() + 3.5) { [self] in
+        queue.asyncAfter(deadline: .now() + timeout) { [self] in
             if !accumulated.isEmpty {
                 finish(decodedPreview())
             } else if let reason = lastWaitingReason {
-                finish("RTSP 連線逾時（port 554 等待中：\(reason)）")
+                finish("逾時（port \(port) 等待中：\(reason)）")
             } else {
-                finish("RTSP 連線逾時（3.5s，port 554 無回應）")
+                finish("逾時（\(String(format: "%.1f", timeout))s，port \(port) 無回應）")
             }
         }
 
@@ -443,10 +531,10 @@ private final class RTSPDescribeProbe: @unchecked Sendable {
             case .waiting(let err):
                 lastWaitingReason = err.localizedDescription
             case .failed(let err):
-                finish("RTSP 連線失敗：\(err.localizedDescription)")
+                finish("連線失敗（port \(port)）：\(err.localizedDescription)")
             case .cancelled:
                 if !finished {
-                    finish(accumulated.isEmpty ? "RTSP 連線已取消" : decodedPreview())
+                    finish(accumulated.isEmpty ? "連線已取消" : decodedPreview())
                 }
             default:
                 break
@@ -457,7 +545,8 @@ private final class RTSPDescribeProbe: @unchecked Sendable {
     }
 
     private func sendDescribe() {
-        let req = "DESCRIBE rtsp://\(host)\(path) RTSP/1.0\r\nCSeq: 1\r\nUser-Agent: BW1300Bridge/1.0\r\nAccept: application/sdp\r\n\r\n"
+        let authority = port == 554 ? host : "\(host):\(port)"
+        let req = "DESCRIBE rtsp://\(authority)\(path) RTSP/1.0\r\nCSeq: 1\r\nUser-Agent: BW1300Bridge/1.0\r\nAccept: application/sdp\r\n\r\n"
         guard let payload = req.data(using: .utf8) else {
             finish("無法編碼 RTSP 請求")
             return
@@ -477,13 +566,13 @@ private final class RTSPDescribeProbe: @unchecked Sendable {
             if let data, !data.isEmpty {
                 accumulated.append(data)
                 let text = decodedPreview()
-                if isComplete || accumulated.count >= 2048 {
+                if isComplete || accumulated.count >= 4096 {
                     finish(text)
                     return
                 }
                 if !shortDrainScheduled {
                     shortDrainScheduled = true
-                    let delay: TimeInterval = (text.contains("m=video") || text.contains("v=0")) ? 0.35 : 0.8
+                    let delay: TimeInterval = (text.contains("m=video") || text.contains("v=0")) ? 0.35 : 0.75
                     queue.asyncAfter(deadline: .now() + delay) { [self] in
                         finish(decodedPreview())
                     }
@@ -502,7 +591,7 @@ private final class RTSPDescribeProbe: @unchecked Sendable {
     }
 
     private func decodedPreview() -> String {
-        String(decoding: accumulated.prefix(2048), as: UTF8.self)
+        String(decoding: accumulated.prefix(4096), as: UTF8.self)
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
@@ -517,6 +606,67 @@ private final class RTSPDescribeProbe: @unchecked Sendable {
     }
 }
 #endif
+
+public struct BWRTSPEndpointProbe: Equatable, Sendable {
+    public let url: String
+    public let hasValidSDP: Bool
+    public let response: String
+
+    public init(url: String, hasValidSDP: Bool, response: String) {
+        self.url = url
+        self.hasValidSDP = hasValidSDP
+        self.response = response
+    }
+}
+
+public struct BWFullRTSPProbeReport: Equatable, Sendable {
+    public let gatewayHost: String
+    public let firmwareXML: String?
+    public let modeSwitchXML: String?
+    public let liveViewStartXML: String?
+    public let streamInfo2019XML: String?
+    public let mjpegPort8192Reachable: Bool
+    public let workingRTSPURL: String?
+    public let endpointProbes: [BWRTSPEndpointProbe]
+
+    public init(
+        gatewayHost: String,
+        firmwareXML: String?,
+        modeSwitchXML: String?,
+        liveViewStartXML: String?,
+        streamInfo2019XML: String?,
+        mjpegPort8192Reachable: Bool,
+        workingRTSPURL: String?,
+        endpointProbes: [BWRTSPEndpointProbe]
+    ) {
+        self.gatewayHost = gatewayHost
+        self.firmwareXML = firmwareXML
+        self.modeSwitchXML = modeSwitchXML
+        self.liveViewStartXML = liveViewStartXML
+        self.streamInfo2019XML = streamInfo2019XML
+        self.mjpegPort8192Reachable = mjpegPort8192Reachable
+        self.workingRTSPURL = workingRTSPURL
+        self.endpointProbes = endpointProbes
+    }
+
+    public var formattedReport: String {
+        var lines: [String] = []
+        lines.append("【BW1300 RTSP 直播探測報告】")
+        lines.append("Gateway: \(gatewayHost)")
+        lines.append("有效串流: \(workingRTSPURL ?? (mjpegPort8192Reachable ? "MJPEG http://\(gatewayHost):8192/" : "尚未取得 SDP"))")
+        lines.append("韌體 (3012): \(firmwareXML ?? "無回應")")
+        lines.append("切預覽模式 (3001=1): \(modeSwitchXML ?? "無回應")")
+        lines.append("啟動 LiveView (2015=1): \(liveViewStartXML ?? "無回應")")
+        lines.append("串流網址 (2019): \(streamInfo2019XML ?? "無回應")")
+        lines.append("MJPEG (:8192): \(mjpegPort8192Reachable ? "可用 ✅" : "未開放 ❌")")
+        for probe in endpointProbes {
+            let tag = probe.hasValidSDP ? "✅ SDP 成功" : "❌"
+            lines.append("\n--- \(probe.url) [\(tag)] ---")
+            lines.append(probe.response)
+        }
+        return lines.joined(separator: "\n")
+    }
+}
 
 public struct BWLiveCameraProbeResult: Equatable, Sendable {
     public let firmwareResponse: String?

@@ -268,6 +268,46 @@ final class GlassesBLEManager: NSObject, ObservableObject {
         }
     }
 
+    /// Sends BLE `0x67 30` (`startLiveWiFiCommand`) to wake the glasses into Live Preview / RTSP Wi-Fi mode.
+    func wakeLivePreviewWiFi(devicePrefix: String, fallbackSSID: String? = nil) async throws -> String {
+        try await connectIfNeeded(devicePrefix: devicePrefix)
+        discoveredSSID = nil
+        let cleanFallback = fallbackSSID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        pendingFallbackSSID = cleanFallback.isEmpty ? "DH-wI-b294" : cleanFallback
+        statusText = "正在送出直播 Wi-Fi 喚醒（0x67）..."
+
+        return try await withCheckedThrowingContinuation { (cont: CheckedContinuation<String, Error>) in
+            self.ssidContinuation?.resume(throwing: GlassesBLEError.timeout("被新的直播 Wi-Fi 喚醒取代"))
+            self.ssidContinuation = cont
+
+            do {
+                try self.writeCommand(BWBLECodec.startLiveWiFiCommand(), label: "啟動直播 Wi-Fi 0x67 (30)")
+            } catch {
+                self.ssidContinuation?.resume(throwing: error)
+                self.ssidContinuation = nil
+                return
+            }
+
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 8_000_000_000)
+                guard let self = self, let pending = self.ssidContinuation else { return }
+                self.ssidContinuation = nil
+                self.statusText = "已送出 0x67 直播喚醒（請確認 iPhone 已連上眼鏡 Wi-Fi）"
+                pending.resume(returning: self.discoveredSSID ?? self.pendingFallbackSSID)
+            }
+        }
+    }
+
+    /// Sends BLE `0x67 00` (`stopLiveWiFiCommand`) to cleanly stop Live Preview Wi-Fi and avoid overheating.
+    func stopLivePreviewWiFi() {
+        do {
+            try writeCommand(BWBLECodec.stopLiveWiFiCommand(), label: "停止直播 Wi-Fi 0x67 (00)")
+            statusText = "已送出停止直播 Wi-Fi（0x67 00）"
+        } catch {
+            appendLog(direction: "ERR", summary: "停止直播 Wi-Fi 失敗：\(error.localizedDescription)", rawHex: "")
+        }
+    }
+
     func disconnect() {
         autoReconnectEnabled = false
         isScanning = false
@@ -654,6 +694,26 @@ final class GlassesBLEManager: NSObject, ObservableObject {
                 isGlassesWiFiActive = false
                 statusText = "眼鏡拒絕開啟 Wi-Fi（請確認電量 > 15% 且未充電）"
                 appendLog(direction: "RX", summary: "Wi-Fi 喚醒被拒 0x39 (0x00)", rawHex: rawHex)
+                if let pending = ssidContinuation {
+                    ssidContinuation = nil
+                    pending.resume(throwing: GlassesBLEError.wifiRefusedLowBatteryOrCharging)
+                }
+            }
+
+        case .liveWiFiAck(let accepted, let rawPayload):
+            let payloadHex = rawPayload.map { String(format: "%02X", $0) }.joined(separator: " ")
+            appendLog(direction: "RX", summary: "直播 Wi-Fi 回應 0x67 (\(payloadHex))", rawHex: rawHex)
+            if accepted {
+                isGlassesWiFiActive = true
+                statusText = "直播 Wi-Fi 0x67 已回應（\(pendingFallbackSSID)）"
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                    guard !Task.isCancelled, let self = self, let pending = self.ssidContinuation else { return }
+                    self.ssidContinuation = nil
+                    pending.resume(returning: self.discoveredSSID ?? self.pendingFallbackSSID)
+                }
+            } else {
+                statusText = "眼鏡拒絕 0x67 直播 Wi-Fi（\(payloadHex)）"
                 if let pending = ssidContinuation {
                     ssidContinuation = nil
                     pending.resume(throwing: GlassesBLEError.wifiRefusedLowBatteryOrCharging)

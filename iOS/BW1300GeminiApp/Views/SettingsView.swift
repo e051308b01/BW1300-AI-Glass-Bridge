@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import BW1300SharedCore
 
 struct SettingsView: View {
@@ -181,9 +182,78 @@ private struct DeveloperDiagnosticsView: View {
     @State private var wifiPasswordInput = ""
     @State private var feedbackMessage = ""
     @State private var showBLELog = false
+    @State private var copiedProbeReport = false
 
     var body: some View {
         Form {
+            Section {
+                Button {
+                    copiedProbeReport = false
+                    Task { await vm.wakeLivePreviewWiFi0x67() }
+                } label: {
+                    HStack {
+                        Label("步驟 1：喚醒直播 Wi-Fi（BLE 0x67）", systemImage: "dot.radiowaves.left.and.right")
+                        Spacer()
+                        if vm.isLiveLooking {
+                            ProgressView()
+                                .controlSize(.small)
+                        }
+                    }
+                }
+                .disabled(vm.isLiveLooking)
+
+                Button {
+                    if let url = URL(string: UIApplication.openSettingsURLString) {
+                        UIApplication.shared.open(url)
+                    }
+                } label: {
+                    Label("開啟 iOS 設定（確認連上眼鏡 Wi-Fi）", systemImage: "wifi")
+                }
+
+                Button {
+                    copiedProbeReport = false
+                    Task { await vm.runFullRTSPSDPProbe() }
+                } label: {
+                    HStack {
+                        Label("步驟 2：掃描 RTSP SDP（554 / 8554 / 2019）", systemImage: "video.badge.waveform")
+                        Spacer()
+                        if vm.isLiveLooking {
+                            ProgressView()
+                                .controlSize(.small)
+                        }
+                    }
+                }
+                .disabled(vm.isLiveLooking)
+
+                Button(role: .destructive) {
+                    vm.stopLivePreviewWiFi0x67()
+                } label: {
+                    Label("停止直播 Wi-Fi（BLE 0x67 00・省電降溫）", systemImage: "stop.circle")
+                }
+
+                if let report = vm.liveCameraProbeReport {
+                    Button {
+                        UIPasteboard.general.string = report
+                        copiedProbeReport = true
+                    } label: {
+                        Label(
+                            copiedProbeReport ? "已複製報告 ✅（可直接貼回聊天）" : "一鍵複製探測報告",
+                            systemImage: copiedProbeReport ? "checkmark.circle.fill" : "doc.on.doc"
+                        )
+                    }
+                    .foregroundStyle(copiedProbeReport ? .green : .accentColor)
+
+                    Text(report)
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
+            } header: {
+                Text("RTSP 即時預覽實測（階段一）")
+            } footer: {
+                Text("先點步驟 1 喚醒眼鏡直播熱點 → 確認 iPhone 右上角已連上眼鏡 Wi-Fi（非 4G/5G）→ 點步驟 2 掃描各埠 SDP，完成後按「一鍵複製探測報告」即可；測完請點「停止直播 Wi-Fi」避免鏡腳發熱。")
+            }
+
             Section("自訂模型名稱") {
                 TextField("自訂模型名稱", text: $vm.geminiModel)
                     .textInputAutocapitalization(.never)

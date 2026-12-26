@@ -724,6 +724,62 @@ final class BridgeViewModel: ObservableObject {
 
     // MARK: - Experimental Direct Glasses Lens Over Wi-Fi (Novatek LiveView / RTSP)
 
+    /// Stage 1 Step 1: Send BLE `0x67 30` to wake BW1300 in Live Preview / RTSP Wi-Fi mode.
+    func wakeLivePreviewWiFi0x67() async {
+        guard !isLiveLooking else { return }
+        isLiveLooking = true
+        lastErrorMessage = nil
+        defer { isLiveLooking = false }
+
+        do {
+            let ssid = try await ble.wakeLivePreviewWiFi(
+                devicePrefix: bleDevicePrefix,
+                fallbackSSID: fallbackSSID
+            )
+            let recentBLE = ble.eventLog.prefix(4).map { "[\($0.direction)] \($0.summary) \($0.rawHex)" }.joined(separator: "\n")
+            liveCameraProbeReport = """
+            【步驟 1：直播 Wi-Fi 喚醒完成 (0x67)】
+            目標熱點：\(ssid)
+            請確認 iPhone 右上角已連上眼鏡 Wi-Fi（非 4G/5G），再點「步驟 2：掃描 RTSP SDP」。
+
+            最近 BLE 封包：
+            \(recentBLE)
+            """
+        } catch {
+            let recentBLE = ble.eventLog.prefix(4).map { "[\($0.direction)] \($0.summary) \($0.rawHex)" }.joined(separator: "\n")
+            liveCameraProbeReport = """
+            【步驟 1：0x67 喚醒結果】
+            訊息：\(error.localizedDescription)
+
+            最近 BLE 封包：
+            \(recentBLE)
+            """
+        }
+    }
+
+    /// Stage 1 Step 2: Sweep Novatek CGI (`3012`, `3001=1`, `2015=1`, `2019`), MJPEG `:8192`,
+    /// and RTSP `DESCRIBE` across `:554/xxx.mov`, `:8554/ch0`, `:554/live`, `:8554/live`.
+    func runFullRTSPSDPProbe() async {
+        guard !isLiveLooking else { return }
+        isLiveLooking = true
+        lastErrorMessage = nil
+        defer { isLiveLooking = false }
+
+        let report = await novatek.probeAllLiveStreamEndpoints()
+        let recentBLE = ble.eventLog.prefix(5).map { "[\($0.direction)] \($0.summary) \($0.rawHex)" }.joined(separator: "\n")
+        liveCameraProbeReport = """
+        \(report.formattedReport)
+
+        --- 最近 BLE 紀錄 ---
+        \(recentBLE.isEmpty ? "（無）" : recentBLE)
+        """
+    }
+
+    /// Stage 1 Step 3: Cleanly stop Live Preview Wi-Fi (`0x67 00`) to avoid glasses overheating.
+    func stopLivePreviewWiFi0x67() {
+        ble.stopLivePreviewWiFi()
+    }
+
     func runLiveCameraProbe() async {
         guard !isLiveLooking else { return }
         isLiveLooking = true
