@@ -141,8 +141,8 @@ final class BridgeViewModel: ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self = self, self.autoAskOnGlassesButtonPhoto,
                       !self.isCapturingBLEPhoto, !self.isAsking else { return }
-                // Camera just transitioned back to idle (isTakePhoto 1 -> 0); settle briefly then snap via BLE AA15.
-                try? await Task.sleep(nanoseconds: 700_000_000)
+                // Camera just transitioned back to idle (isTakePhoto 1 -> 0); settle 1.2s then snap via BLE AA15.
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
                 guard self.autoAskOnGlassesButtonPhoto, !self.isCapturingBLEPhoto else { return }
                 await self.captureThroughGlassesBLEAndAskGemini()
             }

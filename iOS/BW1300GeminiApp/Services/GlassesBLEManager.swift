@@ -476,7 +476,7 @@ final class GlassesBLEManager: NSObject, ObservableObject {
                 unsolicitedWatchdogTask?.cancel()
                 unsolicitedWatchdogTask = Task { @MainActor [weak self] in
                     try? await Task.sleep(nanoseconds: 15_000_000_000)
-                    guard let self = self, self.isReceivingUnsolicitedPhoto, !self.isCapturingPhoto else { return }
+                    guard !Task.isCancelled, let self = self, self.isReceivingUnsolicitedPhoto, !self.isCapturingPhoto else { return }
                     self.resetPhotoCaptureState()
                 }
             }
@@ -627,7 +627,7 @@ final class GlassesBLEManager: NSObject, ObservableObject {
                 physicalShutterFallbackTask?.cancel()
                 physicalShutterFallbackTask = Task { @MainActor [weak self] in
                     try? await Task.sleep(nanoseconds: 1_600_000_000)
-                    guard let self = self, self.waitingForPhysicalShutterFinish else { return }
+                    guard !Task.isCancelled, let self = self, self.waitingForPhysicalShutterFinish else { return }
                     self.waitingForPhysicalShutterFinish = false
                     self.triggerPhysicalShutterIfAllowed(reason: "實體拍照完成 0x42 (\(count))")
                 }
@@ -646,7 +646,7 @@ final class GlassesBLEManager: NSObject, ObservableObject {
                 // Give 0x25 1.2s to report a custom SSID; otherwise return immediately!
                 Task { @MainActor [weak self] in
                     try? await Task.sleep(nanoseconds: 1_200_000_000)
-                    guard let self = self, let pending = self.ssidContinuation else { return }
+                    guard !Task.isCancelled, let self = self, let pending = self.ssidContinuation else { return }
                     self.ssidContinuation = nil
                     pending.resume(returning: self.pendingFallbackSSID)
                 }
@@ -685,8 +685,8 @@ final class GlassesBLEManager: NSObject, ObservableObject {
                     appendLog(direction: "RX", summary: "偵測到眼鏡實體拍照中，等待快門完成...", rawHex: "")
                     physicalShutterFallbackTask?.cancel()
                     physicalShutterFallbackTask = Task { @MainActor [weak self] in
-                        try? await Task.sleep(nanoseconds: 6_000_000_000)
-                        guard let self = self else { return }
+                        try? await Task.sleep(nanoseconds: 8_000_000_000)
+                        guard !Task.isCancelled, let self = self else { return }
                         self.waitingForPhysicalShutterFinish = false
                     }
                 }
