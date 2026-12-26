@@ -1206,6 +1206,68 @@ final class BridgeViewModel: ObservableObject {
         setVIVEETemporaryMood(.dizzy, durationSeconds: 2.4)
     }
 
+    /// Triggered when the user gently strokes/pets the 3D companion on screen.
+    func gentlePetVIVEE() {
+        viveeError = nil
+        viveeState.affinity += 2
+        viveeHeartBurstID += 1
+        let generator = UIImpactFeedbackGenerator(style: .soft)
+        generator.impactOccurred(intensity: 0.75)
+
+        let cozyLines: [String]
+        switch viveeState.persona {
+        case .tsundereCat:
+            cozyLines = ["哼、哼…手法還算溫柔，就准你多摸兩下。", "別摸太久喔…（耳朵微微發燙）"]
+        case .healingSpirit:
+            cozyLines = ["呼嚕呼嚕～這樣輕輕摸好舒服喔！", "被你這樣溫柔安撫，感覺整個人都亮起來了～"]
+        case .calmRoaster:
+            cozyLines = ["嗯，這撫摸力道剛好，情緒穩定度 +10%。", "看在你這麼溫柔的份上，今天先不吐槽你。"]
+        case .chuunibyouHero:
+            cozyLines = ["唔…這股溫暖的撫摸波動，竟然封印了我的暴走能量！", "搭檔的摸頭治癒術生效了，戰力完全恢復！"]
+        case .warmBreeze:
+            cozyLines = ["輕輕的真舒服，感覺時間都慢下來了呢。", "謝謝你的摸摸，心情變得很暖喔～"]
+        case .steadyAnchor:
+            cozyLines = ["很安心的節奏，我就在這裡陪著你。", "謝謝你，這樣靜靜待著也很好。"]
+        }
+        viveeBubble = cozyLines[Int.random(in: 0..<cozyLines.count)]
+        setVIVEETemporaryMood(Bool.random() ? .love : .shy, durationSeconds: 2.8)
+    }
+
+    /// Triggered when shaking the iPhone (pocket box) or connected AirPods Pro headset.
+    func shakeVIVEEBox(fromAirPods: Bool) {
+        guard !isVIVEETalking, !voice.isListening else { return }
+        viveeError = nil
+        viveeState.affinity += 1
+        let generator = UIImpactFeedbackGenerator(style: .medium)
+        generator.impactOccurred()
+
+        let shakeLines: [String]
+        if fromAirPods {
+            shakeLines = [
+                "哇！感覺到你剛才晃頭了，怎麼啦？",
+                "嘿嘿，跟著你的耳機節奏一起晃動中～",
+                "收到你的搖頭訊號！要換個新話題聊聊嗎？"
+            ]
+        } else {
+            switch viveeState.persona {
+            case .tsundereCat:
+                shakeLines = ["喂！別把盒子晃來晃去啦，我要撞到邊邊了！", "地震嗎？！…原來是你在搖我，真是的。"]
+            case .healingSpirit:
+                shakeLines = ["哇呀呀～在口袋裡滾了一圈！呼，好險沒暈～", "晃一晃被搖醒了！要找我玩嗎？"]
+            case .calmRoaster:
+                shakeLines = ["偵測到 3 級手動搖晃，你的夥伴正在努力保持平衡。", "搖一搖不會掉出隱藏獎勵，但成功引起我的注意了。"]
+            case .chuunibyouHero:
+                shakeLines = ["空間震盪警報！搭檔，這就是傳說中的搖晃召喚術嗎！", "喔喔喔！劇烈搖晃中！本體已從口袋結界彈出！"]
+            case .warmBreeze:
+                shakeLines = ["哇～差點在裡面翻跟斗了，找我有事嗎？", "搖搖晃晃的像坐小船一樣，嘿嘿～"]
+            case .steadyAnchor:
+                shakeLines = ["穩住、穩住…沒事，我在這裡，怎麼了？", "感受到你的晃動了，隨時可以跟我聊聊。"]
+            }
+        }
+        viveeBubble = shakeLines[Int.random(in: 0..<shakeLines.count)]
+        setVIVEETemporaryMood(fromAirPods ? .curious : .dizzy, durationSeconds: 2.5)
+    }
+
     /// Called when VIVEE has been idle long enough to sneak to the edge and peek back out!
     func handleVIVEEPeekOut() {
         guard !isVIVEETalking, !voice.isListening, !voice.isSpeaking else { return }
@@ -1427,7 +1489,7 @@ final class BridgeViewModel: ObservableObject {
 
             mediaStore.appendChatTurns(
                 [
-                    BWGeminiChatTurn(role: .user, text: "（給夥伴看眼前）"),
+                    BWGeminiChatTurn(role: .user, text: "（給\(viveeState.displayName)看眼前）"),
                     BWGeminiChatTurn(role: .model, text: reply)
                 ],
                 for: record.id
@@ -1484,8 +1546,10 @@ final class BridgeViewModel: ObservableObject {
         }
 
         let persona = viveeState.persona
+        let companionName = viveeState.displayName
         var instruction = """
         \(persona.systemPrompt)
+        你的名字是「\(companionName)」。
         重要守則：
         1. 絕對不要稱呼對方為「主人」，一律自然稱呼「你」。
         2. 直接針對當下的問題或眼前的畫面回應，千萬不要硬把對方的生活習慣、喜好或記憶套到不相關的話題上。

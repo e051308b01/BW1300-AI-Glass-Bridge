@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import SceneKit
+import CoreMotion
 import BW1300SharedCore
 
 // MARK: - 1. Photo Gemini Chat View (Apple Native Style)
@@ -1531,7 +1532,7 @@ private struct VIVEEPetTabContent: View {
                 viveeControlDock
             }
             .background(Color(.systemGroupedBackground))
-            .navigationTitle("口袋夥伴")
+            .navigationTitle(vm.viveeState.displayName)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -1656,12 +1657,14 @@ private struct VIVEEPetTabContent: View {
             // Animated Seasonal Scenic Backdrop (Christmas tree + falling snow in Dec, Sakura in Spring, etc.)
             VIVEESeasonalBackdropView(season: vm.viveeState.activeSeason)
 
-            // True 3D SceneKit EVE with seasonal 3D headwear + 360° rotation + edge-peek idle
+            // True 3D SceneKit EVE with seasonal 3D headwear + 360° rotation + edge-peek + CoreMotion gyro/shake/pet
             VIVEESceneKit3DView(
                 mood: effectiveMood,
                 accentUIColor: auraUIColor,
                 accessory: vm.viveeState.activeAccessory,
                 isBusy: vm.isVIVEETalking || voice.isListening || voice.isSpeaking,
+                motionEnabled: vm.viveeState.isMotionInteractionEnabled,
+                airPodsMotionEnabled: vm.viveeState.isAirPodsMotionEnabled,
                 onTapPet: {
                     interactionToken += 1
                     if showStageHint {
@@ -1669,12 +1672,26 @@ private struct VIVEEPetTabContent: View {
                     }
                     vm.petVIVEEHead()
                 },
+                onGentlePet: {
+                    interactionToken += 1
+                    if showStageHint {
+                        withAnimation(.easeOut(duration: 0.25)) { showStageHint = false }
+                    }
+                    vm.gentlePetVIVEE()
+                },
                 onSpinDizzy: {
                     interactionToken += 1
                     if showStageHint {
                         withAnimation(.easeOut(duration: 0.25)) { showStageHint = false }
                     }
                     vm.makeVIVEEDizzy()
+                },
+                onShakeDevice: { fromAirPods in
+                    interactionToken += 1
+                    if showStageHint {
+                        withAnimation(.easeOut(duration: 0.25)) { showStageHint = false }
+                    }
+                    vm.shakeVIVEEBox(fromAirPods: fromAirPods)
                 },
                 onPeekOut: {
                     vm.handleVIVEEPeekOut()
@@ -1990,7 +2007,7 @@ private struct VIVEEPetTabContent: View {
             .padding(.horizontal, 16)
 
             HStack(spacing: 8) {
-                TextField("打字跟夥伴聊聊...", text: $inputText)
+                TextField("打字跟\(vm.viveeState.displayName)聊聊...", text: $inputText)
                     .font(.subheadline)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 9)
@@ -2291,12 +2308,22 @@ private struct VIVEESceneKit3DView: UIViewRepresentable {
     let accentUIColor: UIColor
     let accessory: VIVEEAccessory
     let isBusy: Bool
+    let motionEnabled: Bool
+    let airPodsMotionEnabled: Bool
     let onTapPet: () -> Void
+    let onGentlePet: () -> Void
     let onSpinDizzy: () -> Void
+    let onShakeDevice: (Bool) -> Void
     let onPeekOut: () -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onTapPet: onTapPet, onSpinDizzy: onSpinDizzy, onPeekOut: onPeekOut)
+        Coordinator(
+            onTapPet: onTapPet,
+            onGentlePet: onGentlePet,
+            onSpinDizzy: onSpinDizzy,
+            onShakeDevice: onShakeDevice,
+            onPeekOut: onPeekOut
+        )
     }
 
     func makeUIView(context: Context) -> SCNView {
@@ -2312,6 +2339,7 @@ private struct VIVEESceneKit3DView: UIViewRepresentable {
         coordinator.mood = mood
         coordinator.accentColor = accentUIColor
         coordinator.isBusy = isBusy
+        coordinator.updateMotionSettings(phoneMotion: motionEnabled, airPodsMotion: airPodsMotionEnabled)
         coordinator.startLoop()
 
         let pan = UIPanGestureRecognizer(target: coordinator, action: #selector(Coordinator.handlePan(_:)))
@@ -2329,8 +2357,11 @@ private struct VIVEESceneKit3DView: UIViewRepresentable {
         c.isBusy = isBusy
         c.updateAccentColor(accentUIColor)
         c.updateAccessory(accessory)
+        c.updateMotionSettings(phoneMotion: motionEnabled, airPodsMotion: airPodsMotionEnabled)
         c.onTapPet = onTapPet
+        c.onGentlePet = onGentlePet
         c.onSpinDizzy = onSpinDizzy
+        c.onShakeDevice = onShakeDevice
         c.onPeekOut = onPeekOut
         if isBusy {
             c.recallToCenter()
@@ -2338,6 +2369,7 @@ private struct VIVEESceneKit3DView: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ uiView: SCNView, coordinator: Coordinator) {
+        coordinator.stopMotion()
         coordinator.stopLoop()
     }
 
@@ -2352,7 +2384,9 @@ private struct VIVEESceneKit3DView: UIViewRepresentable {
         var accentColor: UIColor = UIColor(red: 0.22, green: 0.74, blue: 0.97, alpha: 1.0)
         var isBusy: Bool = false
         var onTapPet: () -> Void
+        var onGentlePet: () -> Void
         var onSpinDizzy: () -> Void
+        var onShakeDevice: (Bool) -> Void
         var onPeekOut: () -> Void
 
         private let petNode = SCNNode()
@@ -2362,6 +2396,30 @@ private struct VIVEESceneKit3DView: UIViewRepresentable {
         private let faceMaterial = SCNMaterial()
         private var currentAccessory: VIVEEAccessory = .none
         private var displayLink: CADisplayLink?
+
+        // CoreMotion: iPhone pocket-box gyro/accelerometer + optional AirPods Pro headset gyro
+        private let phoneMotionManager = CMMotionManager()
+        private let headphoneMotionManager = CMHeadphoneMotionManager()
+        private var isPhoneMotionEnabled = false
+        private var isAirPodsMotionEnabled = false
+        private var motionTargetRotX: Float = 0
+        private var motionTargetRotY: Float = 0
+        private var motionTargetRotZ: Float = 0
+        private var motionTargetPosX: Float = 0
+        private var curMotionRotX: Float = 0
+        private var curMotionRotY: Float = 0
+        private var curMotionRotZ: Float = 0
+        private var curMotionPosX: Float = 0
+        private var headphoneBasePitch: Double?
+        private var headphoneBaseRoll: Double?
+        private var headphoneBaseYaw: Double?
+        private var lastShakeTriggerTime: CFTimeInterval = 0
+
+        // Gentle stroking / petting detection + soft purr haptics
+        private var strokeAccumulator: CGFloat = 0
+        private var hapticStrokeAccumulator: CGFloat = 0
+        private var lastGentlePetTime: CFTimeInterval = 0
+        private let softHaptic = UIImpactFeedbackGenerator(style: .soft)
 
         // 3D rotation, bounce & edge-peek physics
         private var isDragging = false
@@ -2398,14 +2456,24 @@ private struct VIVEESceneKit3DView: UIViewRepresentable {
         private let faceSize = CGSize(width: 384, height: 288)
         private lazy var faceRenderer = UIGraphicsImageRenderer(size: faceSize)
 
-        init(onTapPet: @escaping () -> Void, onSpinDizzy: @escaping () -> Void, onPeekOut: @escaping () -> Void) {
+        init(
+            onTapPet: @escaping () -> Void,
+            onGentlePet: @escaping () -> Void,
+            onSpinDizzy: @escaping () -> Void,
+            onShakeDevice: @escaping (Bool) -> Void,
+            onPeekOut: @escaping () -> Void
+        ) {
             self.onTapPet = onTapPet
+            self.onGentlePet = onGentlePet
             self.onSpinDizzy = onSpinDizzy
+            self.onShakeDevice = onShakeDevice
             self.onPeekOut = onPeekOut
             super.init()
         }
 
         deinit {
+            phoneMotionManager.stopDeviceMotionUpdates()
+            headphoneMotionManager.stopDeviceMotionUpdates()
             displayLink?.invalidate()
         }
 
@@ -2756,6 +2824,131 @@ private struct VIVEESceneKit3DView: UIViewRepresentable {
             displayLink = nil
         }
 
+        func updateMotionSettings(phoneMotion: Bool, airPodsMotion: Bool) {
+            if phoneMotion != isPhoneMotionEnabled {
+                isPhoneMotionEnabled = phoneMotion
+                if phoneMotion {
+                    startPhoneMotion()
+                } else {
+                    phoneMotionManager.stopDeviceMotionUpdates()
+                    if !isAirPodsMotionEnabled {
+                        resetMotionTargets()
+                    }
+                }
+            }
+
+            if airPodsMotion != isAirPodsMotionEnabled {
+                isAirPodsMotionEnabled = airPodsMotion
+                if airPodsMotion {
+                    startAirPodsMotion()
+                } else {
+                    headphoneMotionManager.stopDeviceMotionUpdates()
+                    headphoneBasePitch = nil
+                    headphoneBaseRoll = nil
+                    headphoneBaseYaw = nil
+                    if !isPhoneMotionEnabled {
+                        resetMotionTargets()
+                    }
+                }
+            }
+        }
+
+        func stopMotion() {
+            phoneMotionManager.stopDeviceMotionUpdates()
+            headphoneMotionManager.stopDeviceMotionUpdates()
+            isPhoneMotionEnabled = false
+            isAirPodsMotionEnabled = false
+            headphoneBasePitch = nil
+            headphoneBaseRoll = nil
+            headphoneBaseYaw = nil
+            resetMotionTargets()
+        }
+
+        private func resetMotionTargets() {
+            motionTargetRotX = 0
+            motionTargetRotY = 0
+            motionTargetRotZ = 0
+            motionTargetPosX = 0
+        }
+
+        private func startPhoneMotion() {
+            guard phoneMotionManager.isDeviceMotionAvailable else { return }
+            phoneMotionManager.deviceMotionUpdateInterval = 1.0 / 30.0
+            phoneMotionManager.startDeviceMotionUpdates(to: .main) { [weak self] motion, _ in
+                guard let self = self, let motion = motion else { return }
+
+                // Gentle gravity-driven tilt & parallax (only applied when AirPods headset isn't actively driving)
+                if !self.headphoneMotionManager.isDeviceMotionActive || self.headphoneBaseYaw == nil {
+                    let gx = motion.gravity.x
+                    let gy = motion.gravity.y
+                    self.motionTargetRotY = Float(max(-0.46, min(0.46, gx * 0.68)))
+                    self.motionTargetRotZ = Float(max(-0.28, min(0.28, -gx * 0.36)))
+                    self.motionTargetRotX = Float(max(-0.30, min(0.30, (gy + 0.72) * 0.45)))
+                    self.motionTargetPosX = Float(max(-0.28, min(0.28, gx * 0.36)))
+                }
+
+                // Shake-the-box detection via linear userAcceleration magnitude
+                let a = motion.userAcceleration
+                let mag = sqrt(a.x * a.x + a.y * a.y + a.z * a.z)
+                let now = CACurrentMediaTime()
+                if mag > 1.38 && (now - self.lastShakeTriggerTime) > 1.8 {
+                    self.lastShakeTriggerTime = now
+                    self.recallToCenter()
+                    self.bounceVel = 0.22
+                    self.velY = Float(a.x >= 0 ? 0.34 : -0.34)
+                    self.velX = Float(max(-0.14, min(0.14, a.y * 0.12)))
+                    self.onShakeDevice(false)
+                }
+            }
+        }
+
+        private func startAirPodsMotion() {
+            guard headphoneMotionManager.isDeviceMotionAvailable else { return }
+            headphoneBasePitch = nil
+            headphoneBaseRoll = nil
+            headphoneBaseYaw = nil
+            headphoneMotionManager.startDeviceMotionUpdates(to: .main) { [weak self] motion, _ in
+                guard let self = self, let motion = motion else { return }
+                let pitch = motion.attitude.pitch
+                let roll = motion.attitude.roll
+                let yaw = motion.attitude.yaw
+
+                if self.headphoneBasePitch == nil {
+                    self.headphoneBasePitch = pitch
+                    self.headphoneBaseRoll = roll
+                    self.headphoneBaseYaw = yaw
+                }
+                guard let bPitch = self.headphoneBasePitch,
+                      let bRoll = self.headphoneBaseRoll,
+                      let bYaw = self.headphoneBaseYaw else { return }
+
+                // Slowly re-center baseline so natural posture shifts stay comfortable
+                self.headphoneBasePitch = bPitch + (pitch - bPitch) * 0.015
+                self.headphoneBaseRoll = bRoll + (roll - bRoll) * 0.015
+                self.headphoneBaseYaw = bYaw + (yaw - bYaw) * 0.015
+
+                let dPitch = pitch - bPitch
+                let dRoll = roll - bRoll
+                let dYaw = yaw - bYaw
+
+                self.motionTargetRotX = Float(max(-0.45, min(0.45, -dPitch * 1.15)))
+                self.motionTargetRotY = Float(max(-0.65, min(0.65, dYaw * 1.15)))
+                self.motionTargetRotZ = Float(max(-0.42, min(0.42, -dRoll * 0.95)))
+                self.motionTargetPosX = Float(max(-0.24, min(0.24, -dRoll * 0.32)))
+
+                let a = motion.userAcceleration
+                let mag = sqrt(a.x * a.x + a.y * a.y + a.z * a.z)
+                let now = CACurrentMediaTime()
+                if mag > 1.25 && (now - self.lastShakeTriggerTime) > 1.8 {
+                    self.lastShakeTriggerTime = now
+                    self.recallToCenter()
+                    self.bounceVel = 0.18
+                    self.velY = Float(dYaw >= 0 ? 0.24 : -0.24)
+                    self.onShakeDevice(true)
+                }
+            }
+        }
+
         @objc func handlePan(_ gesture: UIPanGestureRecognizer) {
             let loc = gesture.location(in: gesture.view)
             let now = CACurrentMediaTime()
@@ -2763,11 +2956,16 @@ private struct VIVEESceneKit3DView: UIViewRepresentable {
             case .began:
                 isDragging = true
                 lastPanPoint = loc
+                strokeAccumulator = 0
+                hapticStrokeAccumulator = 0
+                softHaptic.prepare()
                 recallToCenter()
             case .changed:
                 let dx = loc.x - lastPanPoint.x
                 let dy = loc.y - lastPanPoint.y
                 lastPanPoint = loc
+                let stepDist = hypot(dx, dy)
+
                 velY = Float(dx) * 0.014
                 velX = Float(dy) * 0.011
                 targetRotY += velY
@@ -2775,11 +2973,29 @@ private struct VIVEESceneKit3DView: UIViewRepresentable {
                 lastInteractTime = now
 
                 if abs(dx) > 26 && (now - lastDizzyTriggerTime) > 1.8 {
+                    strokeAccumulator = 0
+                    hapticStrokeAccumulator = 0
                     lastDizzyTriggerTime = now
                     onSpinDizzy()
+                } else if stepDist > 0.5 && stepDist < 18.0 {
+                    // Gentle rubbing / petting gesture with soft purring haptic ticks!
+                    strokeAccumulator += stepDist
+                    hapticStrokeAccumulator += stepDist
+                    if isPhoneMotionEnabled && hapticStrokeAccumulator > 58.0 {
+                        hapticStrokeAccumulator = 0
+                        softHaptic.impactOccurred(intensity: 0.45)
+                    }
+                    if strokeAccumulator > 165.0 && (now - lastGentlePetTime) > 2.4 {
+                        strokeAccumulator = 0
+                        lastGentlePetTime = now
+                        bounceVel = 0.10
+                        onGentlePet()
+                    }
                 }
             case .ended, .cancelled, .failed:
                 isDragging = false
+                strokeAccumulator = 0
+                hapticStrokeAccumulator = 0
                 lastInteractTime = now
             default:
                 break
@@ -2884,13 +3100,25 @@ private struct VIVEESceneKit3DView: UIViewRepresentable {
             curRotX += (targetRotX - curRotX) * 0.16
             curRotZ += (targetZ - curRotZ) * 0.10
 
+            // Smooth CoreMotion gyro offset (blended cleanly when centered & not hiding)
+            let motionWeight: Float = (idlePeekPhase == .center && !isDragging) ? 1.0 : 0.0
+            curMotionRotX += (motionTargetRotX * motionWeight - curMotionRotX) * 0.12
+            curMotionRotY += (motionTargetRotY * motionWeight - curMotionRotY) * 0.12
+            curMotionRotZ += (motionTargetRotZ * motionWeight - curMotionRotZ) * 0.12
+            curMotionPosX += (motionTargetPosX * motionWeight - curMotionPosX) * 0.10
+
+            let finalPosX = curPosX + curMotionPosX
+            let finalRotX = curRotX + curMotionRotX
+            let finalRotY = curRotY + curMotionRotY
+            let finalRotZ = curRotZ + curMotionRotZ
+
             SCNTransaction.begin()
             SCNTransaction.disableActions = true
-            petNode.position = SCNVector3(curPosX, baseY + floatY + bounceY, Float(0))
-            petNode.eulerAngles = SCNVector3(curRotX, curRotY, curRotZ)
+            petNode.position = SCNVector3(finalPosX, baseY + floatY + bounceY, Float(0))
+            petNode.eulerAngles = SCNVector3(finalRotX, finalRotY, finalRotZ)
 
             let shadowScale = max(0.72, 1.0 - (floatY + bounceY) * 0.45)
-            shadowNode.position = SCNVector3(curPosX, Float(-1.18), Float(0))
+            shadowNode.position = SCNVector3(finalPosX, Float(-1.18), Float(0))
             shadowNode.scale = SCNVector3(shadowScale, shadowScale, Float(1))
             SCNTransaction.commit()
 
@@ -2925,7 +3153,8 @@ private struct VIVEESceneKit3DView: UIViewRepresentable {
             } else if mood == .speak {
                 destX = CGFloat(sin(t * 2.5) * 6); destY = -3
             } else {
-                destX = targetLookX; destY = targetLookY
+                destX = targetLookX + CGFloat(curMotionRotY * 26.0)
+                destY = targetLookY + CGFloat(curMotionRotX * 22.0)
             }
             lookX += (destX - lookX) * 0.16
             lookY += (destY - lookY) * 0.16
@@ -3115,7 +3344,7 @@ private struct VIVEEMemorySheet: View {
                         .disabled(newMemoryText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                 } header: {
-                    Text("夥伴備忘筆記")
+                    Text("\(vm.viveeState.displayName) 備忘筆記")
                 } footer: {
                     Text("僅在你主動問起或高度相關時才會參考，平常聊天與眼鏡拍照不會硬套個人習慣。")
                 }
@@ -3141,7 +3370,7 @@ private struct VIVEEMemorySheet: View {
                     }
                 }
             }
-            .navigationTitle("夥伴備忘筆記")
+            .navigationTitle("\(vm.viveeState.displayName) 備忘筆記")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {

@@ -78,8 +78,36 @@ private struct SettingsContent: View {
                 }
 
                 Section {
-                    Toggle("按眼鏡拍照鍵自動問 AI", isOn: $vm.autoAskOnGlassesButtonPhoto)
+                    HStack(spacing: 8) {
+                        Text("夥伴名稱")
+                        Spacer()
+                        TextField("口袋夥伴", text: $vm.viveeState.editableName)
+                            .multilineTextAlignment(.trailing)
+                            .foregroundStyle(.primary)
+                            .submitLabel(.done)
+                        if !(vm.viveeState.customName ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            Button {
+                                vm.viveeState.customName = nil
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundStyle(.secondary)
+                                    .font(.subheadline)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
                     Toggle("看眼前套用夥伴語氣", isOn: $vm.viveeState.usePersonaForGlassesVision)
+                    Toggle("iPhone 傾斜・搖晃・撫摸體感", isOn: $vm.viveeState.isMotionInteractionEnabled)
+                    Toggle("AirPods Pro 耳機陀螺儀連動", isOn: $vm.viveeState.isAirPodsMotionEnabled)
+                } header: {
+                    Text("口袋夥伴")
+                } footer: {
+                    Text("名稱留空會恢復預設「口袋夥伴」，修改後對話與稱呼會即時生效。iPhone 傾斜與搖晃會直接帶動 3D 夥伴；若配戴 AirPods Pro 開啟耳機連動，點頭與搖頭也會同步互動（Apple 未對第三方 App 開放充電盒本身感測器）。")
+                }
+
+                Section {
+                    Toggle("按眼鏡拍照鍵自動問 AI", isOn: $vm.autoAskOnGlassesButtonPhoto)
                     Toggle("回覆自動由眼鏡耳機朗讀", isOn: $vm.autoSpeakAnswers)
                     Picker("同聲傳譯耳機語速", selection: $vm.interpreterSpeechRate) {
                         ForEach(InterpreterSpeechRate.allCases) { rate in

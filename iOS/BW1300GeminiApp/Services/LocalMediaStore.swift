@@ -381,6 +381,29 @@ struct VIVEEPetState: Codable, Equatable, Sendable {
     /// Optional for seamless backwards compatibility with previously persisted state JSON.
     var seasonOverrideRaw: String? = nil
     var accessoryRaw: String? = nil
+    var customName: String? = nil
+    var enableMotionInteraction: Bool? = nil
+    var enableAirPodsMotion: Bool? = nil
+
+    var displayName: String {
+        let trimmed = (customName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "口袋夥伴" : trimmed
+    }
+
+    var editableName: String {
+        get { customName ?? "" }
+        set { customName = newValue }
+    }
+
+    var isMotionInteractionEnabled: Bool {
+        get { enableMotionInteraction ?? true }
+        set { enableMotionInteraction = newValue }
+    }
+
+    var isAirPodsMotionEnabled: Bool {
+        get { enableAirPodsMotion ?? false }
+        set { enableAirPodsMotion = newValue }
+    }
 
     var persona: VIVEEPersona {
         VIVEEPersona(rawValue: personaIndex) ?? .tsundereCat
