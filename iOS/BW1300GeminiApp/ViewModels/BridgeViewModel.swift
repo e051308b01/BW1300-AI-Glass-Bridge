@@ -1471,6 +1471,17 @@ final class BridgeViewModel: ObservableObject {
         interpreterSaveNotice = "已存入「紀錄 → 語音與傳譯」（\(completed.count) 句）"
     }
 
+    private var lastOutputRouteRestartAt: Date = .distantPast
+
+    /// Called when the user picks a different output (AirPods ⇄ BW1300 ⇄ iPhone) while interpreting.
+    func restartInterpreterAfterOutputRouteChange() {
+        guard interpreter.isRunning, !interpreter.isStarting else { return }
+        let now = Date()
+        guard now.timeIntervalSince(lastOutputRouteRestartAt) > 2.0 else { return }
+        lastOutputRouteRestartAt = now
+        restartInterpreterIfRunning()
+    }
+
     private func restartInterpreterIfRunning() {
         guard interpreter.isRunning else { return }
         Task { @MainActor [weak self] in

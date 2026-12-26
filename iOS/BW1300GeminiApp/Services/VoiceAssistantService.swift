@@ -546,7 +546,7 @@ final class LiveInterpreterEngine: NSObject, ObservableObject {
         isRunning = true
         livePartialText = ""
         statusText = usePhoneMicWithGlassesA2DP
-            ? "聆聽\(sourceLanguage.displayName)中（遠距電視收音 → 眼鏡耳機）"
+            ? "聆聽\(sourceLanguage.displayName)中（遠距電視收音 → 耳機播放）"
             : "聆聽\(sourceLanguage.displayName)中（眼鏡麥克風收音）"
 
         beginRecognitionCycle()

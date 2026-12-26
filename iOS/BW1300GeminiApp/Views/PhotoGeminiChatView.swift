@@ -3,6 +3,7 @@ import UIKit
 import SceneKit
 import CoreMotion
 import AVFoundation
+import AVKit
 import BW1300SharedCore
 
 // MARK: - 1. Photo Gemini Chat View (Apple Native Style)
@@ -538,6 +539,7 @@ private struct VoiceGeminiSheetContent: View {
 
     @State private var inputText = ""
     @State private var continuousPocketMode = false
+    @StateObject private var routeMonitor = AudioOutputRouteMonitor()
 
     private let starterPrompts = [
         "今天台灣天氣或穿搭建議？",
@@ -642,6 +644,9 @@ private struct VoiceGeminiSheetContent: View {
                         }
                     }
                 }
+                ToolbarItem(placement: .principal) {
+                    AudioOutputRouteButton(monitor: routeMonitor, maxNameWidth: 110)
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("完成") {
                         continuousPocketMode = false
@@ -668,7 +673,7 @@ private struct VoiceGeminiSheetContent: View {
             Text("免拍照，直接用語音問 Gemini")
                 .font(.headline)
 
-            Text("開啟「口袋連聊」後，說完停頓 2 秒會自動送出並透過眼鏡耳機回覆。")
+            Text("開啟「口袋連聊」後，說完停頓 2 秒會自動送出並從耳機回覆（上方可切換 AirPods／眼鏡）。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -885,6 +890,163 @@ struct QuickCameraPicker: UIViewControllerRepresentable {
     }
 }
 
+// MARK: - Audio Output Route (AirPods / BW1300 glasses / iPhone) Picker
+
+/// Observes the current iOS audio output route so the UI can show "AirPods Pro" / "BW1300" / "iPhone 喇叭".
+@MainActor
+final class AudioOutputRouteMonitor: ObservableObject {
+    @Published private(set) var outputName: String = "iPhone"
+    @Published private(set) var symbol: String = "iphone"
+    @Published private(set) var isAirPods = false
+
+    private var observer: NSObjectProtocol?
+
+    init() {
+        refresh()
+        observer = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.refresh() }
+        }
+    }
+
+    deinit {
+        if let observer {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
+
+    func refresh() {
+        guard let port = AVAudioSession.sharedInstance().currentRoute.outputs.first else {
+            outputName = "iPhone"
+            symbol = "iphone"
+            isAirPods = false
+            return
+        }
+        let name = port.portName
+        let lower = name.lowercased()
+        switch port.portType {
+        case .bluetoothA2DP, .bluetoothHFP, .bluetoothLE:
+            if lower.contains("airpods") {
+                outputName = name
+                symbol = lower.contains("max") ? "airpodsmax" : (lower.contains("pro") ? "airpodspro" : "airpods")
+                isAirPods = true
+            } else if lower.contains("bw") || lower.contains("glass") || name.contains("眼鏡") {
+                outputName = name
+                symbol = "eyeglasses"
+                isAirPods = false
+            } else {
+                outputName = name
+                symbol = "headphones"
+                isAirPods = false
+            }
+        case .builtInSpeaker:
+            outputName = "iPhone 喇叭"
+            symbol = "speaker.wave.2.fill"
+            isAirPods = false
+        case .builtInReceiver:
+            outputName = "iPhone 聽筒"
+            symbol = "iphone"
+            isAirPods = false
+        case .headphones, .usbAudio:
+            outputName = name
+            symbol = "headphones"
+            isAirPods = false
+        case .airPlay:
+            outputName = name
+            symbol = "airplayaudio"
+            isAirPods = false
+        default:
+            outputName = name
+            symbol = "speaker.wave.2.fill"
+            isAirPods = false
+        }
+    }
+}
+
+/// Hidden system `AVRoutePickerView`; bumping `trigger` programmatically opens the iOS output chooser sheet.
+private struct AudioRoutePickerHost: UIViewRepresentable {
+    let trigger: Int
+
+    final class Coordinator {
+        var lastTrigger = 0
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let picker = AVRoutePickerView(frame: CGRect(x: 0, y: 0, width: 30, height: 30))
+        picker.prioritizesVideoDevices = false
+        picker.tintColor = .clear
+        picker.activeTintColor = .clear
+        picker.backgroundColor = .clear
+        picker.isUserInteractionEnabled = false
+        return picker
+    }
+
+    func updateUIView(_ picker: AVRoutePickerView, context: Context) {
+        guard trigger != context.coordinator.lastTrigger else { return }
+        context.coordinator.lastTrigger = trigger
+        DispatchQueue.main.async {
+            Self.findButton(in: picker)?.sendActions(for: .touchUpInside)
+        }
+    }
+
+    private static func findButton(in view: UIView) -> UIButton? {
+        for sub in view.subviews {
+            if let button = sub as? UIButton { return button }
+            if let nested = findButton(in: sub) { return nested }
+        }
+        return nil
+    }
+}
+
+/// Tappable capsule "🎧 AirPods Pro ▾" that opens the iOS audio output chooser (AirPods / glasses / iPhone).
+struct AudioOutputRouteButton: View {
+    @ObservedObject var monitor: AudioOutputRouteMonitor
+    var tint: Color = .accentColor
+    var background: Color = Color(.secondarySystemFill)
+    var maxNameWidth: CGFloat = 120
+
+    @State private var pickerTrigger = 0
+
+    var body: some View {
+        Button {
+            monitor.refresh()
+            pickerTrigger += 1
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: monitor.symbol)
+                    .font(.system(size: 14, weight: .semibold))
+                Text(monitor.outputName)
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(maxWidth: maxNameWidth)
+                    .layoutPriority(1)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 9, weight: .bold))
+                    .opacity(0.7)
+            }
+            .foregroundStyle(tint)
+            .padding(.horizontal, 11)
+            .frame(minHeight: 36)
+            .background(background, in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .background(
+            AudioRoutePickerHost(trigger: pickerTrigger)
+                .frame(width: 1, height: 1)
+                .allowsHitTesting(false)
+        )
+        .accessibilityLabel("聲音輸出：\(monitor.outputName)，點兩下切換")
+        .onAppear { monitor.refresh() }
+    }
+}
+
 // MARK: - 4. Split-Screen Simultaneous Interpretation View (Light Default + 1-Tap Cinema Dark Mode)
 
 struct SimultaneousInterpreterSheetView: View {
@@ -899,6 +1061,7 @@ private struct SimultaneousInterpreterContent: View {
     @ObservedObject var vm: BridgeViewModel
     @ObservedObject var interpreter: LiveInterpreterEngine
     @AppStorage("bw1300.ios.interpreterDarkMode") private var darkMode = false
+    @StateObject private var routeMonitor = AudioOutputRouteMonitor()
 
     private var topBackground: Color {
         darkMode ? Color(red: 0.075, green: 0.08, blue: 0.095) : Color(.systemBackground)
@@ -962,6 +1125,10 @@ private struct SimultaneousInterpreterContent: View {
         .preferredColorScheme(darkMode ? .dark : .light)
         .onChange(of: interpreter.isRunning) { _, running in
             UIApplication.shared.isIdleTimerDisabled = running
+        }
+        .onChange(of: routeMonitor.outputName) { _, _ in
+            // Switching AirPods ⇄ glasses mid-session stops AVAudioEngine; restart cleanly on the new output.
+            vm.restartInterpreterAfterOutputRouteChange()
         }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
@@ -1133,6 +1300,21 @@ private struct SimultaneousInterpreterContent: View {
     }
 
     private var quickPresetStrip: some View {
+        HStack(spacing: 8) {
+            presetScroller
+            AudioOutputRouteButton(
+                monitor: routeMonitor,
+                tint: accentColor,
+                background: chipBackground,
+                maxNameWidth: 96
+            )
+            .padding(.trailing, 14)
+            .padding(.bottom, 10)
+        }
+        .background(topBackground)
+    }
+
+    private var presetScroller: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 ForEach(quickPresets, id: \.label) { preset in
@@ -1153,10 +1335,10 @@ private struct SimultaneousInterpreterContent: View {
                     .buttonStyle(.plain)
                 }
             }
-            .padding(.horizontal, 16)
+            .padding(.leading, 16)
+            .padding(.trailing, 4)
             .padding(.bottom, 10)
         }
-        .background(topBackground)
     }
 
     private var sourcePane: some View {
@@ -1189,7 +1371,7 @@ private struct SimultaneousInterpreterContent: View {
                                 Text("原文（\(vm.interpreterSource.displayName)）")
                                     .font(.headline)
                                     .foregroundStyle(secondaryInk)
-                                Text("點下方 ▶ 開始同聲傳譯。預設為遠距電視收音（手機朝向電視或說話者），翻譯直接從 BW1300 眼鏡耳機播放。")
+                                Text("點下方 ▶ 開始同聲傳譯。預設為遠距電視收音（手機朝向電視或說話者），翻譯從右上角選定的耳機播放（AirPods／眼鏡皆可）。")
                                     .font(.subheadline)
                                     .foregroundStyle(mutedInk)
                                     .lineSpacing(4)
