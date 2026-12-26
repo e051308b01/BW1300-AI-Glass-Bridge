@@ -27,6 +27,31 @@ enum PhotoLibrarySaver {
     }
 }
 
+enum MediaSourceBadge: Equatable {
+    case glassesBLE
+    case glassesHD
+    case phoneQuick
+    case imported
+
+    var label: String {
+        switch self {
+        case .glassesBLE: return "眼鏡直拍"
+        case .glassesHD: return "高清原圖"
+        case .phoneQuick: return "手機快拍"
+        case .imported: return "相簿匯入"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .glassesBLE: return "eyeglasses"
+        case .glassesHD: return "camera.aperture"
+        case .phoneQuick: return "iphone.rear.camera"
+        case .imported: return "photo"
+        }
+    }
+}
+
 struct StoredMediaRecord: Codable, Equatable, Identifiable {
     let id: UUID
     let name: String
@@ -45,6 +70,73 @@ struct StoredMediaRecord: Codable, Equatable, Identifiable {
     var isSavedToPhotos: Bool {
         savedToPhotos == true
     }
+
+    var sourceBadge: MediaSourceBadge {
+        if name.hasPrefix("GlassesBLE_") || name.hasPrefix("GlassesBtn_") || name.hasPrefix("GlassesLive_") {
+            return .glassesBLE
+        }
+        if remotePath != nil {
+            return .glassesHD
+        }
+        if name.hasPrefix("QuickLook_") {
+            return .phoneQuick
+        }
+        return .imported
+    }
+
+    var shortTimeDisplay: String {
+        let cal = Calendar.current
+        let fmt = DateFormatter()
+        fmt.locale = Locale(identifier: "zh_Hant_TW")
+        if cal.isDateInToday(addedAt) {
+            fmt.dateFormat = "今天 HH:mm"
+        } else if cal.isDateInYesterday(addedAt) {
+            fmt.dateFormat = "昨天 HH:mm"
+        } else {
+            fmt.dateFormat = "MM/dd HH:mm"
+        }
+        return fmt.string(from: addedAt)
+    }
+
+    var displayTitle: String {
+        if let desc = analysis?.observedDescription
+            .components(separatedBy: .newlines)
+            .first?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !desc.isEmpty {
+            return desc.count > 22 ? String(desc.prefix(22)) + "…" : desc
+        }
+        if let firstReply = chatHistory.first(where: { $0.role == .model })?.text
+            .components(separatedBy: .newlines)
+            .first?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !firstReply.isEmpty {
+            return firstReply.count > 22 ? String(firstReply.prefix(22)) + "…" : firstReply
+        }
+        return "\(sourceBadge.label)・\(shortTimeDisplay)"
+    }
+}
+
+enum VoiceSessionKind: Equatable {
+    case interpreter
+    case siri
+    case voiceChat
+
+    var label: String {
+        switch self {
+        case .interpreter: return "同聲傳譯"
+        case .siri: return "Siri 提問"
+        case .voiceChat: return "語音對話"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .interpreter: return "captions.bubble.fill"
+        case .siri: return "waveform.badge.mic"
+        case .voiceChat: return "mic.fill"
+        }
+    }
 }
 
 struct VoiceConversationSession: Codable, Equatable, Identifiable {
@@ -53,6 +145,12 @@ struct VoiceConversationSession: Codable, Equatable, Identifiable {
     let createdAt: Date
     var updatedAt: Date
     var turns: [BWGeminiChatTurn]
+
+    var kind: VoiceSessionKind {
+        if title.hasPrefix("同聲傳譯") { return .interpreter }
+        if title.hasPrefix("Siri：") { return .siri }
+        return .voiceChat
+    }
 }
 
 /// Persists downloaded glasses photos (and PhotosPicker imports) AND pure-voice Gemini

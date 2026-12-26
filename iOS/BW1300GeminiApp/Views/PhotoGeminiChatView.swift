@@ -97,8 +97,8 @@ private struct PhotoGeminiChatContent: View {
 
                     inputBar(rec)
                 }
-                .background(Color(.systemGroupedBackground))
-                .navigationTitle(rec.name)
+                .background(BWTheme.bgPrimary.ignoresSafeArea())
+                .navigationTitle(rec.displayTitle)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar(.hidden, for: .tabBar)
                 .onAppear {
@@ -141,6 +141,7 @@ private struct PhotoGeminiChatContent: View {
                                 }
                             } label: {
                                 Image(systemName: "ellipsis.circle")
+                                    .foregroundStyle(BWTheme.gold)
                             }
                         }
                     }
@@ -155,27 +156,50 @@ private struct PhotoGeminiChatContent: View {
     private func photoPreviewCard(_ rec: StoredMediaRecord) -> some View {
         if let data = mediaStore.imageData(for: rec),
            let image = UIImage(data: data) {
-            ZStack(alignment: .bottomTrailing) {
+            ZStack {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFit()
-                    .frame(maxWidth: .infinity, maxHeight: collapsePhoto ? 110 : 260)
-                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .frame(maxWidth: .infinity, maxHeight: collapsePhoto ? 116 : 264)
+                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                     .frame(maxWidth: .infinity)
-                    .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .background(BWTheme.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .stroke(BWTheme.stroke, lineWidth: 1)
+                    )
 
-                Button {
-                    withAnimation(.spring(duration: 0.25)) {
-                        collapsePhoto.toggle()
-                    }
-                } label: {
-                    Image(systemName: collapsePhoto ? "arrow.down.right.and.arrow.up.left" : "chevron.up")
-                        .font(.caption.bold())
+                VStack {
+                    HStack {
+                        HStack(spacing: 5) {
+                            Image(systemName: rec.sourceBadge.systemImage)
+                                .font(.system(size: 10, weight: .bold))
+                            Text("\(rec.sourceBadge.label) ・ \(rec.shortTimeDisplay)")
+                                .font(.system(size: 11, weight: .semibold))
+                        }
                         .foregroundStyle(.white)
-                        .padding(8)
-                        .background(.black.opacity(0.55), in: Circle())
-                        .padding(10)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(.black.opacity(0.62), in: Capsule())
+                        Spacer()
+                    }
+                    Spacer()
+                    HStack {
+                        Spacer()
+                        Button {
+                            withAnimation(.spring(duration: 0.25)) {
+                                collapsePhoto.toggle()
+                            }
+                        } label: {
+                            Image(systemName: collapsePhoto ? "arrow.down.right.and.arrow.up.left" : "chevron.up")
+                                .font(.caption.bold())
+                                .foregroundStyle(.white)
+                                .padding(8)
+                                .background(.black.opacity(0.62), in: Circle())
+                        }
+                    }
                 }
+                .padding(10)
             }
         }
     }
@@ -189,22 +213,23 @@ private struct PhotoGeminiChatContent: View {
                 HStack(spacing: 5) {
                     if vm.isAnalyzing {
                         ProgressView()
-                            .tint(.white)
+                            .tint(.black)
                             .controlSize(.small)
                     } else {
                         Image(systemName: "sparkles")
-                            .font(.footnote)
+                            .font(.footnote.bold())
                     }
                     Text(vm.isAnalyzing ? "分析中..." : "Gemini 分析")
-                        .font(.footnote.weight(.semibold))
+                        .font(.footnote.weight(.bold))
                         .lineLimit(1)
                         .minimumScaleFactor(0.75)
                 }
+                .foregroundStyle(.black)
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 6)
+                .padding(.vertical, 10)
+                .background(BWTheme.gold, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.regular)
+            .buttonStyle(.plain)
             .disabled(vm.isAnalyzing || vm.isAsking)
 
             Button {
@@ -213,20 +238,27 @@ private struct PhotoGeminiChatContent: View {
                 HStack(spacing: 4) {
                     if vm.isRunningOCR {
                         ProgressView()
+                            .tint(BWTheme.gold)
                             .controlSize(.small)
                     } else {
                         Image(systemName: "text.viewfinder")
                             .font(.footnote)
                     }
                     Text("OCR")
-                        .font(.footnote.weight(.medium))
+                        .font(.footnote.weight(.semibold))
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
                 }
-                .padding(.vertical, 6)
+                .foregroundStyle(BWTheme.textPrimary)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(BWTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(BWTheme.stroke, lineWidth: 1)
+                )
             }
-            .buttonStyle(.bordered)
-            .controlSize(.regular)
+            .buttonStyle(.plain)
             .fixedSize(horizontal: true, vertical: false)
             .disabled(vm.isRunningOCR)
 
@@ -236,21 +268,30 @@ private struct PhotoGeminiChatContent: View {
                 HStack(spacing: 4) {
                     if vm.isSavingToPhotos {
                         ProgressView()
+                            .tint(BWTheme.emerald)
                             .controlSize(.small)
                     } else {
                         Image(systemName: rec.isSavedToPhotos ? "checkmark" : "square.and.arrow.down")
-                            .font(.footnote)
+                            .font(.footnote.bold())
                     }
                     Text(rec.isSavedToPhotos ? "已存" : "存相簿")
-                        .font(.footnote.weight(.medium))
+                        .font(.footnote.weight(.semibold))
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
                 }
-                .padding(.vertical, 6)
+                .foregroundStyle(rec.isSavedToPhotos ? BWTheme.emerald : BWTheme.textPrimary)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(
+                    rec.isSavedToPhotos ? BWTheme.emerald.opacity(0.14) : BWTheme.surface,
+                    in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(rec.isSavedToPhotos ? BWTheme.emerald.opacity(0.35) : BWTheme.stroke, lineWidth: 1)
+                )
             }
-            .buttonStyle(.bordered)
-            .controlSize(.regular)
-            .tint(rec.isSavedToPhotos ? .green : .accentColor)
+            .buttonStyle(.plain)
             .fixedSize(horizontal: true, vertical: false)
             .disabled(vm.isSavingToPhotos)
         }
@@ -261,8 +302,8 @@ private struct PhotoGeminiChatContent: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Label("Gemini 場景分析", systemImage: "sparkles")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.blue)
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(BWTheme.gold)
                 Spacer()
                 Button {
                     if voice.isSpeaking {
@@ -272,32 +313,41 @@ private struct PhotoGeminiChatContent: View {
                     }
                 } label: {
                     Label(voice.isSpeaking ? "停止" : "朗讀", systemImage: voice.isSpeaking ? "stop.fill" : "speaker.wave.2.fill")
-                        .font(.caption.weight(.medium))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(voice.isSpeaking ? .red : BWTheme.goldSoft)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(BWTheme.surfaceElevated, in: Capsule())
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.mini)
+                .buttonStyle(.plain)
             }
 
             Text(analysis.observedDescription)
                 .font(.subheadline)
+                .foregroundStyle(BWTheme.textPrimary)
+                .lineSpacing(3)
                 .textSelection(.enabled)
 
             if !analysis.recognizedText.isEmpty {
                 Text("畫面文字：" + analysis.recognizedText.joined(separator: " / "))
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(BWTheme.textSecondary)
                     .textSelection(.enabled)
             }
 
             if !analysis.unverifiedClaims.isEmpty {
                 Text("不確定細節：" + analysis.unverifiedClaims.joined(separator: "；"))
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(BWTheme.textMuted)
             }
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .background(BWTheme.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .stroke(BWTheme.gold.opacity(0.25), lineWidth: 1)
+        )
     }
 
     @ViewBuilder
@@ -305,14 +355,19 @@ private struct PhotoGeminiChatContent: View {
         VStack(alignment: .leading, spacing: 6) {
             Label("本機 OCR 文字（\(lines.count) 行）", systemImage: "text.viewfinder")
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(BWTheme.textSecondary)
             Text(lines.joined(separator: "\n"))
                 .font(.caption)
+                .foregroundStyle(BWTheme.textPrimary)
                 .textSelection(.enabled)
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background(BWTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(BWTheme.stroke, lineWidth: 1)
+        )
     }
 
     @ViewBuilder
@@ -325,9 +380,14 @@ private struct PhotoGeminiChatContent: View {
                             Task { await vm.askGemini(for: rec.id, question: prompt) }
                         }
                         .font(.caption.weight(.medium))
+                        .foregroundStyle(BWTheme.textPrimary)
                         .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
-                        .background(Color(.systemBackground), in: Capsule())
+                        .padding(.vertical, 8)
+                        .background(BWTheme.surface, in: Capsule())
+                        .overlay(
+                            Capsule().stroke(BWTheme.stroke, lineWidth: 1)
+                        )
+                        .buttonStyle(.plain)
                         .disabled(vm.isAsking)
                     }
                 }
@@ -339,14 +399,16 @@ private struct PhotoGeminiChatContent: View {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(turn.text)
                             .font(.subheadline)
-                            .foregroundStyle(turn.role == .user ? Color.white : Color.primary)
+                            .foregroundStyle(turn.role == .user ? Color.black : BWTheme.textPrimary)
+                            .lineSpacing(3)
                             .textSelection(.enabled)
                         if turn.role == .model {
                             Button {
                                 voice.speak(turn.text)
                             } label: {
                                 Label("耳機朗讀", systemImage: "speaker.wave.2")
-                                    .font(.caption2.weight(.medium))
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(BWTheme.gold)
                             }
                             .buttonStyle(.borderless)
                         }
@@ -355,9 +417,13 @@ private struct PhotoGeminiChatContent: View {
                     .padding(.vertical, 10)
                     .background(
                         turn.role == .user
-                            ? Color.accentColor
-                            : Color(.systemBackground),
+                            ? BWTheme.gold
+                            : BWTheme.surface,
                         in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .stroke(turn.role == .user ? Color.clear : BWTheme.stroke, lineWidth: 1)
                     )
                     if turn.role == .model { Spacer(minLength: 40) }
                 }
@@ -366,10 +432,11 @@ private struct PhotoGeminiChatContent: View {
             if vm.isAsking {
                 HStack(spacing: 8) {
                     ProgressView()
+                        .tint(BWTheme.gold)
                         .controlSize(.small)
                     Text("Gemini 正在回答...")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(BWTheme.textSecondary)
                 }
                 .padding(.vertical, 4)
             }
@@ -386,7 +453,7 @@ private struct PhotoGeminiChatContent: View {
                         .frame(width: 8, height: 8)
                     Text(voice.liveTranscript.isEmpty ? "正在聆聽（支援眼鏡麥克風）..." : voice.liveTranscript)
                         .font(.caption)
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(BWTheme.textPrimary)
                         .lineLimit(2)
                     Spacer()
                 }
@@ -400,14 +467,14 @@ private struct PhotoGeminiChatContent: View {
                 } label: {
                     Image(systemName: voice.isListening ? "stop.circle.fill" : "mic.circle.fill")
                         .font(.system(size: 32))
-                        .foregroundStyle(voice.isListening ? .red : .accentColor)
+                        .foregroundStyle(voice.isListening ? .red : BWTheme.gold)
                 }
                 .disabled(vm.isAsking)
 
                 TextField("說或輸入問題問 Gemini...", text: $inputQuestion)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 9)
-                    .background(Color(.secondarySystemGroupedBackground), in: Capsule())
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(BWTheme.surfaceElevated, in: Capsule())
                     .submitLabel(.send)
                     .onSubmit { sendQuestion(rec.id) }
                     .disabled(vm.isAsking)
@@ -417,13 +484,21 @@ private struct PhotoGeminiChatContent: View {
                 } label: {
                     Image(systemName: "arrow.up.circle.fill")
                         .font(.system(size: 30))
+                        .foregroundStyle(
+                            vm.isAsking || inputQuestion.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                ? BWTheme.textMuted
+                                : BWTheme.gold
+                        )
                 }
                 .disabled(vm.isAsking || inputQuestion.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
         }
-        .background(.ultraThinMaterial)
+        .background(BWTheme.surface)
+        .overlay(alignment: .top) {
+            Divider().overlay(BWTheme.stroke)
+        }
     }
 
     private func toggleVoice(for id: UUID) {
@@ -493,14 +568,16 @@ private struct VoiceGeminiSheetContent: View {
                                         VStack(alignment: .leading, spacing: 6) {
                                             Text(turn.text)
                                                 .font(.subheadline)
-                                                .foregroundStyle(turn.role == .user ? Color.white : Color.primary)
+                                                .foregroundStyle(turn.role == .user ? Color.black : BWTheme.textPrimary)
+                                                .lineSpacing(3)
                                                 .textSelection(.enabled)
                                             if turn.role == .model {
                                                 Button {
                                                     voice.speak(turn.text)
                                                 } label: {
                                                     Label("耳機重播", systemImage: "speaker.wave.2")
-                                                        .font(.caption2.weight(.medium))
+                                                        .font(.caption2.weight(.semibold))
+                                                        .foregroundStyle(BWTheme.gold)
                                                 }
                                                 .buttonStyle(.borderless)
                                             }
@@ -509,9 +586,13 @@ private struct VoiceGeminiSheetContent: View {
                                         .padding(.vertical, 10)
                                         .background(
                                             turn.role == .user
-                                                ? Color.accentColor
-                                                : Color(.systemBackground),
+                                                ? BWTheme.gold
+                                                : BWTheme.surface,
                                             in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                        )
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                                .stroke(turn.role == .user ? Color.clear : BWTheme.stroke, lineWidth: 1)
                                         )
                                         if turn.role == .model { Spacer(minLength: 40) }
                                     }
@@ -521,10 +602,11 @@ private struct VoiceGeminiSheetContent: View {
                             if vm.isVoiceAsking {
                                 HStack(spacing: 8) {
                                     ProgressView()
+                                        .tint(BWTheme.gold)
                                         .controlSize(.small)
                                     Text("Gemini 思考中...")
                                         .font(.caption)
-                                        .foregroundStyle(.secondary)
+                                        .foregroundStyle(BWTheme.textSecondary)
                                 }
                                 .padding(.vertical, 6)
                             }
@@ -535,7 +617,7 @@ private struct VoiceGeminiSheetContent: View {
                                     .foregroundStyle(.red)
                                     .padding(10)
                                     .frame(maxWidth: .infinity, alignment: .leading)
-                                    .background(.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+                                    .background(.red.opacity(0.14), in: RoundedRectangle(cornerRadius: 12))
                             }
 
                             Color.clear
@@ -553,9 +635,10 @@ private struct VoiceGeminiSheetContent: View {
 
                 voiceControlDeck
             }
-            .background(Color(.systemGroupedBackground))
+            .background(BWTheme.bgPrimary.ignoresSafeArea())
             .navigationTitle("語音問 Gemini")
             .navigationBarTitleDisplayMode(.inline)
+            .preferredColorScheme(.dark)
             .onAppear {
                 wireVoiceCallbacks()
             }
@@ -571,6 +654,7 @@ private struct VoiceGeminiSheetContent: View {
                         Button("新對話") {
                             vm.clearVoiceChat()
                         }
+                        .foregroundStyle(BWTheme.gold)
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -579,6 +663,7 @@ private struct VoiceGeminiSheetContent: View {
                         voice.resetAudioRoute()
                         dismiss()
                     }
+                    .foregroundStyle(BWTheme.gold)
                 }
             }
         }
@@ -587,35 +672,40 @@ private struct VoiceGeminiSheetContent: View {
     private var siriTipBanner: some View {
         HStack(spacing: 8) {
             Image(systemName: "waveform.badge.mic")
-                .foregroundStyle(.indigo)
-            Text("想鎖螢幕用眼鏡喊 Siri？到「捷徑」App 建立純中文捷徑「問我的AI」（詳見設定頁），避免 Siri 誤搜網路。")
+                .foregroundStyle(BWTheme.indigo)
+            Text("想鎖螢幕用眼鏡喊 Siri？到「捷徑」建立「問我的AI」（詳見設定頁）。")
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(BWTheme.textSecondary)
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
-        .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 12))
+        .background(BWTheme.surface, in: RoundedRectangle(cornerRadius: 12))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(BWTheme.stroke, lineWidth: 1)
+        )
     }
 
     private var emptyStateHeader: some View {
         VStack(spacing: 14) {
             ZStack {
                 Circle()
-                    .fill(Color.accentColor.opacity(0.12))
+                    .fill(BWTheme.indigo.opacity(0.18))
                     .frame(width: 72, height: 72)
                 Image(systemName: "waveform.and.mic")
                     .font(.system(size: 30, weight: .semibold))
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(BWTheme.indigo)
             }
             .padding(.top, 8)
 
             Text("免拍照，直接用語音問 Gemini")
                 .font(.headline)
+                .foregroundStyle(BWTheme.textPrimary)
 
-            Text("開啟下方「口袋免手持連聊」後，說完停頓 2 秒會自動送出、念完自動再聽下一句，手機鎖螢幕放口袋也能一路聊。")
+            Text("開啟「口袋免手持連聊」後，說完停頓 2 秒自動送出、念完自動再聽下一句，手機放口袋也能一路聊。")
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(BWTheme.textSecondary)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 12)
 
@@ -627,15 +717,19 @@ private struct VoiceGeminiSheetContent: View {
                         HStack {
                             Text(prompt)
                                 .font(.subheadline)
-                                .foregroundStyle(.primary)
+                                .foregroundStyle(BWTheme.textPrimary)
                             Spacer()
                             Image(systemName: "arrow.up.right")
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(BWTheme.gold)
                         }
                         .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                        .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 12))
+                        .padding(.vertical, 12)
+                        .background(BWTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .stroke(BWTheme.stroke, lineWidth: 1)
+                        )
                     }
                     .buttonStyle(.plain)
                     .disabled(vm.isVoiceAsking)
@@ -650,12 +744,13 @@ private struct VoiceGeminiSheetContent: View {
             Toggle(isOn: $continuousPocketMode) {
                 HStack(spacing: 6) {
                     Image(systemName: "infinity")
-                        .foregroundStyle(continuousPocketMode ? .green : .secondary)
-                    Text("口袋免手持連聊（停頓 2 秒自動送出＋播完自動再聽）")
+                        .foregroundStyle(continuousPocketMode ? BWTheme.emerald : BWTheme.textSecondary)
+                    Text("口袋免手持連聊（停頓 2 秒自動送出）")
                         .font(.caption.weight(.medium))
+                        .foregroundStyle(BWTheme.textPrimary)
                 }
             }
-            .tint(.green)
+            .tint(BWTheme.emerald)
             .padding(.horizontal, 16)
             .padding(.top, 10)
             .onChange(of: continuousPocketMode) { _, enabled in
@@ -683,6 +778,7 @@ private struct VoiceGeminiSheetContent: View {
                         .frame(width: 8, height: 8)
                     Text(voice.liveTranscript.isEmpty ? voice.statusText : voice.liveTranscript)
                         .font(.subheadline)
+                        .foregroundStyle(BWTheme.textPrimary)
                         .lineLimit(3)
                     Spacer()
                 }
@@ -698,7 +794,7 @@ private struct VoiceGeminiSheetContent: View {
                             .font(.caption.weight(.semibold))
                             .padding(.horizontal, 12)
                             .padding(.vertical, 10)
-                            .background(.red.opacity(0.14), in: Capsule())
+                            .background(.red.opacity(0.18), in: Capsule())
                             .foregroundStyle(.red)
                     }
                 }
@@ -710,13 +806,13 @@ private struct VoiceGeminiSheetContent: View {
                         Image(systemName: voice.isListening ? "stop.fill" : "mic.fill")
                             .font(.title3)
                         Text(voice.isListening ? "說完了，送出" : "按一下開始說話")
-                            .font(.headline)
+                            .font(.headline.weight(.bold))
                     }
-                    .foregroundStyle(.white)
+                    .foregroundStyle(voice.isListening ? Color.white : Color.black)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 14)
                     .background(
-                        voice.isListening ? Color.red : Color.accentColor,
+                        voice.isListening ? Color.red : BWTheme.gold,
                         in: Capsule()
                     )
                 }
@@ -726,9 +822,9 @@ private struct VoiceGeminiSheetContent: View {
 
             HStack(spacing: 8) {
                 TextField("也可以直接打字問 Gemini...", text: $inputText)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(Color(.secondarySystemGroupedBackground), in: Capsule())
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .background(BWTheme.surfaceElevated, in: Capsule())
                     .submitLabel(.send)
                     .onSubmit { sendTypedQuestion() }
                     .disabled(vm.isVoiceAsking)
@@ -737,14 +833,22 @@ private struct VoiceGeminiSheetContent: View {
                     sendTypedQuestion()
                 } label: {
                     Image(systemName: "arrow.up.circle.fill")
-                        .font(.system(size: 28))
+                        .font(.system(size: 30))
+                        .foregroundStyle(
+                            vm.isVoiceAsking || inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                ? BWTheme.textMuted
+                                : BWTheme.gold
+                        )
                 }
                 .disabled(vm.isVoiceAsking || inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 12)
         }
-        .background(.ultraThinMaterial)
+        .background(BWTheme.surface)
+        .overlay(alignment: .top) {
+            Divider().overlay(BWTheme.stroke)
+        }
     }
 
     private func wireVoiceCallbacks() {
@@ -986,6 +1090,22 @@ private struct SimultaneousInterpreterContent: View {
             Spacer(minLength: 4)
 
             Menu {
+                Menu {
+                    ForEach(InterpreterSpeechRate.allCases) { rate in
+                        Button {
+                            vm.interpreterSpeechRate = rate
+                        } label: {
+                            if vm.interpreterSpeechRate == rate {
+                                Label("語速：\(rate.label)", systemImage: "checkmark")
+                            } else {
+                                Text(rate.label)
+                            }
+                        }
+                    }
+                } label: {
+                    Label("耳機語速（\(vm.interpreterSpeechRate.label)）", systemImage: "speedometer")
+                }
+
                 Button {
                     vm.toggleInterpreterMicMode()
                 } label: {
@@ -1000,9 +1120,16 @@ private struct SimultaneousInterpreterContent: View {
                 Divider()
 
                 Button {
+                    Task { await vm.summarizeInterpreterWithGemini() }
+                } label: {
+                    Label("AI 整理這段重點", systemImage: "sparkles")
+                }
+                .disabled(vm.interpreterSegments.isEmpty || vm.isSummarizingInterpreter)
+
+                Button {
                     vm.saveInterpreterToVoiceHistory()
                 } label: {
-                    Label("存入語音紀錄", systemImage: "tray.and.arrow.down")
+                    Label("存入紀錄", systemImage: "tray.and.arrow.down")
                 }
                 .disabled(vm.interpreterSegments.isEmpty)
 
@@ -1142,22 +1269,63 @@ private struct SimultaneousInterpreterContent: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 Text(vm.interpreterTarget.displayName)
-                    .font(.caption.weight(.semibold))
+                    .font(.caption.weight(.bold))
                     .foregroundStyle(accentGold)
+
+                Button {
+                    vm.cycleInterpreterSpeechRate()
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "speedometer")
+                            .font(.system(size: 10))
+                        Text(vm.interpreterSpeechRate.label)
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                    .foregroundStyle(.white.opacity(0.86))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Color.white.opacity(0.11), in: Capsule())
+                }
+                .buttonStyle(.plain)
 
                 Spacer()
 
-                HStack(spacing: 4) {
-                    Image(systemName: vm.interpreterMuted ? "speaker.slash.fill" : "headphones")
-                        .font(.caption2)
-                    Text(
-                        vm.interpreterMuted
-                            ? "耳機已靜音"
-                            : (interpreter.isSpeaking ? "眼鏡播報中..." : "眼鏡耳機待命")
-                    )
-                    .font(.caption2.weight(.medium))
+                if vm.interpreterSegments.contains(where: { !($0.translatedText?.isEmpty ?? true) }) {
+                    Button {
+                        Task { await vm.summarizeInterpreterWithGemini() }
+                    } label: {
+                        HStack(spacing: 4) {
+                            if vm.isSummarizingInterpreter {
+                                ProgressView()
+                                    .tint(.black)
+                                    .controlSize(.mini)
+                            } else {
+                                Image(systemName: "sparkles")
+                                    .font(.system(size: 10, weight: .bold))
+                            }
+                            Text(vm.isSummarizingInterpreter ? "整理中..." : "AI 重點")
+                                .font(.system(size: 11, weight: .bold))
+                        }
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(accentGold, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(vm.isSummarizingInterpreter)
+                } else {
+                    HStack(spacing: 4) {
+                        Image(systemName: vm.interpreterMuted ? "speaker.slash.fill" : "headphones")
+                            .font(.caption2)
+                        Text(
+                            vm.interpreterMuted
+                                ? "已靜音"
+                                : (interpreter.isSpeaking ? "播報中..." : "耳機待命")
+                        )
+                        .font(.caption2.weight(.medium))
+                    }
+                    .foregroundStyle(vm.interpreterMuted ? Color.white.opacity(0.5) : accentGold.opacity(0.95))
                 }
-                .foregroundStyle(vm.interpreterMuted ? Color.white.opacity(0.5) : accentGold.opacity(0.95))
             }
             .padding(.horizontal, 18)
             .padding(.top, 12)
@@ -1199,6 +1367,52 @@ private struct SimultaneousInterpreterContent: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
+                        if let summary = vm.interpreterSummary {
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack {
+                                    Label("Gemini 重點摘要", systemImage: "sparkles")
+                                        .font(.caption.weight(.bold))
+                                        .foregroundStyle(accentGold)
+                                    Spacer()
+                                    Button {
+                                        vm.speakInterpreterSummary()
+                                    } label: {
+                                        Label("耳機朗讀", systemImage: "speaker.wave.2.fill")
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundStyle(.black)
+                                            .padding(.horizontal, 9)
+                                            .padding(.vertical, 4)
+                                            .background(accentGold, in: Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+
+                                    Button {
+                                        vm.interpreterSummary = nil
+                                    } label: {
+                                        Image(systemName: "xmark")
+                                            .font(.caption2.bold())
+                                            .foregroundStyle(.white.opacity(0.65))
+                                            .padding(6)
+                                            .background(Color.white.opacity(0.1), in: Circle())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+
+                                Text(summary)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.white.opacity(0.95))
+                                    .lineSpacing(4)
+                                    .textSelection(.enabled)
+                            }
+                            .padding(14)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.black.opacity(0.36), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                    .stroke(accentGold.opacity(0.45), lineWidth: 1)
+                            )
+                        }
+
                         if vm.interpreterSegments.isEmpty {
                             Text("翻譯結果（\(vm.interpreterTarget.displayName)）將即時顯示在這裡，並自動透過 BW1300 眼鏡耳機朗讀。點選任一句譯文可單獨重播。")
                                 .font(.subheadline)

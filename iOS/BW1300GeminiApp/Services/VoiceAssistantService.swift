@@ -320,6 +320,30 @@ private final class InterpreterAudioBufferRouter: @unchecked Sendable {
     }
 }
 
+enum InterpreterSpeechRate: String, CaseIterable, Identifiable, Codable, Sendable {
+    case slow
+    case normal
+    case fast
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .slow: return "慢速"
+        case .normal: return "標準"
+        case .fast: return "快速"
+        }
+    }
+
+    var rateMultiplier: Float {
+        switch self {
+        case .slow: return 0.86
+        case .normal: return 1.02
+        case .fast: return 1.18
+        }
+    }
+}
+
 /// Continuous live speech listener + non-blocking earphone TTS queue for simultaneous interpretation.
 /// By default uses split-route audio: iPhone mic captures ambient/TV/interlocutor speech cleanly,
 /// while translated speech plays privately into BW1300 glasses speakers over stereo A2DP (no HFP beeps).
@@ -332,6 +356,7 @@ final class LiveInterpreterEngine: NSObject, ObservableObject {
     /// True (Recommended): iPhone mic input + BW1300 A2DP stereo output (zero HFP chimes & zero echo).
     /// False: BW1300 Bluetooth mic input + glasses speaker output (useful when speaking directly into glasses).
     @Published var usePhoneMicWithGlassesA2DP = true
+    @Published var speechRate: InterpreterSpeechRate = .normal
 
     var onCommitSentence: (@MainActor (String) -> Void)?
     var onEngineError: (@MainActor (String) -> Void)?
@@ -618,7 +643,7 @@ final class LiveInterpreterEngine: NSObject, ObservableObject {
         utterance.voice = AVSpeechSynthesisVoice(language: voiceCode)
         utterance.rate = min(
             AVSpeechUtteranceMaximumSpeechRate,
-            max(AVSpeechUtteranceMinimumSpeechRate, AVSpeechUtteranceDefaultSpeechRate * 1.05)
+            max(AVSpeechUtteranceMinimumSpeechRate, AVSpeechUtteranceDefaultSpeechRate * speechRate.rateMultiplier)
         )
         isSpeaking = true
         synthesizer.speak(utterance)

@@ -53,6 +53,8 @@ final class BridgeViewModel: ObservableObject {
     @Published var interpreterMuted = false
     @Published var interpreterError: String?
     @Published var interpreterSaveNotice: String?
+    @Published var isSummarizingInterpreter = false
+    @Published var interpreterSummary: String?
 
     // Experimental direct glasses live-view / remote shutter / BLE AA15 direct photo
     @Published var isCapturingBLEPhoto = false
@@ -105,6 +107,12 @@ final class BridgeViewModel: ObservableObject {
     @Published var interpreterTarget: InterpreterLanguage {
         didSet { UserDefaults.standard.set(interpreterTarget.rawValue, forKey: "bw1300.ios.interpreterTarget") }
     }
+    @Published var interpreterSpeechRate: InterpreterSpeechRate {
+        didSet {
+            UserDefaults.standard.set(interpreterSpeechRate.rawValue, forKey: "bw1300.ios.interpreterSpeechRate")
+            interpreter.speechRate = interpreterSpeechRate
+        }
+    }
 
     // Keychain presence indicators
     @Published private(set) var hasGeminiAPIKey = false
@@ -156,6 +164,10 @@ final class BridgeViewModel: ObservableObject {
         self.interpreterTarget = savedTarget == initialSource
             ? (initialSource == .traditionalChinese ? .english : .traditionalChinese)
             : savedTarget
+        let savedRate = d.string(forKey: "bw1300.ios.interpreterSpeechRate")
+            .flatMap(InterpreterSpeechRate.init(rawValue:)) ?? .normal
+        self.interpreterSpeechRate = savedRate
+        interpreter.speechRate = savedRate
         refreshKeychainFlags()
 
         ble.onUnsolicitedBLEPhoto = { [weak self] jpegData in
@@ -998,9 +1010,18 @@ final class BridgeViewModel: ObservableObject {
         restartInterpreterIfRunning()
     }
 
+    func cycleInterpreterSpeechRate() {
+        switch interpreterSpeechRate {
+        case .slow: interpreterSpeechRate = .normal
+        case .normal: interpreterSpeechRate = .fast
+        case .fast: interpreterSpeechRate = .slow
+        }
+    }
+
     func clearInterpreterSegments() {
         interpreter.stopSpeaking()
         interpreterSegments.removeAll()
+        interpreterSummary = nil
         interpreterError = nil
         interpreterSaveNotice = nil
     }
@@ -1008,6 +1029,42 @@ final class BridgeViewModel: ObservableObject {
     func replayInterpreterSegment(_ segment: InterpreterSegment) {
         guard let text = segment.translatedText, !text.isEmpty else { return }
         interpreter.replaySingle(text, language: segment.targetLanguage)
+    }
+
+    func speakInterpreterSummary() {
+        guard let summary = interpreterSummary, !summary.isEmpty else { return }
+        interpreter.replaySingle(summary, language: .traditionalChinese)
+    }
+
+    func summarizeInterpreterWithGemini() async {
+        let completed = interpreterSegments.filter {
+            !($0.translatedText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        }
+        guard !isSummarizingInterpreter, !completed.isEmpty else { return }
+
+        isSummarizingInterpreter = true
+        interpreterError = nil
+        defer { isSummarizingInterpreter = false }
+
+        let transcript = completed.map { seg in
+            let tgt = seg.translatedText ?? ""
+            return "原文：\(seg.sourceText)\n譯文：\(tgt)"
+        }.joined(separator: "\n\n")
+
+        let prompt = """
+        以下是一段剛完成的同聲傳譯雙語逐字稿（\(interpreterSource.displayName) → \(interpreterTarget.displayName)）。
+        請用簡潔、口語化的繁體中文（台灣用語）幫我整理成 3 到 5 點核心重點摘要（每點一行、適合眼睛快速掃讀與耳機朗讀，不要廢話）：
+
+        \(transcript)
+        """
+
+        do {
+            let client = try makeGeminiClient()
+            let summary = try await client.ask(imageData: nil, question: prompt)
+            interpreterSummary = summary
+        } catch {
+            interpreterError = friendlyGeminiError(error)
+        }
     }
 
     func saveInterpreterToVoiceHistory() {
@@ -1019,15 +1076,19 @@ final class BridgeViewModel: ObservableObject {
         var turns: [BWGeminiChatTurn] = []
         let header = "同聲傳譯（\(interpreterSource.shortName) → \(interpreterTarget.shortName)）共 \(completed.count) 句"
         let sourceBlock = completed.map { "[\($0.sourceLanguage.shortName)] \($0.sourceText)" }.joined(separator: "\n")
-        let targetBlock = completed.compactMap { seg -> String? in
+        var targetBlock = completed.compactMap { seg -> String? in
             guard let t = seg.translatedText else { return nil }
             return "[\(seg.targetLanguage.shortName)] \(t)"
         }.joined(separator: "\n")
 
+        if let summary = interpreterSummary, !summary.isEmpty {
+            targetBlock = "【Gemini 重點摘要】\n\(summary)\n\n【完整譯文】\n\(targetBlock)"
+        }
+
         turns.append(BWGeminiChatTurn(role: .user, text: "\(header)\n\n\(sourceBlock)"))
         turns.append(BWGeminiChatTurn(role: .model, text: targetBlock))
         _ = mediaStore.appendVoiceTurns(turns, sessionID: nil)
-        interpreterSaveNotice = "已存入「Gemini → 語音紀錄」（\(completed.count) 句）"
+        interpreterSaveNotice = "已存入「紀錄 → 語音與傳譯」（\(completed.count) 句）"
     }
 
     private func restartInterpreterIfRunning() {
