@@ -2053,6 +2053,56 @@ final class BridgeViewModel: ObservableObject {
         }
     }
 
+    /// Lets the 3D Pocket Companion inspect a high-res photo captured with the iPhone camera
+    /// and react naturally in its active persona voice & mood.
+    func lookThroughPhoneCameraWithVIVEE(_ jpegData: Data) async {
+        guard !isVIVEETalking, jpegData.count > 1024 else { return }
+        isVIVEETalking = true
+        viveeError = nil
+        viveeMoodResetTask?.cancel()
+        viveeMood = .think
+        viveeBubble = "收到照片了，讓我仔細看看…"
+        defer { isVIVEETalking = false }
+
+        do {
+            let stamp = Int(Date().timeIntervalSince1970)
+            let record = try mediaStore.saveImportedPhoto(name: "VIVEEPhone_\(stamp).jpg", data: jpegData)
+            await autoSaveToPhotosIfEnabled(record: record, data: jpegData)
+
+            let client = try makeVIVEEClient(includeMemories: false)
+            let question = "看看這張用 iPhone 相機拍給你的眼前畫面，單純針對畫面裡實際看到的東西，用你目前的語氣，用 1 到 3 句簡短自然的繁體中文口語分享你看到什麼；不要稱呼「主人」，也不要硬扯不相關的個人習慣。"
+            let reply = try await client.ask(
+                imageData: jpegData,
+                question: question,
+                history: []
+            )
+
+            mediaStore.appendChatTurns(
+                [
+                    BWGeminiChatTurn(role: .user, text: "（用 iPhone 拍給\(viveeState.displayName)看）"),
+                    BWGeminiChatTurn(role: .model, text: reply)
+                ],
+                for: record.id
+            )
+            viveeChatHistory.append(BWGeminiChatTurn(role: .user, text: "（用 iPhone 相機分享畫面）"))
+            viveeChatHistory.append(BWGeminiChatTurn(role: .model, text: reply))
+
+            viveeState.affinity += 3
+            viveeHeartBurstID += 1
+            viveeBubble = reply
+
+            if autoSpeakAnswers {
+                viveeMood = .speak
+                voice.speak(reply, pitchMultiplier: viveeState.persona.pitch)
+            } else {
+                setVIVEETemporaryMood(.happy, durationSeconds: 3.5)
+            }
+        } catch {
+            viveeMood = .normal
+            viveeError = friendlyGeminiError(error)
+        }
+    }
+
     private func extractAndStoreVIVEEMemory(from text: String) -> Bool {
         let triggers = ["我喜歡", "我住在", "我是", "我愛吃", "我不吃", "我叫"]
         guard triggers.contains(where: { text.contains($0) }) else { return false }

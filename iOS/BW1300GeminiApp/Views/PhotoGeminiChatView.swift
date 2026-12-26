@@ -973,7 +973,8 @@ private struct VoiceGeminiSheetContent: View {
     }
 
     private var liveControlDeck: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: 10) {
+            // Row 1: Full-width status line (never truncates under Large Dynamic Type)
             HStack(spacing: 6) {
                 Circle()
                     .fill(liveVoice.isConnecting ? Color.orange : (liveVoice.isConnected ? Color.green : Color.gray.opacity(0.5)))
@@ -982,20 +983,28 @@ private struct VoiceGeminiSheetContent: View {
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-                Spacer(minLength: 4)
+                    .minimumScaleFactor(0.85)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 10)
 
+            // Row 2: 3 spacious single-line option pills (Camera, Search, Voice)
+            HStack(spacing: 8) {
                 Button {
                     toggleLiveCamera()
                 } label: {
-                    HStack(spacing: 3) {
+                    HStack(spacing: 4) {
                         Image(systemName: isLiveCameraOn ? "video.fill" : "video")
-                            .font(.caption2)
+                            .font(.caption2.weight(.semibold))
                         Text("鏡頭")
                             .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                     .foregroundStyle(isLiveCameraOn ? Color.white : Color.primary)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 5)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 6)
                     .background(
                         isLiveCameraOn ? Color.green : Color(.tertiarySystemFill),
                         in: Capsule()
@@ -1006,19 +1015,21 @@ private struct VoiceGeminiSheetContent: View {
                 Button {
                     liveVoice.liveGoogleSearchEnabled.toggle()
                 } label: {
-                    HStack(spacing: 3) {
+                    HStack(spacing: 4) {
                         Image(systemName: liveVoice.liveGoogleSearchEnabled ? "globe.asia.australia.fill" : "globe")
-                            .font(.caption2)
+                            .font(.caption2.weight(.semibold))
                         Text("搜尋")
                             .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                     .foregroundStyle(
                         liveVoice.liveGoogleSearchEnabled
                             ? (liveVoice.isConnected ? Color.secondary : Color.blue)
                             : Color.secondary
                     )
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 5)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 6)
                     .background(
                         liveVoice.liveGoogleSearchEnabled ? Color.blue.opacity(0.14) : Color(.tertiarySystemFill),
                         in: Capsule()
@@ -1040,23 +1051,26 @@ private struct VoiceGeminiSheetContent: View {
                         }
                     }
                 } label: {
-                    HStack(spacing: 3) {
+                    HStack(spacing: 4) {
                         Image(systemName: "person.wave.2")
-                            .font(.caption2)
+                            .font(.caption2.weight(.semibold))
                         Text(liveVoice.selectedVoice.shortName)
                             .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                         Image(systemName: "chevron.down")
                             .font(.system(size: 9, weight: .bold))
                     }
                     .foregroundStyle(liveVoice.isConnected ? Color.secondary : Color.accentColor)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 5)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 6)
                     .background(Color(.tertiarySystemFill), in: Capsule())
                 }
                 .disabled(liveVoice.isConnected || liveVoice.isConnecting)
+
+                Spacer(minLength: 0)
             }
             .padding(.horizontal, 16)
-            .padding(.top, 10)
 
             HStack(spacing: 28) {
                 Button {
@@ -2190,6 +2204,7 @@ private struct VIVEEPetTabContent: View {
     @State private var inputText = ""
     @State private var continuousCallLoop = false
     @State private var showMemorySheet = false
+    @State private var showVIVEEPhoneCamera = false
     @State private var heartFloatActive = false
     @State private var interactionToken = 0
     @State private var showStageHint = true
@@ -2259,7 +2274,7 @@ private struct VIVEEPetTabContent: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    HStack(spacing: 12) {
+                    HStack(spacing: 10) {
                         Button {
                             vm.cycleVIVEEShellTheme()
                         } label: {
@@ -2280,6 +2295,7 @@ private struct VIVEEPetTabContent: View {
                                 if !vm.viveeState.memories.isEmpty {
                                     Text("\(vm.viveeState.memories.count)")
                                         .font(.caption2.weight(.bold))
+                                        .fixedSize(horizontal: true, vertical: false)
                                 }
                             }
                         }
@@ -2288,6 +2304,12 @@ private struct VIVEEPetTabContent: View {
             }
             .sheet(isPresented: $showMemorySheet) {
                 VIVEEMemorySheet(vm: vm, auraColor: auraColor)
+            }
+            .fullScreenCover(isPresented: $showVIVEEPhoneCamera) {
+                QuickCameraPicker { jpegData in
+                    Task { await vm.lookThroughPhoneCameraWithVIVEE(jpegData) }
+                }
+                .ignoresSafeArea()
             }
             .onAppear {
                 wireVIVEEVoiceCallbacks()
@@ -2687,25 +2709,44 @@ private struct VIVEEPetTabContent: View {
                 }
             }
 
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 Button {
                     interactionToken += 1
                     Task { await vm.lookThroughGlassesWithVIVEE() }
                 } label: {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 5) {
                         if vm.isCapturingBLEPhoto {
                             ProgressView()
                                 .controlSize(.small)
                         } else {
-                            Image(systemName: "eye.fill")
-                                .font(.subheadline)
+                            Image(systemName: "eyeglasses")
+                                .font(.subheadline.weight(.semibold))
                         }
-                        Text(vm.isCapturingBLEPhoto ? "看眼前中..." : "看眼前")
+                        Text(vm.isCapturingBLEPhoto ? "讀取" : "眼鏡")
                             .font(.subheadline.weight(.semibold))
                             .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
-                    .frame(maxWidth: .infinity)
                     .padding(.vertical, 6)
+                    .padding(.horizontal, 2)
+                }
+                .buttonStyle(.bordered)
+                .disabled(vm.isVIVEETalking || vm.isCapturingBLEPhoto)
+
+                Button {
+                    interactionToken += 1
+                    showVIVEEPhoneCamera = true
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "camera.fill")
+                            .font(.subheadline.weight(.semibold))
+                        Text("手機")
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .padding(.vertical, 6)
+                    .padding(.horizontal, 2)
                 }
                 .buttonStyle(.bordered)
                 .disabled(vm.isVIVEETalking || vm.isCapturingBLEPhoto)
@@ -2716,9 +2757,11 @@ private struct VIVEEPetTabContent: View {
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: voice.isListening ? "stop.fill" : "mic.fill")
-                            .font(.subheadline)
+                            .font(.subheadline.weight(.semibold))
                         Text(voice.isListening ? "說完了" : "說話")
                             .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 6)
@@ -4618,9 +4661,9 @@ private struct GlassesRTSPLivePreviewContent: View {
                     vm.showRTSPLivePreview = false
                 } label: {
                     Image(systemName: "xmark")
-                        .font(.system(size: 17, weight: .bold))
+                        .font(.system(size: 16, weight: .bold))
                         .foregroundStyle(.white)
-                        .frame(width: 44, height: 44)
+                        .frame(width: 40, height: 40)
                         .background(Color.black.opacity(0.52), in: Circle())
                 }
                 .buttonStyle(.plain)
@@ -4628,7 +4671,7 @@ private struct GlassesRTSPLivePreviewContent: View {
                 Spacer(minLength: 4)
 
                 // 1-Tap Dual Lens Switcher: BW1300 Glasses ⇄ iPhone Camera
-                HStack(spacing: 4) {
+                HStack(spacing: 3) {
                     Button {
                         switchCameraSource(toPhone: false)
                     } label: {
@@ -4637,10 +4680,12 @@ private struct GlassesRTSPLivePreviewContent: View {
                                 .font(.caption.weight(.bold))
                             Text("眼鏡")
                                 .font(.footnote.weight(.bold))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                         }
-                        .foregroundStyle(!isPhoneMode ? .black : .white.opacity(0.85))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
+                        .foregroundStyle(!isPhoneMode ? .black : .white.opacity(0.88))
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 6)
                         .background(!isPhoneMode ? Color.white : Color.clear, in: Capsule())
                     }
                     .buttonStyle(.plain)
@@ -4653,10 +4698,12 @@ private struct GlassesRTSPLivePreviewContent: View {
                                 .font(.caption.weight(.bold))
                             Text("手機")
                                 .font(.footnote.weight(.bold))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                         }
-                        .foregroundStyle(isPhoneMode ? .black : .white.opacity(0.85))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
+                        .foregroundStyle(isPhoneMode ? .black : .white.opacity(0.88))
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 6)
                         .background(isPhoneMode ? Color.white : Color.clear, in: Capsule())
                     }
                     .buttonStyle(.plain)
@@ -4669,28 +4716,17 @@ private struct GlassesRTSPLivePreviewContent: View {
 
                 Spacer(minLength: 4)
 
-                HStack(spacing: 8) {
-                    if isPhoneMode {
-                        Button {
-                            phoneCamera.flipCamera()
-                        } label: {
-                            Image(systemName: "camera.rotate.fill")
-                                .font(.system(size: 17, weight: .semibold))
-                                .foregroundStyle(.white)
-                                .frame(width: 44, height: 44)
-                                .background(Color.black.opacity(0.52), in: Circle())
-                        }
-                        .buttonStyle(.plain)
-                    } else {
+                HStack(spacing: 6) {
+                    if !isPhoneMode {
                         Button {
                             withAnimation(.easeInOut(duration: 0.2)) {
                                 rotationDegrees = (rotationDegrees + 90) % 360
                             }
                         } label: {
                             Image(systemName: "rotate.right")
-                                .font(.system(size: 17, weight: .semibold))
+                                .font(.system(size: 16, weight: .semibold))
                                 .foregroundStyle(.white)
-                                .frame(width: 44, height: 44)
+                                .frame(width: 38, height: 38)
                                 .background(Color.black.opacity(0.52), in: Circle())
                         }
                         .buttonStyle(.plain)
@@ -4702,9 +4738,9 @@ private struct GlassesRTSPLivePreviewContent: View {
                         }
                     } label: {
                         Image(systemName: fillScreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
-                            .font(.system(size: 16, weight: .semibold))
+                            .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(.white)
-                            .frame(width: 44, height: 44)
+                            .frame(width: isPhoneMode ? 40 : 38, height: isPhoneMode ? 40 : 38)
                             .background(Color.black.opacity(0.52), in: Circle())
                     }
                     .buttonStyle(.plain)
@@ -4718,9 +4754,10 @@ private struct GlassesRTSPLivePreviewContent: View {
                     Circle()
                         .fill(phoneCamera.isRunning ? Color.green : Color.orange)
                         .frame(width: 7, height: 7)
-                    Text(phoneCamera.isFrontCamera ? "iPhone 前鏡頭 · 即時 AI 視覺" : "iPhone 主鏡頭 · 即時 AI 視覺")
+                    Text(phoneCamera.isFrontCamera ? "iPhone 前鏡頭" : "iPhone 主鏡頭")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.white.opacity(0.92))
+                        .lineLimit(1)
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 4)
@@ -4738,6 +4775,8 @@ private struct GlassesRTSPLivePreviewContent: View {
                 }
                 .font(.caption.monospacedDigit().weight(.semibold))
                 .foregroundStyle(.white.opacity(0.88))
+                .lineLimit(1)
+                .minimumScaleFactor(0.82)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 4)
                 .background(Color.black.opacity(0.45), in: Capsule())

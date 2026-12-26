@@ -100,7 +100,7 @@ private struct GlassesSyncDashboard: View {
                         .foregroundStyle(statusTint)
                 }
 
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
                         Circle()
                             .fill(statusTint)
@@ -108,25 +108,29 @@ private struct GlassesSyncDashboard: View {
                         Text(statusHeadline)
                             .font(.headline)
                             .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.82)
                     }
                     Text(statusShortSubline)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
+                        .minimumScaleFactor(0.82)
                 }
 
-                Spacer(minLength: 8)
+                Spacer(minLength: 6)
 
                 if case .idle = vm.syncStage {
                     Button {
                         Task { await vm.startSmartSync() }
                     } label: {
-                        Label(vm.isOnGlassesWiFi ? "抓原圖" : "同步原圖", systemImage: "arrow.down.circle")
-                            .font(.subheadline.weight(.semibold))
+                        Label(vm.isOnGlassesWiFi ? "抓原圖" : "同步", systemImage: "arrow.down.circle")
+                            .font(.footnote.weight(.semibold))
+                            .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
                     }
                     .buttonStyle(.bordered)
-                    .controlSize(.regular)
+                    .controlSize(.small)
                     .tint(vm.isOnGlassesWiFi ? .green : .accentColor)
                     .disabled(vm.isPipelineBusy)
                 }
@@ -221,50 +225,57 @@ private struct GlassesSyncDashboard: View {
         VStack(spacing: 12) {
             // Top Hero Card: Dual-Camera Live Preview (BW1300 Glasses + iPhone Camera)
             VStack(alignment: .leading, spacing: 14) {
-                HStack(spacing: 14) {
+                HStack(spacing: 12) {
                     ZStack {
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        RoundedRectangle(cornerRadius: 15, style: .continuous)
                             .fill(Color.red.opacity(0.14))
-                            .frame(width: 52, height: 52)
+                            .frame(width: 48, height: 48)
                         Image(systemName: "video.fill")
-                            .font(.title2.weight(.semibold))
+                            .font(.title3.weight(.semibold))
                             .foregroundStyle(.red)
                     }
 
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 8) {
-                            Text("即時視覺預覽")
-                                .font(.title3.weight(.bold))
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            Text("即時預覽")
+                                .font(.headline.weight(.bold))
                                 .foregroundStyle(.primary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
                             Text(vm.selectedVisionMode.shortTitle)
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.red)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 3)
                                 .background(Color.red.opacity(0.12), in: Capsule())
                         }
-                        Text("5 大 AI 視覺模式 · 眼鏡與 iPhone 鏡頭自由切換")
+                        Text("雙鏡頭即時畫面・5 大 AI 模式")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
+                            .minimumScaleFactor(0.82)
                     }
 
                     Spacer(minLength: 0)
                 }
 
-                HStack(spacing: 10) {
+                HStack(spacing: 8) {
                     Button {
                         vm.openLivePreview(usePhoneCamera: false)
                     } label: {
-                        HStack(spacing: 6) {
+                        VStack(spacing: 4) {
                             Image(systemName: "eyeglasses")
+                                .font(.body.weight(.semibold))
+                            Text("眼鏡")
                                 .font(.subheadline.weight(.bold))
-                            Text("眼鏡預覽")
-                                .font(.subheadline.weight(.bold))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
                         }
                         .foregroundStyle(.white)
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 11)
+                        .padding(.vertical, 10)
                         .background(Color.red, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     }
                     .buttonStyle(.plain)
@@ -272,15 +283,17 @@ private struct GlassesSyncDashboard: View {
                     Button {
                         vm.openLivePreview(usePhoneCamera: true)
                     } label: {
-                        HStack(spacing: 6) {
+                        VStack(spacing: 4) {
                             Image(systemName: "iphone")
+                                .font(.body.weight(.semibold))
+                            Text("手機")
                                 .font(.subheadline.weight(.bold))
-                            Text("iPhone 預覽")
-                                .font(.subheadline.weight(.bold))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
                         }
                         .foregroundStyle(.white)
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 11)
+                        .padding(.vertical, 10)
                         .background(Color.blue, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     }
                     .buttonStyle(.plain)
@@ -288,15 +301,17 @@ private struct GlassesSyncDashboard: View {
                     Button {
                         vm.showQuickCamera = true
                     } label: {
-                        VStack(spacing: 2) {
+                        VStack(spacing: 4) {
                             Image(systemName: "camera.fill")
-                                .font(.subheadline.weight(.bold))
+                                .font(.body.weight(.semibold))
                             Text("快拍")
-                                .font(.caption2.weight(.bold))
+                                .font(.subheadline.weight(.bold))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
                         }
                         .foregroundStyle(.primary)
-                        .frame(width: 62)
-                        .padding(.vertical, 6)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
                         .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     }
                     .buttonStyle(.plain)
@@ -329,10 +344,13 @@ private struct GlassesSyncDashboard: View {
                             Text(vm.isCapturingBLEPhoto ? "讀取眼前..." : "眼鏡看眼前")
                                 .font(.headline)
                                 .foregroundStyle(.primary)
-                            Text(ble.photoTransferProgress ?? "藍牙快拍・免切 Wi-Fi")
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.82)
+                            Text(ble.photoTransferProgress ?? "藍牙快拍")
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
+                                .minimumScaleFactor(0.82)
                         }
                     }
                     .padding(16)
@@ -359,10 +377,13 @@ private struct GlassesSyncDashboard: View {
                             Text("語音聊")
                                 .font(.headline)
                                 .foregroundStyle(.primary)
-                            Text("Gemini Live 即時通話")
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.82)
+                            Text("Live 即時通話")
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
+                                .minimumScaleFactor(0.82)
                         }
                     }
                     .padding(16)
@@ -387,10 +408,12 @@ private struct GlassesSyncDashboard: View {
                                     .font(.title3.weight(.semibold))
                                     .foregroundStyle(.orange)
                             }
-                            Spacer()
+                            Spacer(minLength: 4)
                             Text("\(vm.interpreterSource.shortName)→\(vm.interpreterTarget.shortName)")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.orange)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 4)
                                 .background(Color.orange.opacity(0.12), in: Capsule())
@@ -400,10 +423,13 @@ private struct GlassesSyncDashboard: View {
                             Text("同聲傳譯")
                                 .font(.headline)
                                 .foregroundStyle(.primary)
-                            Text("即時字幕與播報")
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.82)
+                            Text("即時字幕播報")
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
+                                .minimumScaleFactor(0.82)
                         }
                     }
                     .padding(16)
@@ -425,10 +451,12 @@ private struct GlassesSyncDashboard: View {
                                     .font(.title3.weight(.semibold))
                                     .foregroundStyle(.purple)
                             }
-                            Spacer()
+                            Spacer(minLength: 4)
                             Text("Lv.\(vm.viveeState.level)")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.purple)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 4)
                                 .background(Color.purple.opacity(0.12), in: Capsule())
@@ -439,10 +467,12 @@ private struct GlassesSyncDashboard: View {
                                 .font(.headline)
                                 .foregroundStyle(.primary)
                                 .lineLimit(1)
-                            Text("\(vm.viveeState.persona.name) · 體感陪聊")
+                                .minimumScaleFactor(0.82)
+                            Text("\(vm.viveeState.persona.name) · 陪聊")
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
+                                .minimumScaleFactor(0.82)
                         }
                     }
                     .padding(16)
