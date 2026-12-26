@@ -5,6 +5,9 @@ import FoundationNetworking
 #if canImport(Network)
 import Network
 #endif
+#if canImport(Darwin)
+import Darwin
+#endif
 
 public enum BWNovatekError: Error, LocalizedError, Equatable {
     case invalidGatewayHost
@@ -51,9 +54,10 @@ public final class BWNovatekClient: @unchecked Sendable {
             self.session = session
         } else {
             let config = URLSessionConfiguration.ephemeral
-            config.timeoutIntervalForRequest = 12
+            config.timeoutIntervalForRequest = 10
             config.timeoutIntervalForResource = 60
             config.waitsForConnectivity = false
+            config.allowsCellularAccess = false
             self.session = URLSession(configuration: config)
         }
     }
@@ -318,15 +322,21 @@ public final class BWNovatekClient: @unchecked Sendable {
         )
     }
 
-    /// Read-only TCP RTSP `DESCRIBE` probe on a given port and path to inspect SDP video codec & stream readiness.
+    /// Read-only TCP RTSP `DESCRIBE` probe pinned to Wi-Fi interface on a given host/port/path.
     public func probeRTSPDescribe(
+        targetHost: String? = nil,
         port: UInt16 = 554,
         path: String = "/xxx.mov",
         timeout: TimeInterval = 2.8
     ) async -> String {
         #if canImport(Network)
         let normalizedPath = path.hasPrefix("/") ? path : "/\(path)"
-        let probe = RTSPDescribeProbe(host: host, port: port, path: normalizedPath, timeout: timeout)
+        let probe = RTSPDescribeProbe(
+            host: targetHost ?? host,
+            port: port,
+            path: normalizedPath,
+            timeout: timeout
+        )
         return await withCheckedContinuation { continuation in
             probe.start(continuation: continuation)
         }
@@ -335,43 +345,137 @@ public final class BWNovatekClient: @unchecked Sendable {
         #endif
     }
 
-    /// Full multi-endpoint Novatek LiveView + RTSP SDP diagnostic sweep.
-    /// Probes HTTP CGI (`3012`, `3001=1`, `2015=1`, `2019`), MJPEG (`:8192`), and RTSP `DESCRIBE`
-    /// across any `2019`-reported URL plus common Novatek/E09 endpoints (`:554/xxx.mov`, `:8554/ch0`, `:554/live`, `:8554/live`).
-    public func probeAllLiveStreamEndpoints() async -> BWFullRTSPProbeReport {
-        let fw = await queryRawCGI(cmd: 3012)
-        let initial2019 = await queryRawCGI(cmd: 2019)
-        let mode1 = try? await switchMode(1)
-        if mode1 != nil {
-            try? await Task.sleep(nanoseconds: 350_000_000)
-        }
-        let live2015 = await queryRawCGI(cmd: 2015, par: 1)
-        if live2015 != nil {
-            try? await Task.sleep(nanoseconds: 450_000_000)
-        }
-        let after2019 = await queryRawCGI(cmd: 2019)
-        let effective2019 = after2019 ?? initial2019
-        let mjpegOK = await checkMJPEGEndpoint()
+    /// Reads the device's current Wi-Fi (`en0`) IPv4 address using POSIX `getifaddrs`.
+    public static func localWiFiIPv4Address() -> String? {
+        #if canImport(Darwin)
+        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddr) == 0, let firstAddr = ifaddr else { return nil }
+        defer { freeifaddrs(ifaddr) }
 
-        var candidates: [(port: UInt16, path: String)] = []
-        if let xml = effective2019 {
-            for link in Self.extractRTSPLinks(from: xml) {
-                if let parsed = URL(string: link) {
-                    let p = UInt16(parsed.port ?? 554)
-                    let path = parsed.path.isEmpty ? "/xxx.mov" : parsed.path
-                    if !candidates.contains(where: { $0.port == p && $0.path == path }) {
-                        candidates.append((p, path))
+        var ptr: UnsafeMutablePointer<ifaddrs>? = firstAddr
+        while let current = ptr {
+            let interface = current.pointee
+            if let sa = interface.ifa_addr, sa.pointee.sa_family == UInt8(AF_INET) {
+                let name = String(cString: interface.ifa_name)
+                if name == "en0" {
+                    var hostname = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                    let res = getnameinfo(
+                        sa,
+                        socklen_t(sa.pointee.sa_len),
+                        &hostname,
+                        socklen_t(hostname.count),
+                        nil,
+                        socklen_t(0),
+                        NI_NUMERICHOST
+                    )
+                    if res == 0 {
+                        return String(cString: hostname)
+                    }
+                }
+            }
+            ptr = interface.ifa_next
+        }
+        #endif
+        return nil
+    }
+
+    /// Fast parallel Wi-Fi-pinned TCP port check across candidate gateway hosts & ports.
+    private func scanOpenTCPPorts(hosts: [String], ports: [UInt16]) async -> [(host: String, port: UInt16)] {
+        #if canImport(Network)
+        return await withTaskGroup(of: (String, UInt16, Bool).self) { group in
+            for h in hosts {
+                for p in ports {
+                    group.addTask {
+                        let probe = TCPPortProbe(host: h, port: p)
+                        let isOpen = await withCheckedContinuation { cont in
+                            probe.start(timeout: 1.4, continuation: cont)
+                        }
+                        return (h, p, isOpen)
+                    }
+                }
+            }
+            var open: [(host: String, port: UInt16)] = []
+            for await (h, p, isOpen) in group where isOpen {
+                open.append((h, p))
+            }
+            return open.sorted { ($0.host, $0.port) < ($1.host, $1.port) }
+        }
+        #else
+        return []
+        #endif
+    }
+
+    /// Full multi-endpoint Novatek LiveView + Wi-Fi interface + TCP port + RTSP SDP diagnostic sweep.
+    public func probeAllLiveStreamEndpoints() async -> BWFullRTSPProbeReport {
+        let localIP = Self.localWiFiIPv4Address()
+
+        // Derive candidate gateway IPs from iPhone's actual Wi-Fi en0 subnet (e.g. .254 and .1)
+        var candidateHosts: [String] = []
+        if let ip = localIP {
+            let parts = ip.split(separator: ".")
+            if parts.count == 4 {
+                let prefix = "\(parts[0]).\(parts[1]).\(parts[2])"
+                for last in ["254", "1"] {
+                    let h = "\(prefix).\(last)"
+                    if h != ip && !candidateHosts.contains(h) {
+                        candidateHosts.append(h)
                     }
                 }
             }
         }
-        for fallback: (UInt16, String) in [
-            (554, "/xxx.mov"),
-            (8554, "/ch0"),
-            (554, "/live"),
-            (8554, "/live")
+        for h in [host, "192.168.1.1"] where !candidateHosts.contains(h) {
+            candidateHosts.append(h)
+        }
+
+        let scanPorts: [UInt16] = [80, 554, 8554, 8192, 8080, 3333, 1935, 5000, 8000]
+        let openPorts = await scanOpenTCPPorts(hosts: candidateHosts, ports: scanPorts)
+        let activeGateway = openPorts.first(where: { $0.port == 80 || $0.port == 554 || $0.port == 8554 })?.host
+            ?? candidateHosts.first
+            ?? host
+
+        let activeClient = activeGateway == host ? self : BWNovatekClient(host: activeGateway, port: 80)
+
+        let fw = await activeClient.queryRawCGI(cmd: 3012)
+        let initial2019 = await activeClient.queryRawCGI(cmd: 2019)
+        let mode1 = try? await activeClient.switchMode(1)
+        if mode1 != nil {
+            try? await Task.sleep(nanoseconds: 350_000_000)
+        }
+        let live2015 = await activeClient.queryRawCGI(cmd: 2015, par: 1)
+        if live2015 != nil {
+            try? await Task.sleep(nanoseconds: 450_000_000)
+        }
+        let after2019 = await activeClient.queryRawCGI(cmd: 2019)
+        let effective2019 = after2019 ?? initial2019
+        let mjpegOK = await activeClient.checkMJPEGEndpoint()
+
+        var candidates: [(host: String, port: UInt16, path: String)] = []
+        if let xml = effective2019 {
+            for link in Self.extractRTSPLinks(from: xml) {
+                if let parsed = URL(string: link) {
+                    let h = parsed.host ?? activeGateway
+                    let p = UInt16(parsed.port ?? 554)
+                    let path = parsed.path.isEmpty ? "/xxx.mov" : parsed.path
+                    if !candidates.contains(where: { $0.host == h && $0.port == p && $0.path == path }) {
+                        candidates.append((h, p, path))
+                    }
+                }
+            }
+        }
+        // Prioritize any open RTSP-like ports discovered by TCP scan!
+        for op in openPorts where op.port == 554 || op.port == 8554 || op.port == 1935 {
+            for path in ["/xxx.mov", "/ch0", "/live", "/"] {
+                if !candidates.contains(where: { $0.host == op.host && $0.port == op.port && $0.path == path }) {
+                    candidates.append((op.host, op.port, path))
+                }
+            }
+        }
+        for fallback: (String, UInt16, String) in [
+            (activeGateway, 554, "/xxx.mov"),
+            (activeGateway, 8554, "/ch0"),
+            (activeGateway, 554, "/live")
         ] {
-            if !candidates.contains(where: { $0.port == fallback.0 && $0.path == fallback.1 }) {
+            if !candidates.contains(where: { $0.host == fallback.0 && $0.port == fallback.1 && $0.path == fallback.2 }) {
                 candidates.append(fallback)
             }
         }
@@ -379,9 +483,9 @@ public final class BWNovatekClient: @unchecked Sendable {
         var entries: [BWRTSPEndpointProbe] = []
         var workingURL: String? = nil
 
-        for c in candidates {
-            let urlStr = "rtsp://\(host)\(c.port == 554 ? "" : ":\(c.port)")\(c.path)"
-            let response = await probeRTSPDescribe(port: c.port, path: c.path, timeout: 2.5)
+        for c in candidates.prefix(6) {
+            let urlStr = "rtsp://\(c.host)\(c.port == 554 ? "" : ":\(c.port)")\(c.path)"
+            let response = await probeRTSPDescribe(targetHost: c.host, port: c.port, path: c.path, timeout: 2.2)
             let hasSDP = response.contains("200 OK") && (response.contains("m=video") || response.contains("v=0"))
             entries.append(BWRTSPEndpointProbe(url: urlStr, hasValidSDP: hasSDP, response: response))
             if hasSDP && workingURL == nil {
@@ -391,7 +495,9 @@ public final class BWNovatekClient: @unchecked Sendable {
         }
 
         return BWFullRTSPProbeReport(
-            gatewayHost: host,
+            localWiFiIP: localIP,
+            gatewayHost: activeGateway,
+            openTCPPorts: openPorts.map { "\($0.host):\($0.port)" },
             firmwareXML: fw,
             modeSwitchXML: mode1,
             liveViewStartXML: live2015,
@@ -452,7 +558,7 @@ public final class BWNovatekClient: @unchecked Sendable {
         guard let url = URL(string: "http://\(host):8192/") else { return false }
         var request = URLRequest(url: url)
         request.httpMethod = "HEAD"
-        request.timeoutInterval = 2.5
+        request.timeoutInterval = 2.0
         guard let (_, resp) = try? await session.data(for: request),
               let http = resp as? HTTPURLResponse else {
             return false
@@ -485,6 +591,52 @@ public final class BWNovatekClient: @unchecked Sendable {
 }
 
 #if canImport(Network)
+private final class TCPPortProbe: @unchecked Sendable {
+    private let connection: NWConnection
+    private let queue = DispatchQueue(label: "bw1300.tcp.port.probe")
+    private var continuation: CheckedContinuation<Bool, Never>?
+    private var finished = false
+
+    init(host: String, port: UInt16) {
+        let params = NWParameters.tcp
+        params.requiredInterfaceType = .wifi
+        let nwPort = NWEndpoint.Port(rawValue: port) ?? NWEndpoint.Port(integerLiteral: 80)
+        self.connection = NWConnection(
+            host: NWEndpoint.Host(host),
+            port: nwPort,
+            using: params
+        )
+    }
+
+    func start(timeout: TimeInterval = 1.4, continuation: CheckedContinuation<Bool, Never>) {
+        self.continuation = continuation
+        queue.asyncAfter(deadline: .now() + timeout) { [self] in
+            finish(false)
+        }
+        connection.stateUpdateHandler = { [self] state in
+            switch state {
+            case .ready:
+                finish(true)
+            case .failed, .cancelled:
+                finish(false)
+            default:
+                break
+            }
+        }
+        connection.start(queue: queue)
+    }
+
+    private func finish(_ isOpen: Bool) {
+        guard !finished else { return }
+        finished = true
+        connection.stateUpdateHandler = nil
+        connection.cancel()
+        let cont = continuation
+        continuation = nil
+        cont?.resume(returning: isOpen)
+    }
+}
+
 private final class RTSPDescribeProbe: @unchecked Sendable {
     private let host: String
     private let port: UInt16
@@ -503,11 +655,13 @@ private final class RTSPDescribeProbe: @unchecked Sendable {
         self.port = port
         self.path = path
         self.timeout = timeout
+        let params = NWParameters.tcp
+        params.requiredInterfaceType = .wifi
         let nwPort = NWEndpoint.Port(rawValue: port) ?? NWEndpoint.Port(integerLiteral: 554)
         self.connection = NWConnection(
             host: NWEndpoint.Host(host),
             port: nwPort,
-            using: .tcp
+            using: params
         )
     }
 
@@ -518,9 +672,9 @@ private final class RTSPDescribeProbe: @unchecked Sendable {
             if !accumulated.isEmpty {
                 finish(decodedPreview())
             } else if let reason = lastWaitingReason {
-                finish("逾時（port \(port) 等待中：\(reason)）")
+                finish("逾時（Wi-Fi port \(port) 等待中：\(reason)）")
             } else {
-                finish("逾時（\(String(format: "%.1f", timeout))s，port \(port) 無回應）")
+                finish("逾時（\(String(format: "%.1f", timeout))s，Wi-Fi port \(port) 無回應）")
             }
         }
 
@@ -620,7 +774,9 @@ public struct BWRTSPEndpointProbe: Equatable, Sendable {
 }
 
 public struct BWFullRTSPProbeReport: Equatable, Sendable {
+    public let localWiFiIP: String?
     public let gatewayHost: String
+    public let openTCPPorts: [String]
     public let firmwareXML: String?
     public let modeSwitchXML: String?
     public let liveViewStartXML: String?
@@ -630,7 +786,9 @@ public struct BWFullRTSPProbeReport: Equatable, Sendable {
     public let endpointProbes: [BWRTSPEndpointProbe]
 
     public init(
+        localWiFiIP: String? = nil,
         gatewayHost: String,
+        openTCPPorts: [String] = [],
         firmwareXML: String?,
         modeSwitchXML: String?,
         liveViewStartXML: String?,
@@ -639,7 +797,9 @@ public struct BWFullRTSPProbeReport: Equatable, Sendable {
         workingRTSPURL: String?,
         endpointProbes: [BWRTSPEndpointProbe]
     ) {
+        self.localWiFiIP = localWiFiIP
         self.gatewayHost = gatewayHost
+        self.openTCPPorts = openTCPPorts
         self.firmwareXML = firmwareXML
         self.modeSwitchXML = modeSwitchXML
         self.liveViewStartXML = liveViewStartXML
@@ -652,7 +812,9 @@ public struct BWFullRTSPProbeReport: Equatable, Sendable {
     public var formattedReport: String {
         var lines: [String] = []
         lines.append("【BW1300 RTSP 直播探測報告】")
-        lines.append("Gateway: \(gatewayHost)")
+        lines.append("iPhone Wi-Fi (en0): \(localWiFiIP ?? "未連上 Wi-Fi ❌")")
+        lines.append("目標 Gateway: \(gatewayHost)")
+        lines.append("開放的 TCP 埠: \(openTCPPorts.isEmpty ? "無（請確認已連上 DH-wI-b294）" : openTCPPorts.joined(separator: ", "))")
         lines.append("有效串流: \(workingRTSPURL ?? (mjpegPort8192Reachable ? "MJPEG http://\(gatewayHost):8192/" : "尚未取得 SDP"))")
         lines.append("韌體 (3012): \(firmwareXML ?? "無回應")")
         lines.append("切預覽模式 (3001=1): \(modeSwitchXML ?? "無回應")")
