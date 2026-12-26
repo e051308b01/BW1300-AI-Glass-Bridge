@@ -42,5 +42,9 @@ struct ContentView: View {
             }
             .ignoresSafeArea()
         }
+        .fullScreenCover(isPresented: $vm.showInterpreter) {
+            SimultaneousInterpreterSheetView()
+                .environmentObject(vm)
+        }
     }
 }

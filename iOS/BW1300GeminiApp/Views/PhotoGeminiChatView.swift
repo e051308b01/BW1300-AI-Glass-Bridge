@@ -832,4 +832,487 @@ struct QuickCameraPicker: UIViewControllerRepresentable {
     }
 }
 
+// MARK: - Split-Screen Simultaneous Interpretation View (英 / 韓 / 日 ⇄ 繁中)
+
+struct SimultaneousInterpreterSheetView: View {
+    @EnvironmentObject private var vm: BridgeViewModel
+
+    var body: some View {
+        SimultaneousInterpreterContent(vm: vm, interpreter: vm.interpreter)
+    }
+}
+
+private struct SimultaneousInterpreterContent: View {
+    @ObservedObject var vm: BridgeViewModel
+    @ObservedObject var interpreter: LiveInterpreterEngine
+
+    private let topBackground = Color(red: 0.075, green: 0.08, blue: 0.095)
+    private let bottomBackground = Color(red: 0.19, green: 0.165, blue: 0.075)
+    private let accentGold = Color(red: 0.89, green: 0.67, blue: 0.17)
+
+    private let quickPresets: [(label: String, source: InterpreterLanguage, target: InterpreterLanguage)] = [
+        ("英 → 繁中", .english, .traditionalChinese),
+        ("韓 → 繁中", .korean, .traditionalChinese),
+        ("日 → 繁中", .japanese, .traditionalChinese),
+        ("繁中 → 英", .traditionalChinese, .english)
+    ]
+
+    var body: some View {
+        VStack(spacing: 0) {
+            topHeaderBar
+            quickPresetStrip
+
+            // Top Half: Live Source Speech
+            sourcePane
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(topBackground)
+
+            // Warm Amber Accent Divider
+            LinearGradient(
+                colors: [accentGold.opacity(0.35), accentGold, accentGold.opacity(0.35)],
+                startPoint: .leading,
+                endPoint: .trailing
+            )
+            .frame(height: 2)
+
+            // Bottom Half: Real-Time Translation + Floating Controls
+            ZStack(alignment: .bottom) {
+                translationPane
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(bottomBackground)
+
+                floatingControlDeck
+                    .padding(.bottom, 18)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .background(topBackground.ignoresSafeArea())
+        .preferredColorScheme(.dark)
+        .onChange(of: interpreter.isRunning) { _, running in
+            UIApplication.shared.isIdleTimerDisabled = running
+        }
+        .onDisappear {
+            UIApplication.shared.isIdleTimerDisabled = false
+            interpreter.stop(deactivateAudioSession: true)
+        }
+    }
+
+    // MARK: - Top Language Selector Bar
+
+    private var topHeaderBar: some View {
+        HStack(spacing: 10) {
+            Button {
+                vm.closeInterpreter()
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 36, height: 36)
+                    .background(Color.white.opacity(0.1), in: Circle())
+            }
+            .buttonStyle(.plain)
+
+            Spacer(minLength: 4)
+
+            HStack(spacing: 6) {
+                Menu {
+                    ForEach(InterpreterLanguage.allCases) { lang in
+                        Button {
+                            vm.setInterpreterSource(lang)
+                        } label: {
+                            if vm.interpreterSource == lang {
+                                Label(lang.displayName, systemImage: "checkmark")
+                            } else {
+                                Text(lang.displayName)
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(vm.interpreterSource.displayName)
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                        Image(systemName: "chevron.down")
+                            .font(.caption2.bold())
+                            .foregroundStyle(.white.opacity(0.75))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(Color.white.opacity(0.12), in: Capsule())
+                }
+
+                Button {
+                    vm.swapInterpreterLanguages()
+                } label: {
+                    Image(systemName: "arrow.left.arrow.right")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(accentGold)
+                        .frame(width: 34, height: 34)
+                        .background(accentGold.opacity(0.16), in: Circle())
+                }
+                .buttonStyle(.plain)
+
+                Menu {
+                    ForEach(InterpreterLanguage.allCases) { lang in
+                        Button {
+                            vm.setInterpreterTarget(lang)
+                        } label: {
+                            if vm.interpreterTarget == lang {
+                                Label(lang.displayName, systemImage: "checkmark")
+                            } else {
+                                Text(lang.displayName)
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(vm.interpreterTarget.displayName)
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                        Image(systemName: "chevron.down")
+                            .font(.caption2.bold())
+                            .foregroundStyle(.white.opacity(0.75))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(Color.white.opacity(0.12), in: Capsule())
+                }
+            }
+
+            Spacer(minLength: 4)
+
+            Menu {
+                Button {
+                    vm.toggleInterpreterMicMode()
+                } label: {
+                    Label(
+                        interpreter.usePhoneMicWithGlassesA2DP
+                            ? "改用眼鏡麥克風收音"
+                            : "改用手機收音＋眼鏡耳機聽（推薦）",
+                        systemImage: interpreter.usePhoneMicWithGlassesA2DP ? "eyeglasses" : "iphone.gen3"
+                    )
+                }
+
+                Divider()
+
+                Button {
+                    vm.saveInterpreterToVoiceHistory()
+                } label: {
+                    Label("存入語音紀錄", systemImage: "tray.and.arrow.down")
+                }
+                .disabled(vm.interpreterSegments.isEmpty)
+
+                Button(role: .destructive) {
+                    vm.clearInterpreterSegments()
+                } label: {
+                    Label("清除目前字幕", systemImage: "trash")
+                }
+                .disabled(vm.interpreterSegments.isEmpty)
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 36, height: 36)
+                    .background(Color.white.opacity(0.1), in: Circle())
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 10)
+        .padding(.bottom, 8)
+        .background(topBackground)
+    }
+
+    private var quickPresetStrip: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(quickPresets, id: \.label) { preset in
+                    let isSelected = vm.interpreterSource == preset.source && vm.interpreterTarget == preset.target
+                    Button {
+                        vm.applyInterpreterPair(source: preset.source, target: preset.target)
+                    } label: {
+                        Text(preset.label)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(isSelected ? Color.black : Color.white.opacity(0.82))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(
+                                isSelected ? accentGold : Color.white.opacity(0.09),
+                                in: Capsule()
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 10)
+        }
+        .background(topBackground)
+    }
+
+    // MARK: - Top Pane: Live Source Transcript
+
+    private var sourcePane: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(interpreter.isRunning ? Color.green : Color.gray.opacity(0.6))
+                    .frame(width: 8, height: 8)
+                Text(interpreter.statusText)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.white.opacity(0.68))
+                    .lineLimit(1)
+                Spacer()
+                Text(interpreter.usePhoneMicWithGlassesA2DP ? "手機收音" : "眼鏡收音")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(accentGold.opacity(0.9))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(accentGold.opacity(0.14), in: Capsule())
+            }
+            .padding(.horizontal, 18)
+            .padding(.top, 6)
+            .padding(.bottom, 8)
+
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        if vm.interpreterSegments.isEmpty && interpreter.livePartialText.isEmpty {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("原文（\(vm.interpreterSource.displayName)）")
+                                    .font(.headline)
+                                    .foregroundStyle(.white.opacity(0.5))
+                                Text("點擊下方 ▶ 開始同聲傳譯。看外語影片、聽演講或與外國人聊天時，建議用預設「手機收音 → 眼鏡耳機聽」，收音清晰且零提示音。")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.white.opacity(0.42))
+                                    .lineSpacing(4)
+                            }
+                            .padding(.top, 12)
+                        } else {
+                            ForEach(vm.interpreterSegments) { seg in
+                                Text(seg.sourceText)
+                                    .font(.system(size: 19, weight: .regular))
+                                    .foregroundStyle(.white.opacity(0.9))
+                                    .lineSpacing(4)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .textSelection(.enabled)
+                            }
+
+                            if !interpreter.livePartialText.isEmpty {
+                                HStack(alignment: .top, spacing: 6) {
+                                    Image(systemName: "waveform")
+                                        .font(.caption)
+                                        .foregroundStyle(accentGold)
+                                        .padding(.top, 5)
+                                    Text(interpreter.livePartialText)
+                                        .font(.system(size: 19, weight: .regular))
+                                        .italic()
+                                        .foregroundStyle(accentGold.opacity(0.92))
+                                        .lineSpacing(4)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                            }
+                        }
+
+                        Color.clear
+                            .frame(height: 8)
+                            .id("source-bottom")
+                    }
+                    .padding(.horizontal, 18)
+                    .padding(.bottom, 12)
+                }
+                .onChange(of: vm.interpreterSegments.count) { _, _ in
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        proxy.scrollTo("source-bottom", anchor: .bottom)
+                    }
+                }
+                .onChange(of: interpreter.livePartialText) { _, _ in
+                    proxy.scrollTo("source-bottom", anchor: .bottom)
+                }
+            }
+        }
+    }
+
+    // MARK: - Bottom Pane: Real-Time Translation
+
+    private var translationPane: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Text(vm.interpreterTarget.displayName)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(accentGold)
+
+                Spacer()
+
+                HStack(spacing: 4) {
+                    Image(systemName: vm.interpreterMuted ? "speaker.slash.fill" : "headphones")
+                        .font(.caption2)
+                    Text(
+                        vm.interpreterMuted
+                            ? "耳機已靜音"
+                            : (interpreter.isSpeaking ? "眼鏡播報中..." : "眼鏡耳機待命")
+                    )
+                    .font(.caption2.weight(.medium))
+                }
+                .foregroundStyle(vm.interpreterMuted ? Color.white.opacity(0.5) : accentGold.opacity(0.95))
+            }
+            .padding(.horizontal, 18)
+            .padding(.top, 12)
+            .padding(.bottom, 8)
+
+            if let err = vm.interpreterError {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.red)
+                        .font(.caption)
+                    Text(err)
+                        .font(.caption)
+                        .foregroundStyle(.white)
+                    Spacer(minLength: 0)
+                }
+                .padding(10)
+                .background(Color.red.opacity(0.28), in: RoundedRectangle(cornerRadius: 12))
+                .padding(.horizontal, 16)
+                .padding(.bottom, 8)
+            }
+
+            if let notice = vm.interpreterSaveNotice {
+                HStack(spacing: 6) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                        .font(.caption)
+                    Text(notice)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.white)
+                    Spacer()
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(Color.green.opacity(0.24), in: RoundedRectangle(cornerRadius: 10))
+                .padding(.horizontal, 16)
+                .padding(.bottom, 8)
+            }
+
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        if vm.interpreterSegments.isEmpty {
+                            Text("翻譯結果（\(vm.interpreterTarget.displayName)）將即時顯示在這裡，並自動透過 BW1300 眼鏡耳機朗讀。點選任一句譯文可單獨重播。")
+                                .font(.subheadline)
+                                .foregroundStyle(.white.opacity(0.48))
+                                .lineSpacing(4)
+                                .padding(.top, 12)
+                        } else {
+                            ForEach(vm.interpreterSegments) { seg in
+                                if seg.isTranslating {
+                                    HStack(spacing: 8) {
+                                        ProgressView()
+                                            .tint(accentGold)
+                                            .controlSize(.small)
+                                        Text("即時翻譯中...")
+                                            .font(.subheadline)
+                                            .foregroundStyle(accentGold.opacity(0.85))
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                } else if let translated = seg.translatedText {
+                                    Button {
+                                        vm.replayInterpreterSegment(seg)
+                                    } label: {
+                                        Text(translated)
+                                            .font(.system(size: 20, weight: .medium))
+                                            .foregroundStyle(.white)
+                                            .lineSpacing(5)
+                                            .multilineTextAlignment(.leading)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+
+                        Color.clear
+                            .frame(height: 104)
+                            .id("target-bottom")
+                    }
+                    .padding(.horizontal, 18)
+                }
+                .onChange(of: vm.interpreterSegments.count) { _, _ in
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        proxy.scrollTo("target-bottom", anchor: .bottom)
+                    }
+                }
+                .onChange(of: vm.interpreterSegments.last?.translatedText) { _, _ in
+                    withAnimation(.easeOut(duration: 0.2)) {
+                        proxy.scrollTo("target-bottom", anchor: .bottom)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Bottom Floating Control Deck
+
+    private var floatingControlDeck: some View {
+        HStack(spacing: 32) {
+            // Left: Mute / Unmute Earphone Readout
+            Button {
+                vm.toggleInterpreterMute()
+            } label: {
+                Image(systemName: vm.interpreterMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(vm.interpreterMuted ? Color.red.opacity(0.95) : .white)
+                    .frame(width: 54, height: 54)
+                    .background(Color.black.opacity(0.45), in: Circle())
+                    .overlay(
+                        Circle()
+                            .stroke(Color.white.opacity(0.16), lineWidth: 1)
+                    )
+            }
+            .buttonStyle(.plain)
+
+            // Center: Primary Play / Pause Live Interpretation
+            Button {
+                Task { await vm.toggleInterpreter() }
+            } label: {
+                ZStack {
+                    Circle()
+                        .fill(accentGold)
+                        .frame(width: 72, height: 72)
+                        .shadow(color: accentGold.opacity(0.45), radius: 12, x: 0, y: 4)
+                    Image(systemName: interpreter.isRunning ? "pause.fill" : "play.fill")
+                        .font(.system(size: 28, weight: .bold))
+                        .foregroundStyle(.white)
+                        .offset(x: interpreter.isRunning ? 0 : 2)
+                }
+            }
+            .buttonStyle(.plain)
+
+            // Right: Save Bilingual Transcript to Voice History
+            Button {
+                vm.saveInterpreterToVoiceHistory()
+            } label: {
+                Image(systemName: vm.interpreterSaveNotice != nil ? "checkmark" : "tray.and.arrow.down.fill")
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(
+                        vm.interpreterSegments.isEmpty
+                            ? Color.white.opacity(0.32)
+                            : (vm.interpreterSaveNotice != nil ? Color.green : .white)
+                    )
+                    .frame(width: 54, height: 54)
+                    .background(Color.black.opacity(0.45), in: Circle())
+                    .overlay(
+                        Circle()
+                            .stroke(Color.white.opacity(0.16), lineWidth: 1)
+                    )
+            }
+            .buttonStyle(.plain)
+            .disabled(vm.interpreterSegments.isEmpty)
+        }
+        .padding(.horizontal, 24)
+    }
+}
+
 

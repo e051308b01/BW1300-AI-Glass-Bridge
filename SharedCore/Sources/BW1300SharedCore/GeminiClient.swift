@@ -211,6 +211,55 @@ public final class BWGeminiClient: BWImageAnalyzer, @unchecked Sendable {
         )
     }
 
+    /// Low-latency simultaneous interpretation helper: translates a single spoken segment
+    /// using optional recent bilingual pairs for pronoun/terminology continuity.
+    /// Always disables Google Search grounding so Free Tier keys never hit search quota limits.
+    public func translateSegment(
+        text: String,
+        sourceLanguageName: String,
+        targetLanguageName: String,
+        recentContext: [(source: String, translated: String)] = []
+    ) async throws -> String {
+        let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else {
+            throw BWGeminiError.emptyResponse
+        }
+
+        let translatorInstruction = """
+        You are a real-time simultaneous interpreter translating spoken \(sourceLanguageName) into natural, idiomatic spoken \(targetLanguageName).
+        Rules:
+        1. Output ONLY the translated text — no explanations, no labels, no quotes, no markdown, no notes.
+        2. When the target language is Traditional Chinese (Taiwan), strictly use natural Taiwan Traditional Chinese phrasing (繁體中文、台灣常用口語).
+        3. Keep phrasing crisp, fluid, and immediately speakable aloud. Preserve brand names and proper nouns accurately.
+        4. Use any provided recent context solely to maintain pronoun and term consistency; translate ONLY the utterance inside <CURRENT>.
+        """
+
+        let userPrompt: String
+        if recentContext.isEmpty {
+            userPrompt = "<CURRENT>\n\(cleaned)\n</CURRENT>"
+        } else {
+            let contextLines = recentContext.suffix(3).map { pair in
+                "- \(pair.source) => \(pair.translated)"
+            }.joined(separator: "\n")
+            userPrompt = """
+            Recent context (do not re-translate):
+            \(contextLines)
+
+            <CURRENT>
+            \(cleaned)
+            </CURRENT>
+            """
+        }
+
+        let raw = try await generateContent(
+            contents: [GeminiContent(role: "user", parts: [.text(userPrompt)])],
+            expectJSON: false,
+            useGoogleSearch: false,
+            systemInstructionOverride: translatorInstruction
+        )
+        return raw.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"「」")))
+    }
+
     // MARK: - Internal Transport & Parsing
 
     private static let failoverModels = [
@@ -222,7 +271,8 @@ public final class BWGeminiClient: BWImageAnalyzer, @unchecked Sendable {
     private func generateContent(
         contents: [GeminiContent],
         expectJSON: Bool,
-        useGoogleSearch: Bool
+        useGoogleSearch: Bool,
+        systemInstructionOverride: String? = nil
     ) async throws -> String {
         let key = configuration.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else {
@@ -243,7 +293,8 @@ public final class BWGeminiClient: BWImageAnalyzer, @unchecked Sendable {
                     apiKey: key,
                     contents: contents,
                     expectJSON: expectJSON,
-                    useGoogleSearch: useGoogleSearch
+                    useGoogleSearch: useGoogleSearch,
+                    systemInstructionOverride: systemInstructionOverride
                 )
             } catch let error as BWGeminiError {
                 lastError = error
@@ -263,7 +314,8 @@ public final class BWGeminiClient: BWImageAnalyzer, @unchecked Sendable {
         apiKey: String,
         contents: [GeminiContent],
         expectJSON: Bool,
-        useGoogleSearch: Bool
+        useGoogleSearch: Bool,
+        systemInstructionOverride: String? = nil
     ) async throws -> String {
         let url = try endpointURL(for: modelName)
         var request = URLRequest(url: url)
@@ -271,7 +323,8 @@ public final class BWGeminiClient: BWImageAnalyzer, @unchecked Sendable {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
 
-        let sysText = configuration.systemInstruction.trimmingCharacters(in: .whitespacesAndNewlines)
+        let sysSource = systemInstructionOverride ?? configuration.systemInstruction
+        let sysText = sysSource.trimmingCharacters(in: .whitespacesAndNewlines)
         let body = GeminiGenerateRequest(
             systemInstruction: sysText.isEmpty ? nil : GeminiContent(role: nil, parts: [.text(sysText)]),
             contents: contents,
@@ -292,7 +345,8 @@ public final class BWGeminiClient: BWImageAnalyzer, @unchecked Sendable {
                 apiKey: apiKey,
                 contents: contents,
                 expectJSON: expectJSON,
-                useGoogleSearch: false
+                useGoogleSearch: false,
+                systemInstructionOverride: systemInstructionOverride
             )
         }
         guard (200...299).contains(http.statusCode) else {

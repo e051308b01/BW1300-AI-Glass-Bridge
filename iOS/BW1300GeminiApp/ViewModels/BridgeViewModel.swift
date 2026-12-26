@@ -22,6 +22,7 @@ final class BridgeViewModel: ObservableObject {
     let wifi = GlassesWiFiManager()
     let mediaStore = LocalMediaStore()
     let voice = VoiceAssistantService()
+    let interpreter = LiveInterpreterEngine()
     private let novatek = BWNovatekClient()
 
     // Navigation & UI state
@@ -45,6 +46,13 @@ final class BridgeViewModel: ObservableObject {
     @Published var activeVoiceSessionID: UUID?
     @Published var voiceChatHistory: [BWGeminiChatTurn] = []
     @Published var isVoiceAsking = false
+
+    // Simultaneous Interpretation (英 / 韓 / 日 ⇄ 繁中)
+    @Published var showInterpreter = false
+    @Published var interpreterSegments: [InterpreterSegment] = []
+    @Published var interpreterMuted = false
+    @Published var interpreterError: String?
+    @Published var interpreterSaveNotice: String?
 
     // Experimental direct glasses live-view / remote shutter / BLE AA15 direct photo
     @Published var isCapturingBLEPhoto = false
@@ -91,6 +99,12 @@ final class BridgeViewModel: ObservableObject {
     @Published var autoAskOnGlassesButtonPhoto: Bool {
         didSet { UserDefaults.standard.set(autoAskOnGlassesButtonPhoto, forKey: "bw1300.ios.autoAskOnGlassesButton") }
     }
+    @Published var interpreterSource: InterpreterLanguage {
+        didSet { UserDefaults.standard.set(interpreterSource.rawValue, forKey: "bw1300.ios.interpreterSource") }
+    }
+    @Published var interpreterTarget: InterpreterLanguage {
+        didSet { UserDefaults.standard.set(interpreterTarget.rawValue, forKey: "bw1300.ios.interpreterTarget") }
+    }
 
     // Keychain presence indicators
     @Published private(set) var hasGeminiAPIKey = false
@@ -134,6 +148,14 @@ final class BridgeViewModel: ObservableObject {
         self.attachOCRToGemini = d.object(forKey: "bw1300.ios.attachOCR") as? Bool ?? true
         self.enableGoogleSearch = d.object(forKey: "bw1300.ios.enableGoogleSearch") as? Bool ?? false
         self.autoAskOnGlassesButtonPhoto = d.object(forKey: "bw1300.ios.autoAskOnGlassesButton") as? Bool ?? true
+        let initialSource = d.string(forKey: "bw1300.ios.interpreterSource")
+            .flatMap(InterpreterLanguage.init(rawValue:)) ?? .english
+        let savedTarget = d.string(forKey: "bw1300.ios.interpreterTarget")
+            .flatMap(InterpreterLanguage.init(rawValue:)) ?? .traditionalChinese
+        self.interpreterSource = initialSource
+        self.interpreterTarget = savedTarget == initialSource
+            ? (initialSource == .traditionalChinese ? .english : .traditionalChinese)
+            : savedTarget
         refreshKeychainFlags()
 
         ble.onUnsolicitedBLEPhoto = { [weak self] jpegData in
@@ -146,6 +168,16 @@ final class BridgeViewModel: ObservableObject {
             Task { @MainActor [weak self] in
                 await self?.handlePhysicalShutterTriggered()
             }
+        }
+
+        interpreter.onCommitSentence = { [weak self] spoken in
+            Task { @MainActor [weak self] in
+                await self?.handleCommittedInterpreterSentence(spoken)
+            }
+        }
+
+        interpreter.onEngineError = { [weak self] message in
+            self?.interpreterError = message
         }
 
         // Automatically connect BLE on launch so user never has to tap "查電量" manually.
@@ -885,6 +917,192 @@ final class BridgeViewModel: ObservableObject {
         } catch {
             lastErrorMessage = friendlyGeminiError(error)
         }
+    }
+
+    // MARK: - Simultaneous Interpretation (英 / 韓 / 日 ⇄ 繁中)
+
+    func openInterpreter() {
+        voice.resetAudioRoute()
+        interpreterError = nil
+        interpreterSaveNotice = nil
+        showInterpreter = true
+    }
+
+    func closeInterpreter() {
+        interpreter.stop(deactivateAudioSession: true)
+        showInterpreter = false
+    }
+
+    func toggleInterpreter() async {
+        if interpreter.isRunning {
+            interpreter.stop(deactivateAudioSession: false)
+        } else {
+            await startInterpreter()
+        }
+    }
+
+    func startInterpreter() async {
+        interpreterError = nil
+        interpreterSaveNotice = nil
+        guard hasGeminiAPIKey else {
+            interpreterError = "尚未設定 Gemini API Key，請先到「設定」頁輸入後即可開始同聲傳譯。"
+            return
+        }
+        voice.resetAudioRoute()
+        do {
+            try await interpreter.start(sourceLanguage: interpreterSource)
+        } catch {
+            interpreterError = error.localizedDescription
+        }
+    }
+
+    func setInterpreterSource(_ language: InterpreterLanguage) {
+        if language == interpreterTarget {
+            interpreterTarget = interpreterSource
+        }
+        interpreterSource = language
+        restartInterpreterIfRunning()
+    }
+
+    func setInterpreterTarget(_ language: InterpreterLanguage) {
+        if language == interpreterSource {
+            interpreterSource = interpreterTarget
+        }
+        interpreterTarget = language
+        restartInterpreterIfRunning()
+    }
+
+    func applyInterpreterPair(source: InterpreterLanguage, target: InterpreterLanguage) {
+        guard source != target else { return }
+        interpreterSource = source
+        interpreterTarget = target
+        restartInterpreterIfRunning()
+    }
+
+    func swapInterpreterLanguages() {
+        let oldSource = interpreterSource
+        interpreterSource = interpreterTarget
+        interpreterTarget = oldSource
+        restartInterpreterIfRunning()
+    }
+
+    func toggleInterpreterMute() {
+        interpreterMuted.toggle()
+        if interpreterMuted {
+            interpreter.stopSpeaking()
+        }
+    }
+
+    func toggleInterpreterMicMode() {
+        interpreter.usePhoneMicWithGlassesA2DP.toggle()
+        restartInterpreterIfRunning()
+    }
+
+    func clearInterpreterSegments() {
+        interpreter.stopSpeaking()
+        interpreterSegments.removeAll()
+        interpreterError = nil
+        interpreterSaveNotice = nil
+    }
+
+    func replayInterpreterSegment(_ segment: InterpreterSegment) {
+        guard let text = segment.translatedText, !text.isEmpty else { return }
+        interpreter.replaySingle(text, language: segment.targetLanguage)
+    }
+
+    func saveInterpreterToVoiceHistory() {
+        let completed = interpreterSegments.filter {
+            !($0.translatedText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        }
+        guard !completed.isEmpty else { return }
+
+        var turns: [BWGeminiChatTurn] = []
+        let header = "同聲傳譯（\(interpreterSource.shortName) → \(interpreterTarget.shortName)）共 \(completed.count) 句"
+        let sourceBlock = completed.map { "[\($0.sourceLanguage.shortName)] \($0.sourceText)" }.joined(separator: "\n")
+        let targetBlock = completed.compactMap { seg -> String? in
+            guard let t = seg.translatedText else { return nil }
+            return "[\(seg.targetLanguage.shortName)] \(t)"
+        }.joined(separator: "\n")
+
+        turns.append(BWGeminiChatTurn(role: .user, text: "\(header)\n\n\(sourceBlock)"))
+        turns.append(BWGeminiChatTurn(role: .model, text: targetBlock))
+        _ = mediaStore.appendVoiceTurns(turns, sessionID: nil)
+        interpreterSaveNotice = "已存入「Gemini → 語音紀錄」（\(completed.count) 句）"
+    }
+
+    private func restartInterpreterIfRunning() {
+        guard interpreter.isRunning else { return }
+        Task { @MainActor [weak self] in
+            await self?.startInterpreter()
+        }
+    }
+
+    private func handleCommittedInterpreterSentence(_ spoken: String) async {
+        let trimmed = spoken.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        let srcLang = interpreterSource
+        let tgtLang = interpreterTarget
+        let segment = InterpreterSegment(
+            sourceLanguage: srcLang,
+            targetLanguage: tgtLang,
+            sourceText: trimmed,
+            translatedText: nil,
+            isTranslating: true
+        )
+        interpreterSegments.append(segment)
+
+        // Provide up to 3 recent translated pairs in the same direction for natural continuity.
+        let recentContext: [(source: String, translated: String)] = Array(
+            interpreterSegments
+                .dropLast()
+                .filter { $0.sourceLanguage == srcLang && $0.targetLanguage == tgtLang }
+                .compactMap { item in
+                    guard let translated = item.translatedText, !translated.isEmpty else { return nil }
+                    return (source: item.sourceText, translated: translated)
+                }
+                .suffix(3)
+        )
+
+        do {
+            let client = try makeFastTranslationClient()
+            let translated = try await client.translateSegment(
+                text: trimmed,
+                sourceLanguageName: srcLang.geminiName,
+                targetLanguageName: tgtLang.geminiName,
+                recentContext: recentContext
+            )
+            if let idx = interpreterSegments.firstIndex(where: { $0.id == segment.id }) {
+                interpreterSegments[idx].translatedText = translated
+                interpreterSegments[idx].isTranslating = false
+            }
+            interpreterError = nil
+            if !interpreterMuted, showInterpreter {
+                interpreter.enqueueSpeak(translated, language: tgtLang)
+            }
+        } catch {
+            if let idx = interpreterSegments.firstIndex(where: { $0.id == segment.id }) {
+                interpreterSegments[idx].isTranslating = false
+                interpreterSegments[idx].translatedText = "（翻譯失敗）"
+            }
+            interpreterError = friendlyGeminiError(error)
+        }
+    }
+
+    private func makeFastTranslationClient() throws -> BWGeminiClient {
+        guard let apiKey = KeychainStore.read(
+            service: KeychainSecretKey.geminiService,
+            account: KeychainSecretKey.geminiAccount
+        ) else {
+            throw BWGeminiError.missingAPIKey
+        }
+        let config = BWGeminiConfiguration(
+            apiKey: apiKey,
+            model: "gemini-3.5-flash-lite",
+            systemInstruction: "",
+            enableGoogleSearch: false
+        )
+        return BWGeminiClient(configuration: config)
     }
 
     private func makeGeminiClient() throws -> BWGeminiClient {

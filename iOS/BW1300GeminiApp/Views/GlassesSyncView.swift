@@ -376,6 +376,42 @@ private struct GlassesSyncDashboard: View {
             .disabled(vm.isCapturingBLEPhoto)
 
             Button {
+                vm.openInterpreter()
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "captions.bubble.fill")
+                        .font(.title2)
+                        .foregroundStyle(.white)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("同聲傳譯（英／韓／日 ⇄ 繁中）")
+                            .font(.headline)
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                        Text("即時雙語字幕・手機收音＋眼鏡耳機聽翻譯")
+                            .font(.caption2)
+                            .foregroundStyle(.white.opacity(0.88))
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption.bold())
+                        .foregroundStyle(.white.opacity(0.8))
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .background(
+                    LinearGradient(
+                        colors: [Color(red: 0.88, green: 0.56, blue: 0.12), Color(red: 0.72, green: 0.44, blue: 0.08)],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    ),
+                    in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                )
+            }
+            .buttonStyle(.plain)
+
+            Button {
                 vm.showQuickCamera = true
             } label: {
                 HStack(spacing: 8) {
