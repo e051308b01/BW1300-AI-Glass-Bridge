@@ -2243,11 +2243,9 @@ final class BridgeViewModel: ObservableObject {
         defer { isCapturingBLEPhoto = false }
 
         do {
-            if !ble.isConnected {
-                try await ble.connectAndWait(namePrefix: bleDevicePrefix, timeout: 10)
-            }
-            let jpegData = try await ble.capturePhotoViaBLE(timeout: 22)
-            await captureExplorerPhotoPin(jpegData, sourceLabel: "眼鏡")
+            let rawJPEG = try await ble.capturePhotoOverBLE(devicePrefix: bleDevicePrefix, highQuality: true)
+            let enhancedJPEG = BLEImageEnhancer.enhanceIfLowResolution(rawJPEG)
+            await captureExplorerPhotoPin(enhancedJPEG, sourceLabel: "眼鏡")
         } catch {
             explorer.statusMessage = error.localizedDescription
             viveeMood = .normal
