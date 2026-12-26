@@ -1193,16 +1193,17 @@ final class BridgeViewModel: ObservableObject {
         let lines = viveeState.persona.petHeadLines
         let line = lines[viveeHeartBurstID % max(1, lines.count)]
         viveeBubble = line
-        let nextMood: VIVEEMood = (viveeState.persona == .tsundereCat || viveeHeartBurstID % 3 == 0) ? .shy : .happy
-        setVIVEETemporaryMood(nextMood, durationSeconds: 2.8)
+        let tapMoods: [VIVEEMood] = [.happy, .love, .wink, .shy, .curious]
+        let nextMood = tapMoods[viveeHeartBurstID % tapMoods.count]
+        setVIVEETemporaryMood(nextMood, durationSeconds: 2.4)
     }
 
     func makeVIVEEDizzy() {
         viveeError = nil
         let generator = UINotificationFeedbackGenerator()
         generator.notificationOccurred(.warning)
-        viveeBubble = "嗚哇～頭好暈，別一直晃我啦！"
-        setVIVEETemporaryMood(.dizzy, durationSeconds: 2.6)
+        viveeBubble = "嗚哇～頭好暈，別轉這麼快啦！"
+        setVIVEETemporaryMood(.dizzy, durationSeconds: 2.4)
     }
 
     func rollVIVEEBlindBox() {
@@ -1276,13 +1277,10 @@ final class BridgeViewModel: ObservableObject {
         let learnedNewMemory = extractAndStoreVIVEEMemory(from: trimmed)
 
         do {
-            let client = try makeVIVEEClient()
-            let promptForAI = learnedNewMemory
-                ? "\(trimmed)\n（系統提示：你剛剛記住了主人這件新喜好，可以在回答裡自然提到你記下來了。）"
-                : trimmed
+            let client = try makeVIVEEClient(includeMemories: true)
             let reply = try await client.ask(
                 imageData: nil,
-                question: promptForAI,
+                question: trimmed,
                 history: viveeChatHistory
             )
             let newTurns = [
@@ -1292,7 +1290,7 @@ final class BridgeViewModel: ObservableObject {
             viveeChatHistory.append(contentsOf: newTurns)
             _ = mediaStore.appendVoiceTurns(newTurns, sessionID: nil)
 
-            viveeState.affinity += learnedNewMemory ? 3 : 1
+            viveeState.affinity += learnedNewMemory ? 2 : 1
             if learnedNewMemory {
                 viveeHeartBurstID += 1
             }
@@ -1319,7 +1317,7 @@ final class BridgeViewModel: ObservableObject {
         viveeError = nil
         viveeMoodResetTask?.cancel()
         viveeMood = .listen
-        viveeBubble = "讓我透過你的 BW1300 眼鏡看看眼前…"
+        viveeBubble = "讓我透過眼鏡看看眼前…"
         defer {
             isVIVEETalking = false
             isCapturingBLEPhoto = false
@@ -1333,14 +1331,15 @@ final class BridgeViewModel: ObservableObject {
             await autoSaveToPhotosIfEnabled(record: record, data: enhancedJPEG)
 
             viveeMood = .think
-            viveeBubble = "收到畫面了，讓我仔細看看…"
+            viveeBubble = "收到畫面了，讓我看看…"
 
-            let client = try makeVIVEEClient()
-            let question = "主人剛剛透過智慧眼鏡讓你看眼前的畫面。請完全用你目前的個性語氣，用 1 到 3 句簡短自然、帶點互動感的繁體中文口語對主人說說你看到什麼或給出反應。"
+            // Deliberately do NOT inject personal habits/memories into vision analysis so replies stay 100% focused on the scene.
+            let client = try makeVIVEEClient(includeMemories: false)
+            let question = "看看這張透過智慧眼鏡拍到的眼前畫面，單純針對畫面裡實際看到的東西，用你目前的語氣，用 1 到 3 句簡短自然的繁體中文口語分享你看到什麼；不要稱呼「主人」，也不要硬扯不相關的個人習慣。"
             let reply = try await client.ask(
                 imageData: enhancedJPEG,
                 question: question,
-                history: viveeChatHistory.suffix(4).map { $0 }
+                history: []
             )
 
             mediaStore.appendChatTurns(
@@ -1393,7 +1392,7 @@ final class BridgeViewModel: ObservableObject {
         }
     }
 
-    private func makeVIVEEClient() throws -> BWGeminiClient {
+    private func makeVIVEEClient(includeMemories: Bool = false) throws -> BWGeminiClient {
         guard let apiKey = KeychainStore.read(
             service: KeychainSecretKey.geminiService,
             account: KeychainSecretKey.geminiAccount
@@ -1404,13 +1403,15 @@ final class BridgeViewModel: ObservableObject {
         let persona = viveeState.persona
         var instruction = """
         \(persona.systemPrompt)
-        你現在與主人的親密度是 \(viveeState.affinity)（Lv.\(viveeState.level) \(viveeState.levelTitle)）。
-        若收到眼鏡藍牙低解析度預覽圖，請盡力從輪廓、顏色與場景判別並自然回應，不要動不動拒絕回答。
-        回答請保持簡短有溫度（約 1～3 句話），適合用眼鏡耳機直接聽。
+        重要守則：
+        1. 絕對不要稱呼對方為「主人」，一律自然稱呼「你」。
+        2. 直接針對當下的問題或眼前的畫面回應，千萬不要硬把對方的生活習慣、喜好或記憶套到不相關的話題上。
+        3. 若收到眼鏡藍牙低解析度預覽圖，請盡力從輪廓、顏色與場景判別並自然回應，不要動不動拒絕回答。
+        4. 回答保持簡短口語（約 1～3 句話），適合用眼鏡耳機直接聽。
         """
-        if !viveeState.memories.isEmpty {
-            let memList = viveeState.memories.prefix(12).map { "• \($0)" }.joined(separator: "\n")
-            instruction += "\n\n你記得關於主人的事（適時自然帶入，不必每句硬提）：\n\(memList)"
+        if includeMemories, !viveeState.memories.isEmpty {
+            let memList = viveeState.memories.prefix(10).map { "• \($0)" }.joined(separator: "\n")
+            instruction += "\n\n（備忘參考：僅在對方主動問起或高度相關時才可參考，平常聊天絕不要主動硬提或套用）\n\(memList)"
         }
 
         let config = BWGeminiConfiguration(
