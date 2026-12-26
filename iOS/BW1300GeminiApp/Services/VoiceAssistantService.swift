@@ -1084,6 +1084,7 @@ final class GeminiLiveVoiceEngine: ObservableObject {
     private var activeModel = GeminiLiveVoiceEngine.defaultModel
     private var activeSystemPrompt = ""
     private var activePreferCellular = false
+    private var activeEnableGoogleSearch = true
 
     init() {
         let saved = UserDefaults.standard.string(forKey: "bw1300.ios.liveVoicePreset")
@@ -1112,7 +1113,8 @@ final class GeminiLiveVoiceEngine: ObservableObject {
         apiKey: String,
         model: String = GeminiLiveVoiceEngine.defaultModel,
         systemPrompt: String,
-        preferCellular: Bool
+        preferCellular: Bool,
+        enableGoogleSearch: Bool = true
     ) async {
         guard !isConnecting, !isConnected else { return }
 
@@ -1140,6 +1142,7 @@ final class GeminiLiveVoiceEngine: ObservableObject {
             : model.trimmingCharacters(in: .whitespacesAndNewlines)
         activeSystemPrompt = systemPrompt
         activePreferCellular = preferCellular
+        activeEnableGoogleSearch = enableGoogleSearch
         reconnectAttempts = 0
 
         await openConnection(resumingWith: resumptionHandle, forceStandardSession: false)
@@ -1182,7 +1185,7 @@ final class GeminiLiveVoiceEngine: ObservableObject {
             micLevel = 0
             statusText = "麥克風已靜音（閒置逾 2 分鐘將自動斷線）"
         } else {
-            statusText = "已連線・直接開口說話（可隨時打斷）"
+            statusText = activeEnableGoogleSearch ? "已連線・Google 搜尋已開啟" : "已連線・可直接說話"
         }
     }
 
@@ -1412,33 +1415,36 @@ final class GeminiLiveVoiceEngine: ObservableObject {
             resumptionDict["handle"] = handle
         }
 
-        let setup: [String: Any] = [
-            "setup": [
-                "model": modelPath,
-                "generationConfig": [
-                    "responseModalities": ["AUDIO"],
-                    "speechConfig": [
-                        "voiceConfig": [
-                            "prebuiltVoiceConfig": [
-                                "voiceName": selectedVoice.rawValue
-                            ]
+        var setupBody: [String: Any] = [
+            "model": modelPath,
+            "generationConfig": [
+                "responseModalities": ["AUDIO"],
+                "speechConfig": [
+                    "voiceConfig": [
+                        "prebuiltVoiceConfig": [
+                            "voiceName": selectedVoice.rawValue
                         ]
                     ]
-                ],
-                "inputAudioTranscription": [String: Any](),
-                "outputAudioTranscription": [String: Any](),
-                "contextWindowCompression": [
-                    "slidingWindow": [String: Any]()
-                ],
-                "sessionResumption": resumptionDict,
-                "systemInstruction": [
-                    "parts": [
-                        ["text": activeSystemPrompt]
-                    ]
+                ]
+            ],
+            "inputAudioTranscription": [String: Any](),
+            "outputAudioTranscription": [String: Any](),
+            "contextWindowCompression": [
+                "slidingWindow": [String: Any]()
+            ],
+            "sessionResumption": resumptionDict,
+            "systemInstruction": [
+                "parts": [
+                    ["text": activeSystemPrompt]
                 ]
             ]
         ]
-        sendJSON(setup)
+        if activeEnableGoogleSearch {
+            setupBody["tools"] = [
+                ["googleSearch": [String: Any]()]
+            ]
+        }
+        sendJSON(["setup": setupBody])
     }
 
     private func receiveNextNWMessage(on conn: NWConnection, sid: Int) {
@@ -1498,7 +1504,7 @@ final class GeminiLiveVoiceEngine: ObservableObject {
                 try startAudioEngineGraph()
                 resampler.setMuted(isMicMuted)
                 resampler.setSendingEnabled(true)
-                statusText = "已連線・直接開口說話（可隨時打斷）"
+                statusText = activeEnableGoogleSearch ? "已連線・Google 搜尋已開啟" : "已連線・可直接說話"
             } catch {
                 // Retry once with speaker-only `.voiceChat` if Bluetooth route failed (`1852797029`).
                 Task { @MainActor [weak self] in

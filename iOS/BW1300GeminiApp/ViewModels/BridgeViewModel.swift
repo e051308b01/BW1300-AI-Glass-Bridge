@@ -673,9 +673,13 @@ final class BridgeViewModel: ObservableObject {
         voice.resetAudioRoute()
 
         let onGlassesSubnet = isOnGlassesWiFi && (BWNovatekClient.localWiFiIPv4Address()?.hasPrefix("192.168.1.") == true)
+        let searchRule = enableGoogleSearch
+            ? "你具備即時 Google 搜尋工具，當使用者詢問最新展覽、新聞、天氣、價格、營業時間或任何即時資訊時，請直接呼叫 Google 搜尋查詢最新結果後自然回答。"
+            : ""
         let systemPrompt = """
         你是一位透過智慧眼鏡或耳機與使用者即時對話的 AI 語音夥伴。
         請一律使用自然、口語、親切的台灣繁體中文回答（若使用者改講其他語言，則配合該語言回答）。
+        \(searchRule)
         回答請簡短流暢、像真人聊天一樣，不要唸出 Markdown 符號、星號或條列編號，重點控制在 2 到 4 句內，方便隨時互動與打斷。
         """
 
@@ -683,7 +687,8 @@ final class BridgeViewModel: ObservableObject {
             apiKey: apiKey,
             model: GeminiLiveVoiceEngine.defaultModel,
             systemPrompt: systemPrompt,
-            preferCellular: onGlassesSubnet
+            preferCellular: onGlassesSubnet,
+            enableGoogleSearch: enableGoogleSearch
         )
     }
 
