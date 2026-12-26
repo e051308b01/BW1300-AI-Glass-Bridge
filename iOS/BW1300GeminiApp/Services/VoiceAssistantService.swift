@@ -1195,6 +1195,25 @@ private final class LiveTransportBox {
         sendJSON(payload, task: task, conn: conn)
     }
 
+    func sendVideoJPEG(_ jpegData: Data) {
+        lock.lock()
+        let allowed = readyToSendAudio
+        let task = wsTask
+        let conn = nwConnection
+        lock.unlock()
+        guard allowed, !jpegData.isEmpty, (task != nil || conn != nil) else { return }
+
+        let payload: [String: Any] = [
+            "realtimeInput": [
+                "video": [
+                    "mimeType": "image/jpeg",
+                    "data": jpegData.base64EncodedString()
+                ]
+            ]
+        ]
+        sendJSON(payload, task: task, conn: conn)
+    }
+
     func sendJSONObject(_ object: [String: Any]) {
         lock.lock()
         let task = wsTask
@@ -1450,6 +1469,13 @@ final class GeminiLiveVoiceEngine: ObservableObject {
         ]
         wsQueue.async { [transportBox] in
             transportBox.sendJSONObject(payload)
+        }
+    }
+
+    func sendVideoFrameJPEG(_ jpegData: Data) {
+        guard isConnected, setupCompleted, !jpegData.isEmpty else { return }
+        wsQueue.async { [transportBox] in
+            transportBox.sendVideoJPEG(jpegData)
         }
     }
 

@@ -219,23 +219,21 @@ private struct GlassesSyncDashboard: View {
 
     private var primaryActionsGrid: some View {
         VStack(spacing: 12) {
-            // Top Hero Card: First-Person Live Preview + 4G Simultaneous AI
-            Button {
-                vm.showRTSPLivePreview = true
-            } label: {
-                HStack(spacing: 15) {
+            // Top Hero Card: Dual-Camera Live Preview (BW1300 Glasses + iPhone Camera)
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 14) {
                     ZStack {
                         RoundedRectangle(cornerRadius: 16, style: .continuous)
                             .fill(Color.red.opacity(0.14))
-                            .frame(width: 56, height: 56)
+                            .frame(width: 52, height: 52)
                         Image(systemName: "video.fill")
                             .font(.title2.weight(.semibold))
                             .foregroundStyle(.red)
                     }
 
-                    VStack(alignment: .leading, spacing: 5) {
+                    VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 8) {
-                            Text("眼鏡即時預覽")
+                            Text("即時視覺預覽")
                                 .font(.title3.weight(.bold))
                                 .foregroundStyle(.primary)
                             Text(vm.selectedVisionMode.shortTitle)
@@ -245,22 +243,67 @@ private struct GlassesSyncDashboard: View {
                                 .padding(.vertical, 3)
                                 .background(Color.red.opacity(0.12), in: Capsule())
                         }
-                        Text("第一人稱即時畫面 · 4G 同步問 AI 與語音互動")
-                            .font(.subheadline)
+                        Text("5 大 AI 視覺模式 · 眼鏡與 iPhone 鏡頭自由切換")
+                            .font(.footnote)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
 
-                    Spacer(minLength: 4)
-
-                    Image(systemName: "chevron.right")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.tertiary)
+                    Spacer(minLength: 0)
                 }
-                .padding(18)
-                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+
+                HStack(spacing: 10) {
+                    Button {
+                        vm.openLivePreview(usePhoneCamera: false)
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "eyeglasses")
+                                .font(.subheadline.weight(.bold))
+                            Text("眼鏡預覽")
+                                .font(.subheadline.weight(.bold))
+                        }
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 11)
+                        .background(Color.red, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        vm.openLivePreview(usePhoneCamera: true)
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "iphone")
+                                .font(.subheadline.weight(.bold))
+                            Text("iPhone 預覽")
+                                .font(.subheadline.weight(.bold))
+                        }
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 11)
+                        .background(Color.blue, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        vm.showQuickCamera = true
+                    } label: {
+                        VStack(spacing: 2) {
+                            Image(systemName: "camera.fill")
+                                .font(.subheadline.weight(.bold))
+                            Text("快拍")
+                                .font(.caption2.weight(.bold))
+                        }
+                        .foregroundStyle(.primary)
+                        .frame(width: 62)
+                        .padding(.vertical, 6)
+                        .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
             }
-            .buttonStyle(.plain)
+            .padding(16)
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
 
             // Row 1: BLE Look Through Glasses + Pure Voice Chat
             HStack(spacing: 12) {

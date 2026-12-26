@@ -24,6 +24,7 @@ final class BridgeViewModel: ObservableObject {
     let ble = GlassesBLEManager.shared
     let wifi = GlassesWiFiManager()
     let rtspEngine = GlassesRTSPLiveEngine()
+    let phoneCamera = PhoneLiveCameraEngine()
     let mediaStore = LocalMediaStore()
     let voice = VoiceAssistantService()
     let liveVoice = GeminiLiveVoiceEngine()
@@ -106,6 +107,7 @@ final class BridgeViewModel: ObservableObject {
 
     // Experimental direct glasses live-view / remote shutter / BLE AA15 direct photo
     @Published var showRTSPLivePreview = false
+    @Published var livePreviewUsePhoneCamera = false
     @Published var rtspSnapshotFeedback: String?
     @Published var isLiveRTSPAsking = false
     @Published var liveRTSPLastQuestion: String?
@@ -719,8 +721,9 @@ final class BridgeViewModel: ObservableObject {
             ? "你具備即時 Google 搜尋工具，當使用者詢問最新展覽、新聞、天氣、價格、營業時間或任何即時資訊時，請直接呼叫 Google 搜尋查詢最新結果後自然回答。"
             : ""
         let systemPrompt = """
-        你是一位透過智慧眼鏡或耳機與使用者即時對話的 AI 語音夥伴。
+        你是一位透過智慧眼鏡、耳機或手機與使用者即時對話的 AI 語音與視覺夥伴。
         請一律使用自然、口語、親切的台灣繁體中文回答（若使用者改講其他語言，則配合該語言回答）。
+        若使用者開啟相機畫面，你會即時看到眼前的影像，請直接針對畫面中的物體、文字或場景自然互動，不用要求對方重新拍照。
         \(searchRule)
         回答請簡短流暢、像真人聊天一樣，不要唸出 Markdown 符號、星號或條列編號，重點控制在 2 到 4 句內，方便隨時互動與打斷。
         """
@@ -992,8 +995,20 @@ final class BridgeViewModel: ObservableObject {
         }
     }
 
-    /// Toggles Proactive AI Topic mode during Live Preview: every ~14s (when idle and not speaking),
-    /// AI looks at the live glasses scene over 4G/5G and proactively sparks a fresh topic or question!
+    func openLivePreview(usePhoneCamera: Bool) {
+        if liveVoice.isConnected || liveVoice.isConnecting {
+            liveVoice.disconnect(userInitiated: false, clearHistoryHandle: false)
+        }
+        livePreviewUsePhoneCamera = usePhoneCamera
+        showRTSPLivePreview = true
+    }
+
+    private var hasActiveLivePreviewFrame: Bool {
+        livePreviewUsePhoneCamera ? phoneCamera.hasReceivedFrame : rtspEngine.hasReceivedFrame
+    }
+
+    /// Toggles Proactive AI Topic mode during Live Preview (works for BOTH BW1300 glasses & iPhone camera!):
+    /// every ~14s (when idle and not speaking), AI looks at the live scene and proactively sparks a fresh topic!
     func toggleLiveRTSPProactiveChat(rotationDegrees: Int = 270) {
         if isLiveRTSPProactiveEnabled {
             stopLiveRTSPProactiveChat()
@@ -1005,7 +1020,7 @@ final class BridgeViewModel: ObservableObject {
             guard let self else { return }
             // Spark an immediate proactive topic when first toggled ON
             if self.showRTSPLivePreview,
-               self.rtspEngine.hasReceivedFrame,
+               self.hasActiveLivePreviewFrame,
                !self.isLiveRTSPAsking,
                !self.voice.isListening,
                !self.voice.isSpeaking {
@@ -1017,7 +1032,7 @@ final class BridgeViewModel: ObservableObject {
             while !Task.isCancelled && self.isLiveRTSPProactiveEnabled && self.showRTSPLivePreview {
                 try? await Task.sleep(nanoseconds: 14_000_000_000)
                 guard !Task.isCancelled, self.isLiveRTSPProactiveEnabled, self.showRTSPLivePreview else { break }
-                guard self.rtspEngine.hasReceivedFrame,
+                guard self.hasActiveLivePreviewFrame,
                       !self.isLiveRTSPAsking,
                       !self.voice.isListening,
                       !self.voice.isSpeaking else {
@@ -1037,14 +1052,15 @@ final class BridgeViewModel: ObservableObject {
         liveRTSPProactiveTask = nil
     }
 
-    /// Stage 3 (Dual-Path Live AI): Captures the current upright RTSP frame OFF the main thread WITHOUT stopping
-    /// glasses Wi-Fi, sends it to Gemini strictly over iPhone 4G/5G cellular (`requiredInterfaceType = .cellular`),
-    /// and speaks the vivid Vision-Mode reply directly into the glasses earphones!
+    /// Stage 3 (Dual-Source Live AI): Captures the current upright frame from EITHER BW1300 RTSP or iPhone camera
+    /// OFF the main thread, sends it to Gemini (4G/5G cellular when on glasses Wi-Fi, standard Wi-Fi/5G for iPhone camera),
+    /// and speaks the vivid Vision-Mode reply directly into the active earphones!
     func askLiveRTSPWithGemini(question: String? = nil, rotationDegrees: Int = 270) async {
         guard !isLiveRTSPAsking else { return }
 
         let cleanedQ = question?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let prompt = cleanedQ.isEmpty ? selectedVisionMode.defaultLivePrompt : cleanedQ
+        let usingPhoneCam = livePreviewUsePhoneCamera
 
         isLiveRTSPAsking = true
         liveRTSPLastError = nil
@@ -1055,18 +1071,27 @@ final class BridgeViewModel: ObservableObject {
         let generator = UIImpactFeedbackGenerator(style: .light)
         generator.impactOccurred()
 
-        let frame = await rtspEngine.captureCurrentFrameJPEGAsync(rotationDegrees: rotationDegrees)
+        let frame: Data?
+        if usingPhoneCam {
+            frame = await phoneCamera.captureCurrentFrameJPEGAsync()
+        } else {
+            frame = await rtspEngine.captureCurrentFrameJPEGAsync(rotationDegrees: rotationDegrees)
+        }
         guard generation == rtspQuestionGeneration, !Task.isCancelled else { return }
         guard let jpeg = frame, jpeg.count > 1024 else {
             liveRTSPLastError = "尚未收到完整即時畫面，請稍候 1 秒再問。"
             return
         }
 
+        let needCellular = usingPhoneCam
+            ? (isOnGlassesWiFi && (BWNovatekClient.localWiFiIPv4Address()?.hasPrefix("192.168.1.") == true))
+            : true
+
         do {
             let client = try makeGeminiClient(
-                preferCellular: true,
+                preferCellular: needCellular,
                 visionMode: selectedVisionMode,
-                forceDisableGoogleSearch: true
+                forceDisableGoogleSearch: !usingPhoneCam
             )
             let reply = try await client.ask(
                 imageData: jpeg,
@@ -1083,7 +1108,7 @@ final class BridgeViewModel: ObservableObject {
                 liveRTSPChatHistory = Array(liveRTSPChatHistory.suffix(8))
             }
             liveRTSPLastReply = reply
-            liveRTSPTransportBadge = "4G/5G 同步"
+            liveRTSPTransportBadge = usingPhoneCam ? "iPhone 相機" : "4G/5G 同步"
 
             if selectedVisionMode == .playfulDebate {
                 viveeState.affinity += 1
@@ -1099,9 +1124,8 @@ final class BridgeViewModel: ObservableObject {
         }
     }
 
-    /// Toggles on-device offline speech recognition using iPhone mic + glasses A2DP earphones
-    /// (avoiding Bluetooth HFP call mode so BW1300 Wi-Fi/camera never freezes!),
-    /// then automatically sends the spoken question + live glasses frame to Gemini over 4G/5G!
+    /// Toggles on-device offline speech recognition using iPhone mic + active A2DP earphones,
+    /// then automatically sends the spoken question + live frame (glasses or iPhone camera) to Gemini!
     func toggleLiveRTSPVoiceQuestion(rotationDegrees: Int = 270) async {
         if voice.isListening {
             let spoken = voice.stopListening()
@@ -1143,10 +1167,16 @@ final class BridgeViewModel: ObservableObject {
         liveRTSPTransportBadge = nil
     }
 
-    /// Stage 2: Instant hardware-decoded HD JPEG snapshot from the live RTSP stream.
+    /// Instant HD JPEG snapshot from either the BW1300 RTSP stream or the iPhone live camera.
     func captureRTSPFrame(saveToPhotos: Bool, openInGemini: Bool, rotationDegrees: Int = 270) async {
-        guard let jpeg = await rtspEngine.captureCurrentFrameJPEGAsync(rotationDegrees: rotationDegrees),
-              jpeg.count > 1024 else {
+        let usingPhoneCam = livePreviewUsePhoneCamera
+        let frame: Data?
+        if usingPhoneCam {
+            frame = await phoneCamera.captureCurrentFrameJPEGAsync()
+        } else {
+            frame = await rtspEngine.captureCurrentFrameJPEGAsync(rotationDegrees: rotationDegrees)
+        }
+        guard let jpeg = frame, jpeg.count > 1024 else {
             rtspSnapshotFeedback = "尚未收到完整畫面，請稍候 1 秒再截圖。"
             return
         }
@@ -1155,13 +1185,19 @@ final class BridgeViewModel: ObservableObject {
         generator.impactOccurred()
 
         do {
-            let name = "GlassesLive_\(Int(Date().timeIntervalSince1970)).jpg"
+            let prefix = usingPhoneCam ? "PhoneLive" : "GlassesLive"
+            let name = "\(prefix)_\(Int(Date().timeIntervalSince1970)).jpg"
             let record = try mediaStore.saveImportedPhoto(name: name, data: jpeg)
             if saveToPhotos || autoSaveToPhotosLibrary {
                 await saveRecordToPhotosLibrary(record.id)
             }
             if openInGemini {
-                stopRTSPLiveStream(alsoStopHotspot: true)
+                if usingPhoneCam {
+                    phoneCamera.stop()
+                    stopLiveRTSPProactiveChat()
+                } else {
+                    stopRTSPLiveStream(alsoStopHotspot: true)
+                }
                 showRTSPLivePreview = false
                 openRecordInGemini(record.id)
                 pipelineStatus = "已擷取眼鏡高清即時畫面！連回網路後即可直接問 Gemini。"

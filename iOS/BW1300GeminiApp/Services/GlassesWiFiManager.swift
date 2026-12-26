@@ -1237,3 +1237,224 @@ final class GlassesRTSPLiveEngine: ObservableObject, @unchecked Sendable {
     }
 }
 
+// MARK: - iPhone Live Camera Engine (Shared by Gemini Live Video + Dual-Source Live Viewfinder)
+
+final class PhoneLiveCameraEngine: NSObject, ObservableObject, AVCaptureVideoDataOutputSampleBufferDelegate {
+    @Published private(set) var isRunning = false
+    @Published private(set) var hasReceivedFrame = false
+    @Published private(set) var isFrontCamera = false
+    @Published private(set) var errorMessage: String?
+
+    let session = AVCaptureSession()
+
+    private let sessionQueue = DispatchQueue(label: "bw1300.phone.camera.session", qos: .userInitiated)
+    private let videoQueue = DispatchQueue(label: "bw1300.phone.camera.video", qos: .userInitiated)
+    private let frameLock = NSLock()
+    private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+
+    private var videoOutput = AVCaptureVideoDataOutput()
+    private var currentPosition: AVCaptureDevice.Position = .back
+    private var latestJPEGData: Data?
+    private var liveFrameCallback: ((Data) -> Void)?
+    private var lastEncodedAt: TimeInterval = 0
+    private var lastLiveEmittedAt: TimeInterval = 0
+    private var didPublishFirstFrame = false
+
+    func setLiveFrameHandler(_ handler: ((Data) -> Void)?) {
+        frameLock.lock()
+        liveFrameCallback = handler
+        lastLiveEmittedAt = 0
+        frameLock.unlock()
+    }
+
+    func start(front: Bool? = nil) {
+        let targetPosition: AVCaptureDevice.Position = {
+            if let front { return front ? .front : .back }
+            return currentPosition
+        }()
+
+        let status = AVCaptureDevice.authorizationStatus(for: .video)
+        switch status {
+        case .authorized:
+            startSessionOnQueue(position: targetPosition)
+        case .notDetermined:
+            AVCaptureDevice.requestAccess(for: .video) { [weak self] granted in
+                guard let self else { return }
+                if granted {
+                    self.startSessionOnQueue(position: targetPosition)
+                } else {
+                    DispatchQueue.main.async {
+                        self.errorMessage = "尚未授權相機權限，請至 iOS「設定」開啟。"
+                        self.isRunning = false
+                    }
+                }
+            }
+        default:
+            DispatchQueue.main.async {
+                self.errorMessage = "尚未授權相機權限，請至 iOS「設定」開啟。"
+                self.isRunning = false
+            }
+        }
+    }
+
+    func stop() {
+        frameLock.lock()
+        liveFrameCallback = nil
+        latestJPEGData = nil
+        didPublishFirstFrame = false
+        frameLock.unlock()
+
+        sessionQueue.async { [weak self] in
+            guard let self else { return }
+            if self.session.isRunning {
+                self.session.stopRunning()
+            }
+            DispatchQueue.main.async {
+                self.isRunning = false
+                self.hasReceivedFrame = false
+            }
+        }
+    }
+
+    func flipCamera() {
+        let nextPosition: AVCaptureDevice.Position = (currentPosition == .back) ? .front : .back
+        startSessionOnQueue(position: nextPosition)
+    }
+
+    func captureCurrentFrameJPEGAsync() async -> Data? {
+        for _ in 0..<10 {
+            frameLock.lock()
+            let data = latestJPEGData
+            frameLock.unlock()
+            if let data, data.count > 1024 {
+                return data
+            }
+            try? await Task.sleep(nanoseconds: 80_000_000)
+        }
+        return nil
+    }
+
+    private func startSessionOnQueue(position: AVCaptureDevice.Position) {
+        sessionQueue.async { [weak self] in
+            guard let self else { return }
+            self.session.beginConfiguration()
+            self.session.sessionPreset = .hd1280x720
+
+            for input in self.session.inputs {
+                self.session.removeInput(input)
+            }
+
+            guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: position)
+                    ?? AVCaptureDevice.default(for: .video) else {
+                self.session.commitConfiguration()
+                DispatchQueue.main.async {
+                    self.errorMessage = "找不到可用的 iPhone 相機鏡頭。"
+                    self.isRunning = false
+                }
+                return
+            }
+
+            do {
+                let input = try AVCaptureDeviceInput(device: device)
+                if self.session.canAddInput(input) {
+                    self.session.addInput(input)
+                }
+            } catch {
+                self.session.commitConfiguration()
+                DispatchQueue.main.async {
+                    self.errorMessage = "無法啟動 iPhone 相機：\(error.localizedDescription)"
+                    self.isRunning = false
+                }
+                return
+            }
+
+            if !self.session.outputs.contains(self.videoOutput) {
+                self.videoOutput.videoSettings = [
+                    kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+                ]
+                self.videoOutput.alwaysDiscardsLateVideoFrames = true
+                self.videoOutput.setSampleBufferDelegate(self, queue: self.videoQueue)
+                if self.session.canAddOutput(self.videoOutput) {
+                    self.session.addOutput(self.videoOutput)
+                }
+            }
+
+            if let conn = self.videoOutput.connection(with: .video) {
+                if conn.isVideoRotationAngleSupported(90) {
+                    conn.videoRotationAngle = 90
+                }
+                if conn.isVideoMirroringSupported {
+                    conn.isVideoMirrored = (position == .front)
+                }
+            }
+
+            self.session.commitConfiguration()
+            self.currentPosition = position
+
+            if !self.session.isRunning {
+                self.session.startRunning()
+            }
+
+            DispatchQueue.main.async {
+                self.isFrontCamera = (position == .front)
+                self.isRunning = self.session.isRunning
+                self.errorMessage = nil
+            }
+        }
+    }
+
+    func captureOutput(
+        _ output: AVCaptureOutput,
+        didOutput sampleBuffer: CMSampleBuffer,
+        from connection: AVCaptureConnection
+    ) {
+        let now = Date().timeIntervalSinceReferenceDate
+        frameLock.lock()
+        let needEncode = (now - lastEncodedAt) >= 0.65 || latestJPEGData == nil
+        let callback = liveFrameCallback
+        let shouldEmitLive = (callback != nil) && ((now - lastLiveEmittedAt) >= 1.0)
+        frameLock.unlock()
+
+        guard needEncode || shouldEmitLive else { return }
+        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+
+        var ciImage = CIImage(cvPixelBuffer: pixelBuffer)
+        let extent = ciImage.extent
+        let maxSide = max(extent.width, extent.height)
+        if maxSide > 960 {
+            let scale = 960.0 / maxSide
+            ciImage = ciImage.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        }
+
+        guard let cgImage = ciContext.createCGImage(ciImage, from: ciImage.extent),
+              let jpeg = UIImage(cgImage: cgImage).jpegData(compressionQuality: 0.72) else {
+            return
+        }
+
+        var notifyFirst = false
+        frameLock.lock()
+        latestJPEGData = jpeg
+        lastEncodedAt = now
+        if !didPublishFirstFrame {
+            didPublishFirstFrame = true
+            notifyFirst = true
+        }
+        let emitNow = (liveFrameCallback != nil) && ((now - lastLiveEmittedAt) >= 1.0)
+        if emitNow {
+            lastLiveEmittedAt = now
+        }
+        let activeCallback = liveFrameCallback
+        frameLock.unlock()
+
+        if notifyFirst {
+            DispatchQueue.main.async {
+                self.hasReceivedFrame = true
+            }
+        }
+
+        if emitNow, let activeCallback {
+            activeCallback(jpeg)
+        }
+    }
+}
+

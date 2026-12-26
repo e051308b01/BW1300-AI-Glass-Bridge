@@ -528,7 +528,12 @@ struct VoiceGeminiSheetView: View {
     @EnvironmentObject private var vm: BridgeViewModel
 
     var body: some View {
-        VoiceGeminiSheetContent(vm: vm, voice: vm.voice, liveVoice: vm.liveVoice)
+        VoiceGeminiSheetContent(
+            vm: vm,
+            voice: vm.voice,
+            liveVoice: vm.liveVoice,
+            phoneCamera: vm.phoneCamera
+        )
     }
 }
 
@@ -536,11 +541,13 @@ private struct VoiceGeminiSheetContent: View {
     @ObservedObject var vm: BridgeViewModel
     @ObservedObject var voice: VoiceAssistantService
     @ObservedObject var liveVoice: GeminiLiveVoiceEngine
+    @ObservedObject var phoneCamera: PhoneLiveCameraEngine
     @Environment(\.dismiss) private var dismiss
 
     @AppStorage("bw1300.ios.voiceUseLiveMode") private var useLiveMode = true
     @State private var inputText = ""
     @State private var continuousPocketMode = false
+    @State private var isLiveCameraOn = false
     @StateObject private var routeMonitor = AudioOutputRouteMonitor()
 
     private let starterPrompts = [
@@ -554,6 +561,14 @@ private struct VoiceGeminiSheetContent: View {
         NavigationStack {
             VStack(spacing: 0) {
                 modeSwitchStrip
+
+                if useLiveMode && isLiveCameraOn {
+                    liveCameraCard
+                        .padding(.horizontal, 14)
+                        .padding(.top, 8)
+                        .padding(.bottom, 4)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
 
                 ScrollViewReader { proxy in
                     ScrollView {
@@ -715,8 +730,17 @@ private struct VoiceGeminiSheetContent: View {
                     voice.onFinishSpeaking = nil
                     voice.resetAudioRoute()
                 } else {
+                    turnOffLiveCamera()
                     vm.stopGeminiLiveVoice()
                     wireVoiceCallbacks()
+                }
+            }
+            .onChange(of: liveVoice.isConnected) { _, connected in
+                if !connected && isLiveCameraOn {
+                    // Keep preview visible if user turned it on pre-call, or stop frame handler cleanly
+                    phoneCamera.setLiveFrameHandler(nil)
+                } else if connected && isLiveCameraOn {
+                    attachLiveCameraVideoFeed()
                 }
             }
             .onDisappear {
@@ -724,6 +748,7 @@ private struct VoiceGeminiSheetContent: View {
                 voice.onAutoCommitTranscript = nil
                 voice.onFinishSpeaking = nil
                 voice.resetAudioRoute()
+                turnOffLiveCamera()
                 vm.stopGeminiLiveVoice()
             }
             .toolbar {
@@ -741,12 +766,102 @@ private struct VoiceGeminiSheetContent: View {
                     Button("完成") {
                         continuousPocketMode = false
                         voice.resetAudioRoute()
+                        turnOffLiveCamera()
                         vm.stopGeminiLiveVoice()
                         dismiss()
                     }
                 }
             }
         }
+    }
+
+    private func toggleLiveCamera() {
+        withAnimation(.spring(duration: 0.24)) {
+            isLiveCameraOn.toggle()
+        }
+        if isLiveCameraOn {
+            phoneCamera.start()
+            if liveVoice.isConnected {
+                attachLiveCameraVideoFeed()
+            }
+        } else {
+            phoneCamera.stop()
+        }
+    }
+
+    private func turnOffLiveCamera() {
+        isLiveCameraOn = false
+        phoneCamera.stop()
+    }
+
+    private func attachLiveCameraVideoFeed() {
+        let engine = liveVoice
+        phoneCamera.setLiveFrameHandler { jpeg in
+            Task { @MainActor in
+                engine.sendVideoFrameJPEG(jpeg)
+            }
+        }
+    }
+
+    private var liveCameraCard: some View {
+        ZStack {
+            PhoneCameraPreviewLayerView(session: phoneCamera.session, fillScreen: true)
+                .frame(height: 215)
+                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+
+            VStack {
+                HStack(spacing: 8) {
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(liveVoice.isConnected ? Color.red : Color.orange)
+                            .frame(width: 7, height: 7)
+                        Text(liveVoice.isConnected ? "LIVE 視訊中・1 FPS" : "鏡頭已預覽（連線後自動傳送畫面）")
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(.white)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Color.black.opacity(0.60), in: Capsule())
+
+                    Spacer()
+
+                    Button {
+                        phoneCamera.flipCamera()
+                    } label: {
+                        Image(systemName: "camera.rotate.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 36, height: 36)
+                            .background(Color.black.opacity(0.58), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        toggleLiveCamera()
+                    } label: {
+                        Image(systemName: "video.slash.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 36, height: 36)
+                            .background(Color.red.opacity(0.75), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(10)
+                Spacer()
+            }
+
+            if let camErr = phoneCamera.errorMessage {
+                Text(camErr)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(10)
+                    .background(Color.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 12))
+                    .padding(12)
+            }
+        }
+        .frame(height: 215)
+        .shadow(color: Color.black.opacity(0.14), radius: 10, x: 0, y: 4)
     }
 
     private var activeErrorMessage: String? {
@@ -766,13 +881,13 @@ private struct VoiceGeminiSheetContent: View {
 
     private var liveEmptyStateHeader: some View {
         VStack(spacing: 16) {
-            liveOrbView(diameter: 108)
-                .padding(.top, 20)
+            liveOrbView(diameter: isLiveCameraOn ? 72 : 108)
+                .padding(.top, isLiveCameraOn ? 8 : 20)
 
-            Text(liveVoice.isConnected ? "正在與 Gemini 即時通話" : "Gemini Live 即時語音對話")
+            Text(liveVoice.isConnected ? "正在與 Gemini 即時通話" : "Gemini Live 即時語音／視訊對話")
                 .font(.headline)
 
-            Text("免費方案可用 \(GeminiLiveVoiceEngine.defaultModel)。免按按鈕、說到一半可隨時打斷，並支援 AirPods 與眼鏡耳機。")
+            Text("免費方案可用 \(GeminiLiveVoiceEngine.defaultModel)。免按按鈕、隨時插話打斷，點下方「📷 鏡頭」還可邊拍邊聊。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -783,9 +898,9 @@ private struct VoiceGeminiSheetContent: View {
                 HStack(spacing: 8) {
                     Label("自然語音", systemImage: "waveform")
                     Text("·")
-                    Label("隨時插話", systemImage: "hand.raised")
+                    Label("即時看畫面", systemImage: "video")
                     Text("·")
-                    Label("可背景聊", systemImage: "lock.open")
+                    Label("Google 搜尋", systemImage: "globe")
                 }
                 .font(.caption2.weight(.medium))
                 .foregroundStyle(.secondary)
@@ -802,7 +917,7 @@ private struct VoiceGeminiSheetContent: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(liveVoice.isModelSpeaking ? "Gemini 回覆中（開口即可打斷）" : (liveVoice.isMicMuted ? "麥克風已靜音" : "聆聽中・直接說話即可"))
                     .font(.subheadline.weight(.semibold))
-                Text("模型 \(GeminiLiveVoiceEngine.defaultModel) · 聲音 \(liveVoice.selectedVoice.shortName)")
+                Text("模型 \(GeminiLiveVoiceEngine.defaultModel) · 聲音 \(liveVoice.selectedVoice.shortName)\(isLiveCameraOn ? " · 視訊中" : "")")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
@@ -859,7 +974,7 @@ private struct VoiceGeminiSheetContent: View {
 
     private var liveControlDeck: some View {
         VStack(spacing: 12) {
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 Circle()
                     .fill(liveVoice.isConnecting ? Color.orange : (liveVoice.isConnected ? Color.green : Color.gray.opacity(0.5)))
                     .frame(width: 8, height: 8)
@@ -867,7 +982,27 @@ private struct VoiceGeminiSheetContent: View {
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-                Spacer()
+                Spacer(minLength: 4)
+
+                Button {
+                    toggleLiveCamera()
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: isLiveCameraOn ? "video.fill" : "video")
+                            .font(.caption2)
+                        Text("鏡頭")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .foregroundStyle(isLiveCameraOn ? Color.white : Color.primary)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .background(
+                        isLiveCameraOn ? Color.green : Color(.tertiarySystemFill),
+                        in: Capsule()
+                    )
+                }
+                .buttonStyle(.plain)
+
                 Button {
                     liveVoice.liveGoogleSearchEnabled.toggle()
                 } label: {
@@ -905,7 +1040,7 @@ private struct VoiceGeminiSheetContent: View {
                         }
                     }
                 } label: {
-                    HStack(spacing: 4) {
+                    HStack(spacing: 3) {
                         Image(systemName: "person.wave.2")
                             .font(.caption2)
                         Text(liveVoice.selectedVoice.shortName)
@@ -914,7 +1049,7 @@ private struct VoiceGeminiSheetContent: View {
                             .font(.system(size: 9, weight: .bold))
                     }
                     .foregroundStyle(liveVoice.isConnected ? Color.secondary : Color.accentColor)
-                    .padding(.horizontal, 10)
+                    .padding(.horizontal, 9)
                     .padding(.vertical, 5)
                     .background(Color(.tertiarySystemFill), in: Capsule())
                 }
@@ -3978,6 +4113,7 @@ struct GlassesRTSPLivePreviewView: View {
         GlassesRTSPLivePreviewContent(
             vm: vm,
             engine: vm.rtspEngine,
+            phoneCamera: vm.phoneCamera,
             ble: vm.ble,
             voice: vm.voice
         )
@@ -3987,17 +4123,26 @@ struct GlassesRTSPLivePreviewView: View {
 private struct GlassesRTSPLivePreviewContent: View {
     @ObservedObject var vm: BridgeViewModel
     @ObservedObject var engine: GlassesRTSPLiveEngine
+    @ObservedObject var phoneCamera: PhoneLiveCameraEngine
     @ObservedObject var ble: GlassesBLEManager
     @ObservedObject var voice: VoiceAssistantService
     @Environment(\.scenePhase) private var scenePhase
 
-    @State private var fillScreen = false
+    @State private var fillScreen = true
     @AppStorage("bw1300.ios.rtspRotationDegrees") private var rotationDegrees: Int = 270
     @State private var localWiFiIP: String? = BWNovatekClient.localWiFiIPv4Address()
     @State private var isWakingHotspot = false
     @State private var wakeFeedback: String?
     @State private var showTopicDrawer = false
     @State private var customLiveTopicText = ""
+
+    private var isPhoneMode: Bool {
+        vm.livePreviewUsePhoneCamera
+    }
+
+    private var hasLiveFrame: Bool {
+        isPhoneMode ? phoneCamera.hasReceivedFrame : engine.hasReceivedFrame
+    }
 
     private var isOnGlassesSubnet: Bool {
         localWiFiIP?.hasPrefix("192.168.1.") == true
@@ -4017,17 +4162,24 @@ private struct GlassesRTSPLivePreviewContent: View {
         ZStack {
             Color.black.ignoresSafeArea()
 
-            // Hardware-accelerated H.264 AVSampleBufferDisplayLayer viewport with upright sensor rotation
-            GeometryReader { geo in
-                let isQuarterTurn = (rotationDegrees % 180) != 0
-                let targetW = isQuarterTurn ? geo.size.height : geo.size.width
-                let targetH = isQuarterTurn ? geo.size.width : geo.size.height
-                RTSPVideoDisplayView(engine: engine, fillScreen: fillScreen)
-                    .frame(width: targetW, height: targetH)
-                    .rotationEffect(.degrees(Double(rotationDegrees)))
-                    .position(x: geo.size.width * 0.5, y: geo.size.height * 0.5)
+            // Dual-source hardware-accelerated live viewport (iPhone Camera OR BW1300 RTSP)
+            Group {
+                if isPhoneMode {
+                    PhoneCameraPreviewLayerView(session: phoneCamera.session, fillScreen: fillScreen)
+                        .ignoresSafeArea()
+                } else {
+                    GeometryReader { geo in
+                        let isQuarterTurn = (rotationDegrees % 180) != 0
+                        let targetW = isQuarterTurn ? geo.size.height : geo.size.width
+                        let targetH = isQuarterTurn ? geo.size.width : geo.size.height
+                        RTSPVideoDisplayView(engine: engine, fillScreen: fillScreen)
+                            .frame(width: targetW, height: targetH)
+                            .rotationEffect(.degrees(Double(rotationDegrees)))
+                            .position(x: geo.size.width * 0.5, y: geo.size.height * 0.5)
+                    }
+                    .ignoresSafeArea()
+                }
             }
-            .ignoresSafeArea()
             .onTapGesture {
                 withAnimation(.easeInOut(duration: 0.2)) {
                     if showTopicDrawer {
@@ -4038,20 +4190,23 @@ private struct GlassesRTSPLivePreviewContent: View {
                 }
             }
 
-            // Guided connection card when not yet rendering frames
-            if !engine.hasReceivedFrame {
+            // Guided connection card (glasses mode) or camera error card (iPhone mode)
+            if !isPhoneMode && !engine.hasReceivedFrame {
                 connectionOverlayCard
+                    .padding(.horizontal, 24)
+            } else if isPhoneMode, let camErr = phoneCamera.errorMessage {
+                phoneCameraErrorCard(camErr)
                     .padding(.horizontal, 24)
             }
 
             // Minimal Pure Viewfinder HUD (Topic drawer stays hidden until tapped!)
             VStack(spacing: 0) {
                 topHUDBar
-                if engine.hasReceivedFrame {
+                if hasLiveFrame {
                     liveVisionModeBar
                         .padding(.top, 10)
                 }
-                if engine.elapsedSeconds >= 120 {
+                if !isPhoneMode && engine.elapsedSeconds >= 120 {
                     thermalWarningBanner
                         .padding(.top, 8)
                 }
@@ -4072,7 +4227,7 @@ private struct GlassesRTSPLivePreviewContent: View {
                         .padding(.bottom, 10)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
-                if engine.hasReceivedFrame && showTopicDrawer {
+                if hasLiveFrame && showTopicDrawer {
                     liveTopicDrawer
                         .padding(.horizontal, 14)
                         .padding(.bottom, 10)
@@ -4083,16 +4238,71 @@ private struct GlassesRTSPLivePreviewContent: View {
         }
         .preferredColorScheme(.dark)
         .onAppear {
-            refreshNetworkAndAutoConnect()
-        }
-        .onChange(of: scenePhase) { _, newPhase in
-            if newPhase == .active {
+            if isPhoneMode {
+                phoneCamera.start()
+            } else {
                 refreshNetworkAndAutoConnect()
             }
         }
+        .onChange(of: scenePhase) { _, newPhase in
+            if newPhase == .active {
+                if isPhoneMode {
+                    if !phoneCamera.isRunning {
+                        phoneCamera.start()
+                    }
+                } else {
+                    refreshNetworkAndAutoConnect()
+                }
+            }
+        }
         .onDisappear {
+            phoneCamera.stop()
             vm.stopRTSPLiveStream(alsoStopHotspot: false)
         }
+    }
+
+    private func switchCameraSource(toPhone: Bool) {
+        guard vm.livePreviewUsePhoneCamera != toPhone else { return }
+        vm.stopLiveRTSPProactiveChat()
+        withAnimation(.easeInOut(duration: 0.2)) {
+            vm.livePreviewUsePhoneCamera = toPhone
+        }
+        if toPhone {
+            vm.stopRTSPLiveStream(alsoStopHotspot: false)
+            phoneCamera.start()
+        } else {
+            phoneCamera.stop()
+            refreshNetworkAndAutoConnect()
+        }
+    }
+
+    private func phoneCameraErrorCard(_ message: String) -> some View {
+        VStack(spacing: 14) {
+            Image(systemName: "camera.fill")
+                .font(.system(size: 38))
+                .foregroundStyle(.orange)
+            Text("無法開啟 iPhone 相機")
+                .font(.title3.weight(.bold))
+                .foregroundStyle(.white)
+            Text(message)
+                .font(.subheadline)
+                .foregroundStyle(.white.opacity(0.82))
+                .multilineTextAlignment(.center)
+            Button {
+                if let url = URL(string: UIApplication.openSettingsURLString) {
+                    UIApplication.shared.open(url)
+                }
+            } label: {
+                Label("前往 iOS 設定開啟權限", systemImage: "gear")
+                    .font(.body.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.blue)
+        }
+        .padding(22)
+        .background(Color.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
     }
 
     private var liveVisionModeBar: some View {
@@ -4289,7 +4499,7 @@ private struct GlassesRTSPLivePreviewContent: View {
                     ProgressView()
                         .tint(.white)
                         .controlSize(.small)
-                    Text("4G/5G 同步詢問・\(vm.selectedVisionMode.shortTitle)...")
+                    Text(isPhoneMode ? "iPhone 相機分析中・\(vm.selectedVisionMode.shortTitle)..." : "4G/5G 同步詢問・\(vm.selectedVisionMode.shortTitle)...")
                         .font(.subheadline.weight(.bold))
                         .foregroundStyle(.white)
                 } else {
@@ -4359,7 +4569,7 @@ private struct GlassesRTSPLivePreviewContent: View {
                 Button {
                     Task { await vm.captureRTSPFrame(saveToPhotos: true, openInGemini: true, rotationDegrees: rotationDegrees) }
                 } label: {
-                    Label("改為截圖並切回網路問 AI", systemImage: "arrow.triangle.2.circlepath")
+                    Label("改為截圖進入完整對話", systemImage: "arrow.triangle.2.circlepath")
                         .font(.footnote.weight(.semibold))
                 }
                 .buttonStyle(.borderedProminent)
@@ -4403,8 +4613,7 @@ private struct GlassesRTSPLivePreviewContent: View {
         VStack(spacing: 6) {
             HStack(spacing: 8) {
                 Button {
-                    // Close viewfinder without sending BLE 0x67 00 so user can re-enter seamlessly;
-                    // use the dedicated red "關熱點" button when done to cool down the glasses.
+                    phoneCamera.stop()
                     vm.stopRTSPLiveStream(alsoStopHotspot: false)
                     vm.showRTSPLivePreview = false
                 } label: {
@@ -4418,42 +4627,74 @@ private struct GlassesRTSPLivePreviewContent: View {
 
                 Spacer(minLength: 4)
 
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(engine.state == .streaming ? Color.red : Color.orange)
-                        .frame(width: 8, height: 8)
-                    if engine.state == .streaming {
-                        Text("LIVE · \(engine.currentFPS) fps · \(engine.transportModeLabel)")
-                            .font(.footnote.monospacedDigit().weight(.bold))
-                            .foregroundStyle(.white)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
-                    } else {
-                        Text(engine.statusText)
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .lineLimit(1)
+                // 1-Tap Dual Lens Switcher: BW1300 Glasses ⇄ iPhone Camera
+                HStack(spacing: 4) {
+                    Button {
+                        switchCameraSource(toPhone: false)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "eyeglasses")
+                                .font(.caption.weight(.bold))
+                            Text("眼鏡")
+                                .font(.footnote.weight(.bold))
+                        }
+                        .foregroundStyle(!isPhoneMode ? .black : .white.opacity(0.85))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(!isPhoneMode ? Color.white : Color.clear, in: Capsule())
                     }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        switchCameraSource(toPhone: true)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "iphone")
+                                .font(.caption.weight(.bold))
+                            Text("手機")
+                                .font(.footnote.weight(.bold))
+                        }
+                        .foregroundStyle(isPhoneMode ? .black : .white.opacity(0.85))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(isPhoneMode ? Color.white : Color.clear, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .background(Color.black.opacity(0.60), in: Capsule())
+                .padding(3)
+                .background(Color.black.opacity(0.62), in: Capsule())
+                .overlay(
+                    Capsule().stroke(Color.white.opacity(0.20), lineWidth: 1)
+                )
 
                 Spacer(minLength: 4)
 
                 HStack(spacing: 8) {
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            rotationDegrees = (rotationDegrees + 90) % 360
+                    if isPhoneMode {
+                        Button {
+                            phoneCamera.flipCamera()
+                        } label: {
+                            Image(systemName: "camera.rotate.fill")
+                                .font(.system(size: 17, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .frame(width: 44, height: 44)
+                                .background(Color.black.opacity(0.52), in: Circle())
                         }
-                    } label: {
-                        Image(systemName: "rotate.right")
-                            .font(.system(size: 17, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .frame(width: 44, height: 44)
-                            .background(Color.black.opacity(0.52), in: Circle())
+                        .buttonStyle(.plain)
+                    } else {
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                rotationDegrees = (rotationDegrees + 90) % 360
+                            }
+                        } label: {
+                            Image(systemName: "rotate.right")
+                                .font(.system(size: 17, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .frame(width: 44, height: 44)
+                                .background(Color.black.opacity(0.52), in: Circle())
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
 
                     Button {
                         withAnimation(.easeInOut(duration: 0.2)) {
@@ -4472,8 +4713,24 @@ private struct GlassesRTSPLivePreviewContent: View {
             .padding(.horizontal, 16)
             .padding(.top, 10)
 
-            if engine.state == .streaming {
+            if isPhoneMode {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(phoneCamera.isRunning ? Color.green : Color.orange)
+                        .frame(width: 7, height: 7)
+                    Text(phoneCamera.isFrontCamera ? "iPhone 前鏡頭 · 即時 AI 視覺" : "iPhone 主鏡頭 · 即時 AI 視覺")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.92))
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 4)
+                .background(Color.black.opacity(0.48), in: Capsule())
+            } else if engine.state == .streaming {
                 HStack(spacing: 8) {
+                    Circle()
+                        .fill(Color.red)
+                        .frame(width: 7, height: 7)
+                    Text("LIVE · \(engine.currentFPS) fps · \(engine.transportModeLabel)")
                     if !engine.videoDimensionsText.isEmpty {
                         Text(engine.videoDimensionsText)
                     }
@@ -4632,6 +4889,17 @@ private struct GlassesRTSPLivePreviewContent: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(.green)
+
+                    Button {
+                        switchCameraSource(toPhone: true)
+                    } label: {
+                        Label("免連眼鏡，改用 iPhone 相機", systemImage: "camera.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.cyan)
                 }
             }
         }
@@ -4652,7 +4920,7 @@ private struct GlassesRTSPLivePreviewContent: View {
                 VStack(spacing: 6) {
                     Image(systemName: "square.and.arrow.down")
                         .font(.system(size: 21, weight: .semibold))
-                        .foregroundStyle(engine.hasReceivedFrame ? .white : .white.opacity(0.35))
+                        .foregroundStyle(hasLiveFrame ? .white : .white.opacity(0.35))
                         .frame(width: 56, height: 56)
                         .background(Color.white.opacity(0.16), in: Circle())
                     Text("存相簿")
@@ -4661,11 +4929,11 @@ private struct GlassesRTSPLivePreviewContent: View {
                 }
             }
             .buttonStyle(.plain)
-            .disabled(!engine.hasReceivedFrame)
+            .disabled(!hasLiveFrame)
 
             Spacer(minLength: 8)
 
-            // 2. Main Hero Shutter: Instant 1-tap 4G/5G Live Look & Speak (76pt large thumb target!)
+            // 2. Main Hero Shutter: Instant 1-tap Live Look & Speak (76pt large thumb target!)
             Button {
                 Task { await vm.askLiveRTSPWithGemini(question: nil, rotationDegrees: rotationDegrees) }
             } label: {
@@ -4675,7 +4943,7 @@ private struct GlassesRTSPLivePreviewContent: View {
                             .stroke(Color.white, lineWidth: 3.5)
                             .frame(width: 76, height: 76)
                         Circle()
-                            .fill(engine.hasReceivedFrame ? Color.white : Color.white.opacity(0.3))
+                            .fill(hasLiveFrame ? Color.white : Color.white.opacity(0.3))
                             .frame(width: 62, height: 62)
                         if vm.isLiveRTSPAsking {
                             ProgressView()
@@ -4692,7 +4960,7 @@ private struct GlassesRTSPLivePreviewContent: View {
                 }
             }
             .buttonStyle(.plain)
-            .disabled(!engine.hasReceivedFrame || vm.isLiveRTSPAsking)
+            .disabled(!hasLiveFrame || vm.isLiveRTSPAsking)
 
             Spacer(minLength: 8)
 
@@ -4706,7 +4974,7 @@ private struct GlassesRTSPLivePreviewContent: View {
                         .foregroundStyle(.white)
                         .frame(width: 60, height: 60)
                         .background(
-                            voice.isListening ? Color.red : Color.blue.opacity(engine.hasReceivedFrame ? 0.85 : 0.28),
+                            voice.isListening ? Color.red : Color.blue.opacity(hasLiveFrame ? 0.85 : 0.28),
                             in: Circle()
                         )
                     Text(voice.isListening ? "送出" : "語音問")
@@ -4715,32 +4983,50 @@ private struct GlassesRTSPLivePreviewContent: View {
                 }
             }
             .buttonStyle(.plain)
-            .disabled(!engine.hasReceivedFrame || vm.isLiveRTSPAsking)
+            .disabled(!hasLiveFrame || vm.isLiveRTSPAsking)
 
             Spacer(minLength: 8)
 
-            // 4. Reconnect or stop hotspot cleanly to cool glasses (56pt large tap target)
-            Button {
-                if engine.state == .streaming {
-                    vm.stopRTSPLiveStream(alsoStopHotspot: true)
-                    vm.showRTSPLivePreview = false
-                } else {
-                    localWiFiIP = BWNovatekClient.localWiFiIPv4Address()
-                    Task { await vm.startRTSPLiveStream(forceResetLiveView: true) }
+            // 4. Phone mode: Flip Camera; Glasses mode: Stop Hotspot / Reconnect (56pt large tap target)
+            if isPhoneMode {
+                Button {
+                    phoneCamera.flipCamera()
+                } label: {
+                    VStack(spacing: 6) {
+                        Image(systemName: "camera.rotate.fill")
+                            .font(.system(size: 21, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 56, height: 56)
+                            .background(Color.white.opacity(0.16), in: Circle())
+                        Text(phoneCamera.isFrontCamera ? "切主鏡" : "切前鏡")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.9))
+                    }
                 }
-            } label: {
-                VStack(spacing: 6) {
-                    Image(systemName: engine.state == .streaming ? "stop.fill" : "arrow.clockwise")
-                        .font(.system(size: 21, weight: .semibold))
-                        .foregroundStyle(engine.state == .streaming ? .red : .white)
-                        .frame(width: 56, height: 56)
-                        .background(Color.white.opacity(0.16), in: Circle())
-                    Text(engine.state == .streaming ? "關熱點" : "重連")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.white.opacity(0.9))
+                .buttonStyle(.plain)
+            } else {
+                Button {
+                    if engine.state == .streaming {
+                        vm.stopRTSPLiveStream(alsoStopHotspot: true)
+                        vm.showRTSPLivePreview = false
+                    } else {
+                        localWiFiIP = BWNovatekClient.localWiFiIPv4Address()
+                        Task { await vm.startRTSPLiveStream(forceResetLiveView: true) }
+                    }
+                } label: {
+                    VStack(spacing: 6) {
+                        Image(systemName: engine.state == .streaming ? "stop.fill" : "arrow.clockwise")
+                            .font(.system(size: 21, weight: .semibold))
+                            .foregroundStyle(engine.state == .streaming ? .red : .white)
+                            .frame(width: 56, height: 56)
+                            .background(Color.white.opacity(0.16), in: Circle())
+                        Text(engine.state == .streaming ? "關熱點" : "重連")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.9))
+                    }
                 }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
         }
         .padding(.horizontal, 20)
         .padding(.top, 16)
@@ -4794,6 +5080,36 @@ private struct RTSPVideoDisplayView: UIViewRepresentable {
 
         var displayLayer: AVSampleBufferDisplayLayer {
             layer as! AVSampleBufferDisplayLayer
+        }
+    }
+}
+
+private struct PhoneCameraPreviewLayerView: UIViewRepresentable {
+    let session: AVCaptureSession
+    var fillScreen: Bool = true
+
+    func makeUIView(context: Context) -> PreviewHostView {
+        let view = PreviewHostView()
+        view.backgroundColor = .black
+        view.previewLayer.session = session
+        view.previewLayer.videoGravity = fillScreen ? .resizeAspectFill : .resizeAspect
+        return view
+    }
+
+    func updateUIView(_ uiView: PreviewHostView, context: Context) {
+        if uiView.previewLayer.session !== session {
+            uiView.previewLayer.session = session
+        }
+        uiView.previewLayer.videoGravity = fillScreen ? .resizeAspectFill : .resizeAspect
+    }
+
+    final class PreviewHostView: UIView {
+        override class var layerClass: AnyClass {
+            AVCaptureVideoPreviewLayer.self
+        }
+
+        var previewLayer: AVCaptureVideoPreviewLayer {
+            layer as! AVCaptureVideoPreviewLayer
         }
     }
 }
