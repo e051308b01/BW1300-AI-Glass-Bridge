@@ -139,11 +139,12 @@ final class VoiceAssistantService: NSObject, ObservableObject {
             audioEngine.reset()
 
             let inputNode = audioEngine.inputNode
-            let format = inputNode.outputFormat(forBus: 0)
-            guard format.sampleRate > 0, format.channelCount > 0 else {
+            let outputFormat = inputNode.outputFormat(forBus: 0)
+            let hwFormat = inputNode.inputFormat(forBus: 0)
+            guard outputFormat.sampleRate > 0 || hwFormat.sampleRate > 0 else {
                 throw VoiceAssistantError.recognizerUnavailable
             }
-            inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak request] buffer, _ in
+            inputNode.installTap(onBus: 0, bufferSize: 1024, format: nil) { [weak request] buffer, _ in
                 request?.append(buffer)
             }
             audioEngine.prepare()
@@ -518,12 +519,13 @@ final class LiveInterpreterEngine: NSObject, ObservableObject {
             audioEngine.reset()
 
             let inputNode = audioEngine.inputNode
-            let format = inputNode.outputFormat(forBus: 0)
-            guard format.sampleRate > 0, format.channelCount > 0 else {
+            let outputFormat = inputNode.outputFormat(forBus: 0)
+            let hwFormat = inputNode.inputFormat(forBus: 0)
+            guard outputFormat.sampleRate > 0 || hwFormat.sampleRate > 0 else {
                 throw VoiceAssistantError.recognizerUnavailable
             }
             let router = bufferRouter
-            inputNode.installTap(onBus: 0, bufferSize: 2048, format: format) { buffer, _ in
+            inputNode.installTap(onBus: 0, bufferSize: 2048, format: nil) { buffer, _ in
                 router.append(buffer)
             }
             audioEngine.prepare()
@@ -910,6 +912,10 @@ private final class LiveAudioResampler {
         interleaved: true
     )!
     private var converter: AVAudioConverter?
+    private var configuredSampleRate: Double = 0
+    private var configuredChannels: AVAudioChannelCount = 0
+    private var configuredCommonFormat: AVAudioCommonFormat = .otherFormat
+    private var configuredInterleaved: Bool = false
     private var pendingPCM = Data()
     private var muted = false
     private var sendingEnabled = false
@@ -918,9 +924,34 @@ private final class LiveAudioResampler {
 
     func configure(from inputFormat: AVAudioFormat) {
         lock.lock()
-        converter = AVAudioConverter(from: inputFormat, to: targetFormat)
+        configureLocked(from: inputFormat)
+        lock.unlock()
+    }
+
+    func clearConverter() {
+        lock.lock()
+        converter = nil
+        configuredSampleRate = 0
+        configuredChannels = 0
+        configuredCommonFormat = .otherFormat
+        configuredInterleaved = false
         pendingPCM.removeAll(keepingCapacity: true)
         lock.unlock()
+    }
+
+    private func configureLocked(from inputFormat: AVAudioFormat) {
+        guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else {
+            converter = nil
+            configuredSampleRate = 0
+            configuredChannels = 0
+            return
+        }
+        converter = AVAudioConverter(from: inputFormat, to: targetFormat)
+        configuredSampleRate = inputFormat.sampleRate
+        configuredChannels = inputFormat.channelCount
+        configuredCommonFormat = inputFormat.commonFormat
+        configuredInterleaved = inputFormat.isInterleaved
+        pendingPCM.removeAll(keepingCapacity: true)
     }
 
     func setMuted(_ isMuted: Bool) {
@@ -944,6 +975,10 @@ private final class LiveAudioResampler {
     func reset() {
         lock.lock()
         converter = nil
+        configuredSampleRate = 0
+        configuredChannels = 0
+        configuredCommonFormat = .otherFormat
+        configuredInterleaved = false
         pendingPCM.removeAll(keepingCapacity: false)
         sendingEnabled = false
         lock.unlock()
@@ -953,11 +988,25 @@ private final class LiveAudioResampler {
         lock.lock()
         defer { lock.unlock() }
 
-        guard sendingEnabled, !muted, let converter, buffer.frameLength > 0 else {
+        guard sendingEnabled, !muted, buffer.frameLength > 0 else {
             return (nil, 0)
         }
 
-        let ratio = targetFormat.sampleRate / max(8_000, buffer.format.sampleRate)
+        let fmt = buffer.format
+        if converter == nil
+            || configuredSampleRate != fmt.sampleRate
+            || configuredChannels != fmt.channelCount
+            || configuredCommonFormat != fmt.commonFormat
+            || configuredInterleaved != fmt.isInterleaved
+        {
+            configureLocked(from: fmt)
+        }
+
+        guard let converter else {
+            return (nil, 0)
+        }
+
+        let ratio = targetFormat.sampleRate / max(8_000, fmt.sampleRate)
         let outCapacity = max(64, AVAudioFrameCount(ceil(Double(buffer.frameLength) * ratio)) + 16)
         guard let outBuffer = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: outCapacity) else {
             return (nil, 0)
@@ -2088,8 +2137,9 @@ final class GeminiLiveVoiceEngine: ObservableObject {
         audioEngine.connect(renderSource, to: audioEngine.mainMixerNode, format: playbackFormat24k)
 
         let inputNode = audioEngine.inputNode
-        let inputFormat = inputNode.outputFormat(forBus: 0)
-        guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else {
+        let outputFormat = inputNode.outputFormat(forBus: 0)
+        let hardwareFormat = inputNode.inputFormat(forBus: 0)
+        guard outputFormat.sampleRate > 0 || hardwareFormat.sampleRate > 0 else {
             throw NSError(
                 domain: "BW1300GeminiLive",
                 code: 2,
@@ -2097,13 +2147,21 @@ final class GeminiLiveVoiceEngine: ObservableObject {
             )
         }
 
-        resampler.configure(from: inputFormat)
+        if outputFormat.sampleRate > 0, outputFormat.channelCount > 0 {
+            resampler.configure(from: outputFormat)
+        } else if hardwareFormat.sampleRate > 0, hardwareFormat.channelCount > 0 {
+            resampler.configure(from: hardwareFormat)
+        } else {
+            resampler.clearConverter()
+        }
         let localResampler = resampler
         let localTransport = transportBox
         let localWSQueue = wsQueue
         let sid = sessionID
 
-        inputNode.installTap(onBus: 0, bufferSize: 2048, format: inputFormat) { [weak self] buffer, _ in
+        // Pass `format: nil` so CoreAudio binds to the bus's true live format even when AirPods/Bluetooth HFP
+        // switches between 16 kHz / 24 kHz / 48 kHz; LiveAudioResampler dynamically adapts to each buffer's format.
+        inputNode.installTap(onBus: 0, bufferSize: 2048, format: nil) { [weak self] buffer, _ in
             let (chunk, level) = localResampler.process(buffer: buffer)
             // Send audio chunk directly on wsQueue (NEVER blocking MainActor!).
             if let chunk {

@@ -26,6 +26,7 @@ final class BridgeViewModel: ObservableObject {
     let rtspEngine = GlassesRTSPLiveEngine()
     let phoneCamera = PhoneLiveCameraEngine()
     let mediaStore = LocalMediaStore()
+    let explorer = ExplorerLocationManager()
     let voice = VoiceAssistantService()
     let liveVoice = GeminiLiveVoiceEngine()
     let interpreter = LiveInterpreterEngine()
@@ -108,6 +109,11 @@ final class BridgeViewModel: ObservableObject {
     // Experimental direct glasses live-view / remote shutter / BLE AA15 direct photo
     @Published var showRTSPLivePreview = false
     @Published var livePreviewUsePhoneCamera = false
+
+    // R9 MapKit Explorer UI state
+    @Published var showExplorerMap = false
+    @Published var explorerAIMission: String?
+    @Published var isExplorerAIThinking = false
     @Published var rtspSnapshotFeedback: String?
     @Published var isLiveRTSPAsking = false
     @Published var liveRTSPLastQuestion: String?
@@ -2100,6 +2106,82 @@ final class BridgeViewModel: ObservableObject {
         } catch {
             viveeMood = .normal
             viveeError = friendlyGeminiError(error)
+        }
+    }
+
+    // MARK: - R9 MapKit Explorer Integration
+
+    func openExplorerMap() {
+        showExplorerMap = true
+        explorer.requestLocationAccess()
+    }
+
+    /// Asks Gemini for a fun, safe public-route exploration mini-mission or local trivia
+    /// using ONLY the reverse-geocoded neighborhood label (never uploading raw GPS track history).
+    func askGeminiExplorerMission() async {
+        guard !isExplorerAIThinking else { return }
+        isExplorerAIThinking = true
+        defer { isExplorerAIThinking = false }
+
+        let place = await explorer.resolveCurrentPlaceName()
+        guard let place, !place.isEmpty else {
+            explorerAIMission = "尚未取得目前位置，請先確認已開啟定位權限並等待定位完成。"
+            return
+        }
+
+        do {
+            let client = try makeGeminiClient(preferCellular: false, visionMode: nil, forceDisableGoogleSearch: false)
+            let prompt = "我現在在「\(place)」附近散步探索。請用輕鬆有趣的繁體中文（2～3 句話），給一個安全且在公開街道／公園就能完成的小觀察任務或在地小知識，讓我邊走邊用眼鏡或手機拍下有趣畫面。"
+            let reply = try await client.ask(imageData: nil, question: prompt, history: [])
+            explorerAIMission = reply
+            if autoSpeakAnswers {
+                voice.speak(reply, pitchMultiplier: viveeState.persona.pitch)
+            }
+        } catch {
+            explorerAIMission = friendlyGeminiError(error)
+        }
+    }
+
+    /// Snaps a photo from Explorer Map, saves it to local media store, generates a brief travel-journal caption,
+    /// and pins it onto the MapKit Explorer map at the user's current GPS position.
+    func captureExplorerPhotoPin(_ jpegData: Data) async {
+        guard jpegData.count > 1024 else { return }
+        isExplorerAIThinking = true
+        defer { isExplorerAIThinking = false }
+
+        let stamp = Int(Date().timeIntervalSince1970)
+        guard let record = try? mediaStore.saveImportedPhoto(name: "Explorer_\(stamp).jpg", data: jpegData) else {
+            explorer.statusMessage = "照片儲存失敗，請重試。"
+            return
+        }
+        await autoSaveToPhotosIfEnabled(record: record, data: jpegData)
+
+        let place = await explorer.resolveCurrentPlaceName() ?? "探索足跡"
+        var caption = "在此處拍下的探索畫面"
+        if let client = try? makeGeminiClient(preferCellular: false, visionMode: nil, forceDisableGoogleSearch: true) {
+            let prompt = "我在「\(place)」探索時拍下這張照片，請用 1～2 句溫暖精煉的繁體中文旅遊日記口吻記錄眼前畫面。"
+            if let reply = try? await client.ask(imageData: jpegData, question: prompt, history: []) {
+                caption = reply
+                mediaStore.appendChatTurns(
+                    [
+                        BWGeminiChatTurn(role: .user, text: "（探索足跡・\(place)）"),
+                        BWGeminiChatTurn(role: .model, text: reply)
+                    ],
+                    for: record.id
+                )
+            }
+        }
+
+        explorer.dropPin(
+            title: place,
+            note: caption,
+            photoRecordID: record.id,
+            symbolName: "camera.circle.fill"
+        )
+        explorerAIMission = caption
+        viveeState.affinity += 2
+        if autoSpeakAnswers {
+            voice.speak(caption, pitchMultiplier: viveeState.persona.pitch)
         }
     }
 

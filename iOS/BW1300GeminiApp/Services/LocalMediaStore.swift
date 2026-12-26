@@ -1,4 +1,5 @@
 import Foundation
+import CoreLocation
 import Photos
 import BW1300SharedCore
 
@@ -235,17 +236,17 @@ enum VIVEEPersona: Int, CaseIterable, Identifiable, Codable, Sendable {
     var petHeadLines: [String] {
         switch self {
         case .tsundereCat:
-            return ["哼…點我是還蠻舒服的啦，才沒有很開心喔！（親密度 +2）", "只准戳這一下喔！好啦再一下下…（親密度 +2）"]
+            return ["哼…點我是還蠻舒服的啦，才沒有很開心喔！", "只准戳這一下喔！好啦再一下下…"]
         case .healingSpirit:
-            return ["嘿嘿，心情瞬間充滿電了！（親密度 +2）", "哇～好溫暖，謝謝你！（親密度 +2）"]
+            return ["嘿嘿，心情瞬間充滿電了！", "哇～好溫暖，謝謝你！"]
         case .calmRoaster:
-            return ["嗯，這波互動給予好評。（親密度 +2）", "默契指數微幅上升，繼續保持。（親密度 +2）"]
+            return ["嗯，這波互動給予好評。", "默契指數微幅上升，繼續保持。"]
         case .chuunibyouHero:
-            return ["喔喔！感受到夥伴的能量灌注了！（親密度 +2）", "默契之力正在覺醒！！（親密度 +2）"]
+            return ["喔喔！感受到夥伴的能量灌注了！", "默契之力正在覺醒！！"]
         case .warmBreeze:
-            return ["謝謝你的互動，心情瞬間變超好！（親密度 +2）", "這樣好放鬆喔，我也會一直陪著你。（親密度 +2）"]
+            return ["謝謝你的互動，心情瞬間變超好！", "這樣好放鬆喔，我也會一直陪著你。"]
         case .steadyAnchor:
-            return ["謝謝你，感覺很有默契。（親密度 +2）", "嗯，收到你的打氣了。（親密度 +2）"]
+            return ["謝謝你，感覺很有默契。", "嗯，收到你的打氣了。"]
         }
     }
 }
@@ -681,5 +682,453 @@ final class LocalMediaStore: ObservableObject {
     private func persistVoiceSessions() {
         guard let data = try? JSONEncoder().encode(voiceSessions) else { return }
         try? data.write(to: voiceSessionsURL, options: .atomic)
+    }
+}
+
+// MARK: - R9 MapKit Explorer (Local-First Route, Explored Grid Cells, Memory Pins & GPX Export)
+
+struct ExplorerCoordinate: Codable, Equatable, Sendable {
+    let latitude: Double
+    let longitude: Double
+    let timestamp: Date
+    let horizontalAccuracy: Double
+
+    var coordinate: CLLocationCoordinate2D {
+        CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
+    }
+}
+
+/// ~100 m geographic cell for fog-clearing / explored-area tracking (local-only, deduplicated).
+struct ExplorerCellID: Codable, Hashable, Sendable {
+    /// 0.0009 degrees latitude ≈ 100 meters.
+    static let cellSizeDegrees: Double = 0.0009
+
+    let latIndex: Int
+    let lonIndex: Int
+
+    init(latIndex: Int, lonIndex: Int) {
+        self.latIndex = latIndex
+        self.lonIndex = lonIndex
+    }
+
+    init(coordinate: CLLocationCoordinate2D) {
+        self.latIndex = Int(floor(coordinate.latitude / Self.cellSizeDegrees))
+        self.lonIndex = Int(floor(coordinate.longitude / Self.cellSizeDegrees))
+    }
+
+    var centerCoordinate: CLLocationCoordinate2D {
+        CLLocationCoordinate2D(
+            latitude: (Double(latIndex) + 0.5) * Self.cellSizeDegrees,
+            longitude: (Double(lonIndex) + 0.5) * Self.cellSizeDegrees
+        )
+    }
+}
+
+struct ExplorerMemoryPin: Codable, Identifiable, Equatable, Sendable {
+    let id: UUID
+    var title: String
+    var note: String
+    let latitude: Double
+    let longitude: Double
+    let createdAt: Date
+    var photoRecordID: UUID?
+    var symbolName: String
+
+    var coordinate: CLLocationCoordinate2D {
+        CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
+    }
+}
+
+struct ExplorerTrackSession: Codable, Identifiable, Equatable {
+    let id: UUID
+    var title: String
+    let startedAt: Date
+    let endedAt: Date
+    let points: [ExplorerCoordinate]
+    let distanceMeters: Double
+    let unlockedCellCount: Int
+
+    var coordinates: [CLLocationCoordinate2D] {
+        points.map(\.coordinate)
+    }
+}
+
+struct ExplorerPersistedState: Codable, Equatable {
+    var sessions: [ExplorerTrackSession]
+    var exploredCells: [ExplorerCellID]
+    var pins: [ExplorerMemoryPin]
+    var totalDistanceMeters: Double
+}
+
+enum ExplorerTrackingState: String, Equatable {
+    case idle
+    case recording
+    case paused
+}
+
+@MainActor
+final class ExplorerLocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
+    @Published private(set) var authorizationStatus: CLAuthorizationStatus
+    @Published private(set) var trackingState: ExplorerTrackingState = .idle
+    @Published private(set) var currentLocation: CLLocation?
+    @Published var currentPlaceSummary: String?
+    @Published private(set) var activePoints: [ExplorerCoordinate] = []
+    @Published private(set) var activeDistanceMeters: Double = 0
+    @Published private(set) var activeUnlockedCells: Int = 0
+    @Published private(set) var exploredCells: [ExplorerCellID] = []
+    @Published private(set) var savedSessions: [ExplorerTrackSession] = []
+    @Published private(set) var pins: [ExplorerMemoryPin] = []
+    @Published private(set) var totalDistanceMeters: Double = 0
+    @Published var statusMessage: String?
+
+    private let locationManager = CLLocationManager()
+    private var exploredCellSet: Set<ExplorerCellID> = []
+    private var activeStartDate: Date?
+    private var lastAcceptedLocation: CLLocation?
+    private let stateFileURL: URL
+
+    override init() {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let dir = appSupport.appendingPathComponent("BW1300MediaCache", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        self.stateFileURL = dir.appendingPathComponent("explorer_state.json")
+        self.authorizationStatus = locationManager.authorizationStatus
+        super.init()
+        locationManager.delegate = self
+        locationManager.desiredAccuracy = kCLLocationAccuracyBest
+        locationManager.distanceFilter = 5
+        locationManager.activityType = .fitness
+        loadState()
+    }
+
+    var isAuthorized: Bool {
+        authorizationStatus == .authorizedWhenInUse || authorizationStatus == .authorizedAlways
+    }
+
+    var activeCoordinates: [CLLocationCoordinate2D] {
+        activePoints.map(\.coordinate)
+    }
+
+    var totalExploredCells: Int {
+        exploredCellSet.count
+    }
+
+    /// Each ~100 m × 100 m cell covers ~0.01 km² (1 hectare).
+    var exploredAreaKm2: Double {
+        Double(exploredCellSet.count) * 0.01
+    }
+
+    var combinedDistanceKm: Double {
+        (totalDistanceMeters + activeDistanceMeters) / 1000.0
+    }
+
+    var explorerRankTitle: String {
+        switch exploredCellSet.count {
+        case 0..<5: return "啟程旅人"
+        case 5..<20: return "街區漫步者"
+        case 20..<60: return "城市探險家"
+        case 60..<150: return "地圖開拓師"
+        default: return "秘境領航員"
+        }
+    }
+
+    func requestLocationAccess() {
+        authorizationStatus = locationManager.authorizationStatus
+        if authorizationStatus == .notDetermined {
+            locationManager.requestWhenInUseAuthorization()
+        } else if isAuthorized {
+            locationManager.requestLocation()
+        } else {
+            statusMessage = "尚未開啟定位權限，請至 iOS「設定 → 隱私權 → 定位服務」允許使用 App 期間存取。"
+        }
+    }
+
+    func refreshOneShotLocation() {
+        authorizationStatus = locationManager.authorizationStatus
+        if isAuthorized {
+            locationManager.requestLocation()
+        }
+    }
+
+    func startExploring() {
+        authorizationStatus = locationManager.authorizationStatus
+        if authorizationStatus == .notDetermined {
+            locationManager.requestWhenInUseAuthorization()
+            statusMessage = "請允許定位權限後再次點按「開始探索」。"
+            return
+        }
+        guard isAuthorized else {
+            statusMessage = "請先在 iOS 設定開啟定位權限才能記錄探索路線。"
+            return
+        }
+        activePoints = []
+        activeDistanceMeters = 0
+        activeUnlockedCells = 0
+        activeStartDate = Date()
+        lastAcceptedLocation = nil
+        trackingState = .recording
+        statusMessage = "探索紀錄中（僅儲存在本機）"
+        locationManager.startUpdatingLocation()
+    }
+
+    func pauseExploring() {
+        guard trackingState == .recording else { return }
+        trackingState = .paused
+        locationManager.stopUpdatingLocation()
+        statusMessage = "探索已暫停"
+    }
+
+    func resumeExploring() {
+        guard trackingState == .paused, isAuthorized else { return }
+        trackingState = .recording
+        lastAcceptedLocation = nil
+        statusMessage = "繼續探索紀錄中"
+        locationManager.startUpdatingLocation()
+    }
+
+    func stopAndSaveSession() {
+        locationManager.stopUpdatingLocation()
+        let wasActive = trackingState != .idle
+        trackingState = .idle
+        guard wasActive else { return }
+
+        if !activePoints.isEmpty {
+            let now = Date()
+            let started = activeStartDate ?? activePoints.first?.timestamp ?? now
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "zh_Hant_TW")
+            formatter.dateFormat = "MM/dd HH:mm"
+            let placePrefix = currentPlaceSummary.map { "\($0) · " } ?? ""
+            let session = ExplorerTrackSession(
+                id: UUID(),
+                title: "\(placePrefix)\(formatter.string(from: started)) 探索",
+                startedAt: started,
+                endedAt: now,
+                points: activePoints,
+                distanceMeters: activeDistanceMeters,
+                unlockedCellCount: activeUnlockedCells
+            )
+            savedSessions.insert(session, at: 0)
+            totalDistanceMeters += activeDistanceMeters
+            persistState()
+            statusMessage = String(format: "已儲存探索足跡（%.2f km，新解鎖 %d 格）", activeDistanceMeters / 1000.0, activeUnlockedCells)
+        } else {
+            statusMessage = "本次尚無有效 GPS 移動點，未建立新紀錄。"
+        }
+
+        activePoints = []
+        activeDistanceMeters = 0
+        activeUnlockedCells = 0
+        activeStartDate = nil
+        lastAcceptedLocation = nil
+    }
+
+    @discardableResult
+    func dropPin(
+        title: String,
+        note: String,
+        photoRecordID: UUID? = nil,
+        symbolName: String = "mappin.circle.fill"
+    ) -> ExplorerMemoryPin? {
+        guard let loc = currentLocation else {
+            statusMessage = "尚未取得目前 GPS 位置，請稍候再打卡。"
+            return nil
+        }
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pin = ExplorerMemoryPin(
+            id: UUID(),
+            title: cleanTitle.isEmpty ? (currentPlaceSummary ?? "探索足跡") : cleanTitle,
+            note: note.trimmingCharacters(in: .whitespacesAndNewlines),
+            latitude: loc.coordinate.latitude,
+            longitude: loc.coordinate.longitude,
+            createdAt: Date(),
+            photoRecordID: photoRecordID,
+            symbolName: symbolName
+        )
+        pins.insert(pin, at: 0)
+        unlockCellIfNeeded(for: loc.coordinate)
+        persistState()
+        statusMessage = "已在此處標記「\(pin.title)」"
+        return pin
+    }
+
+    func deletePin(id: UUID) {
+        pins.removeAll { $0.id == id }
+        persistState()
+    }
+
+    func deleteSession(id: UUID) {
+        if let removed = savedSessions.first(where: { $0.id == id }) {
+            totalDistanceMeters = max(0, totalDistanceMeters - removed.distanceMeters)
+        }
+        savedSessions.removeAll { $0.id == id }
+        persistState()
+    }
+
+    func clearAllData() {
+        locationManager.stopUpdatingLocation()
+        trackingState = .idle
+        activePoints = []
+        activeDistanceMeters = 0
+        activeUnlockedCells = 0
+        activeStartDate = nil
+        lastAcceptedLocation = nil
+        exploredCellSet.removeAll()
+        exploredCells = []
+        savedSessions = []
+        pins = []
+        totalDistanceMeters = 0
+        persistState()
+        statusMessage = "已清除所有本機探索紀錄與足跡。"
+    }
+
+    /// Resolves only a friendly area label (e.g. "台北市信義區") via Apple's CLGeocoder.
+    func resolveCurrentPlaceName() async -> String? {
+        guard let loc = currentLocation else { return nil }
+        do {
+            let placemarks = try await CLGeocoder().reverseGeocodeLocation(loc)
+            guard let pm = placemarks.first else { return nil }
+            let parts = [pm.administrativeArea, pm.locality, pm.subLocality, pm.thoroughfare]
+                .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            var unique: [String] = []
+            for p in parts where !unique.contains(p) {
+                unique.append(p)
+            }
+            let summary = unique.prefix(3).joined(separator: " ")
+            if !summary.isEmpty {
+                currentPlaceSummary = summary
+                return summary
+            }
+        } catch {
+            return currentPlaceSummary
+        }
+        return currentPlaceSummary
+    }
+
+    /// Exports either a single session or all saved sessions as standard GPX 1.1 XML.
+    func buildGPX(for session: ExplorerTrackSession? = nil) -> String {
+        let iso = ISO8601DateFormatter()
+        let sessionsToExport = session.map { [$0] } ?? savedSessions
+        var lines: [String] = [
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+            "<gpx version=\"1.1\" creator=\"BW1300 Gemini Explorer\" xmlns=\"http://www.topografix.com/GPX/1/1\">"
+        ]
+        for pin in pins {
+            let escapedTitle = pin.title.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
+            let escapedNote = pin.note.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
+            lines.append("  <wpt lat=\"\(pin.latitude)\" lon=\"\(pin.longitude)\"><name>\(escapedTitle)</name><desc>\(escapedNote)</desc><time>\(iso.string(from: pin.createdAt))</time></wpt>")
+        }
+        for s in sessionsToExport where !s.points.isEmpty {
+            let escapedName = s.title.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
+            lines.append("  <trk><name>\(escapedName)</name><trkseg>")
+            for pt in s.points {
+                lines.append("    <trkpt lat=\"\(pt.latitude)\" lon=\"\(pt.longitude)\"><time>\(iso.string(from: pt.timestamp))</time></trkpt>")
+            }
+            lines.append("  </trkseg></trk>")
+        }
+        lines.append("</gpx>")
+        return lines.joined(separator: "\n")
+    }
+
+    private func unlockCellIfNeeded(for coordinate: CLLocationCoordinate2D) {
+        let cell = ExplorerCellID(coordinate: coordinate)
+        if exploredCellSet.insert(cell).inserted {
+            exploredCells.append(cell)
+            if trackingState == .recording {
+                activeUnlockedCells += 1
+            }
+        }
+    }
+
+    private func handleIncomingLocations(_ locations: [CLLocation]) {
+        for loc in locations {
+            // Reject invalid or low-precision indoor drift (>45m) and stale fixes (>15s).
+            guard loc.horizontalAccuracy >= 0, loc.horizontalAccuracy <= 45 else { continue }
+            guard abs(loc.timestamp.timeIntervalSinceNow) <= 15 else { continue }
+
+            currentLocation = loc
+
+            guard trackingState == .recording else { continue }
+
+            if let prev = lastAcceptedLocation {
+                let dist = loc.distance(from: prev)
+                let dt = max(0.1, loc.timestamp.timeIntervalSince(prev.timestamp))
+                // Deduplicate jitter (<6m) and filter implausible GPS jumps (>45 m/s or >250m in <=2s).
+                if dist < 6.0 { continue }
+                if (dist / dt) > 45.0 || (dt <= 2.0 && dist > 250.0) { continue }
+                activeDistanceMeters += dist
+            }
+
+            lastAcceptedLocation = loc
+            let entry = ExplorerCoordinate(
+                latitude: loc.coordinate.latitude,
+                longitude: loc.coordinate.longitude,
+                timestamp: loc.timestamp,
+                horizontalAccuracy: loc.horizontalAccuracy
+            )
+            activePoints.append(entry)
+            unlockCellIfNeeded(for: loc.coordinate)
+        }
+        if trackingState == .recording {
+            persistState()
+        }
+    }
+
+    private func loadState() {
+        guard let data = try? Data(contentsOf: stateFileURL),
+              let decoded = try? JSONDecoder().decode(ExplorerPersistedState.self, from: data) else {
+            return
+        }
+        savedSessions = decoded.sessions
+        exploredCells = decoded.exploredCells
+        exploredCellSet = Set(decoded.exploredCells)
+        pins = decoded.pins
+        totalDistanceMeters = decoded.totalDistanceMeters
+    }
+
+    private func persistState() {
+        let state = ExplorerPersistedState(
+            sessions: Array(savedSessions.prefix(100)),
+            exploredCells: Array(exploredCells.suffix(3000)),
+            pins: Array(pins.prefix(200)),
+            totalDistanceMeters: totalDistanceMeters
+        )
+        if let data = try? JSONEncoder().encode(state) {
+            try? data.write(to: stateFileURL, options: .atomic)
+        }
+    }
+
+    // MARK: - CLLocationManagerDelegate
+
+    nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        let status = manager.authorizationStatus
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.authorizationStatus = status
+            if self.isAuthorized {
+                self.locationManager.requestLocation()
+                if self.statusMessage?.contains("定位權限") == true {
+                    self.statusMessage = nil
+                }
+            }
+        }
+    }
+
+    nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        Task { @MainActor [weak self] in
+            self?.handleIncomingLocations(locations)
+        }
+    }
+
+    nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+        let desc = error.localizedDescription
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if (error as? CLError)?.code != .locationUnknown {
+                self.statusMessage = "定位暫時無法取得：\(desc)"
+            }
+        }
     }
 }

@@ -2,6 +2,8 @@ import SwiftUI
 import UIKit
 import SceneKit
 import CoreMotion
+import CoreLocation
+import MapKit
 import AVFoundation
 import AVKit
 import BW1300SharedCore
@@ -5149,6 +5151,561 @@ private struct PhoneCameraPreviewLayerView: UIViewRepresentable {
 
         var previewLayer: AVCaptureVideoPreviewLayer {
             layer as! AVCaptureVideoPreviewLayer
+        }
+    }
+}
+
+// MARK: - 7. R9 MapKit Explorer View (Native iOS 17 MapKit + Local Footprint & AI Missions)
+
+struct ExplorerMapSheetView: View {
+    @EnvironmentObject private var vm: BridgeViewModel
+
+    var body: some View {
+        ExplorerMapContent(vm: vm, explorer: vm.explorer)
+    }
+}
+
+private struct ExplorerMapContent: View {
+    @ObservedObject var vm: BridgeViewModel
+    @ObservedObject var explorer: ExplorerLocationManager
+
+    @State private var cameraPosition: MapCameraPosition = .userLocation(fallback: .automatic)
+    @State private var showHistorySheet = false
+    @State private var showExplorerCamera = false
+    @State private var showPinPrompt = false
+    @State private var pinDraftTitle = ""
+    @State private var pinDraftNote = ""
+    @State private var selectedPin: ExplorerMemoryPin?
+
+    var body: some View {
+        ZStack {
+            Map(position: $cameraPosition) {
+                UserAnnotation()
+
+                // Unlocked ~100 m geographic cells (local fog-clearing exploration footprint)
+                ForEach(explorer.exploredCells, id: \.self) { cell in
+                    MapCircle(center: cell.centerCoordinate, radius: 55)
+                        .stroke(Color.teal.opacity(0.42), lineWidth: 1)
+                        .foregroundStyle(Color.teal.opacity(0.22))
+                }
+
+                // Saved walking routes
+                ForEach(explorer.savedSessions) { session in
+                    if session.coordinates.count >= 2 {
+                        MapPolyline(coordinates: session.coordinates)
+                            .stroke(Color.blue.opacity(0.55), lineWidth: 3)
+                    }
+                }
+
+                // Active live recording route
+                if explorer.activeCoordinates.count >= 2 {
+                    MapPolyline(coordinates: explorer.activeCoordinates)
+                        .stroke(Color.orange, lineWidth: 5)
+                }
+
+                // Local memory / photo pins
+                ForEach(explorer.pins) { pin in
+                    Annotation(pin.title, coordinate: pin.coordinate) {
+                        Button {
+                            selectedPin = pin
+                        } label: {
+                            Image(systemName: pin.symbolName)
+                                .font(.body.weight(.bold))
+                                .foregroundStyle(.white)
+                                .frame(width: 32, height: 32)
+                                .background(
+                                    pin.photoRecordID != nil ? Color.orange : Color.teal,
+                                    in: Circle()
+                                )
+                                .overlay(Circle().stroke(Color.white, lineWidth: 2))
+                                .shadow(color: .black.opacity(0.25), radius: 4, y: 2)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .mapStyle(.standard(elevation: .realistic))
+            .mapControls {
+                MapUserLocationButton()
+                MapCompass()
+                MapScaleView()
+            }
+            .ignoresSafeArea(edges: .bottom)
+
+            VStack(spacing: 10) {
+                topExplorerHUD
+
+                if let mission = vm.explorerAIMission {
+                    missionCard(mission)
+                        .padding(.horizontal, 16)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
+
+                Spacer()
+
+                if let pin = selectedPin {
+                    selectedPinCard(pin)
+                        .padding(.horizontal, 16)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+
+                bottomExplorerDeck
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 10)
+            }
+        }
+        .onAppear {
+            explorer.requestLocationAccess()
+            Task {
+                _ = await explorer.resolveCurrentPlaceName()
+            }
+        }
+        .sheet(isPresented: $showHistorySheet) {
+            ExplorerHistorySheet(vm: vm, explorer: explorer)
+        }
+        .fullScreenCover(isPresented: $showExplorerCamera) {
+            QuickCameraPicker { jpegData in
+                Task { await vm.captureExplorerPhotoPin(jpegData) }
+            }
+            .ignoresSafeArea()
+        }
+        .alert("新增探索打卡", isPresented: $showPinPrompt) {
+            TextField("地點或標題（可留空自動帶入）", text: $pinDraftTitle)
+            TextField("隨手記一句心得", text: $pinDraftNote)
+            Button("取消", role: .cancel) {
+                pinDraftTitle = ""
+                pinDraftNote = ""
+            }
+            Button("打卡") {
+                explorer.dropPin(title: pinDraftTitle, note: pinDraftNote)
+                pinDraftTitle = ""
+                pinDraftNote = ""
+            }
+        } message: {
+            Text("標記只儲存在你的 iPhone 本機，不會自動上傳。")
+        }
+    }
+
+    private var topExplorerHUD: some View {
+        HStack(spacing: 8) {
+            Button {
+                vm.showExplorerMap = false
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(.primary)
+                    .frame(width: 40, height: 40)
+                    .background(.ultraThinMaterial, in: Circle())
+                    .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+            }
+            .buttonStyle(.plain)
+
+            Spacer(minLength: 4)
+
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(explorer.trackingState == .recording ? Color.orange : Color.teal)
+                    .frame(width: 8, height: 8)
+                Text("\(explorer.explorerRankTitle) · \(explorer.totalExploredCells) 格 · \(String(format: "%.2f", explorer.combinedDistanceKm)) km")
+                .font(.caption.weight(.bold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.78)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(.ultraThinMaterial, in: Capsule())
+            .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+
+            Spacer(minLength: 4)
+
+            Button {
+                showHistorySheet = true
+            } label: {
+                Image(systemName: "list.bullet")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(.primary)
+                    .frame(width: 40, height: 40)
+                    .background(.ultraThinMaterial, in: Circle())
+                    .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+    }
+
+    private func missionCard(_ text: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "sparkles")
+                    .font(.caption.bold())
+                    .foregroundStyle(.teal)
+                Text("探索靈感")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.teal)
+                if let place = explorer.currentPlaceSummary {
+                    Text("· \(place)")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer()
+                Button {
+                    withAnimation { vm.explorerAIMission = nil }
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+            }
+            Text(text)
+                .font(.subheadline)
+                .foregroundStyle(.primary)
+                .lineSpacing(3)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(14)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .shadow(color: .black.opacity(0.14), radius: 10, y: 4)
+    }
+
+    private func selectedPinCard(_ pin: ExplorerMemoryPin) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label(pin.title, systemImage: pin.symbolName)
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                Spacer()
+                Button {
+                    withAnimation { selectedPin = nil }
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+            }
+
+            if !pin.note.isEmpty {
+                Text(pin.note)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(3)
+            }
+
+            HStack(spacing: 8) {
+                if let recordID = pin.photoRecordID {
+                    Button {
+                        vm.showExplorerMap = false
+                        vm.openRecordInGemini(recordID)
+                    } label: {
+                        Label("看照片", systemImage: "photo")
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .tint(.orange)
+                }
+
+                if let gmapsURL = URL(string: "https://www.google.com/maps/search/?api=1&query=\(pin.latitude),\(pin.longitude)") {
+                    Button {
+                        UIApplication.shared.open(gmapsURL)
+                    } label: {
+                        Label("Google 導航", systemImage: "arrow.triangle.turn.up.right.diamond")
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+
+                Spacer(minLength: 0)
+
+                Button(role: .destructive) {
+                    explorer.deletePin(id: pin.id)
+                    selectedPin = nil
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.caption)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+        }
+        .padding(14)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .shadow(color: .black.opacity(0.14), radius: 10, y: 4)
+    }
+
+    private var bottomExplorerDeck: some View {
+        VStack(spacing: 10) {
+            if let status = explorer.statusMessage {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(explorer.trackingState == .recording ? Color.orange : Color.teal)
+                        .frame(width: 7, height: 7)
+                    Text(status)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.82)
+                    Spacer(minLength: 0)
+                }
+            }
+
+            // Primary Route Control Row
+            HStack(spacing: 8) {
+                switch explorer.trackingState {
+                case .idle:
+                    Button {
+                        explorer.startExploring()
+                    } label: {
+                        Label("開始探索", systemImage: "figure.walk")
+                            .font(.subheadline.weight(.bold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.teal)
+
+                case .recording:
+                    Button {
+                        explorer.pauseExploring()
+                    } label: {
+                        Label("暫停", systemImage: "pause.fill")
+                            .font(.subheadline.weight(.bold))
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.orange)
+
+                    Button {
+                        explorer.stopAndSaveSession()
+                    } label: {
+                        Label("儲存足跡", systemImage: "stop.fill")
+                            .font(.subheadline.weight(.bold))
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.red)
+
+                case .paused:
+                    Button {
+                        explorer.resumeExploring()
+                    } label: {
+                        Label("繼續", systemImage: "play.fill")
+                            .font(.subheadline.weight(.bold))
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.teal)
+
+                    Button {
+                        explorer.stopAndSaveSession()
+                    } label: {
+                        Label("儲存足跡", systemImage: "stop.fill")
+                            .font(.subheadline.weight(.bold))
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.red)
+                }
+            }
+
+            // Secondary Action Row: Symmetric 3-column VStack buttons (Large Dynamic Type safe)
+            HStack(spacing: 8) {
+                Button {
+                    explorer.refreshOneShotLocation()
+                    showPinPrompt = true
+                } label: {
+                    VStack(spacing: 3) {
+                        Image(systemName: "mappin.and.ellipse")
+                            .font(.body.weight(.semibold))
+                        Text("打卡")
+                            .font(.caption.weight(.bold))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(.primary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                    .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    explorer.refreshOneShotLocation()
+                    showExplorerCamera = true
+                } label: {
+                    VStack(spacing: 3) {
+                        Image(systemName: "camera.fill")
+                            .font(.body.weight(.semibold))
+                        Text("拍足跡")
+                            .font(.caption.weight(.bold))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(.primary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                    .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .disabled(vm.isExplorerAIThinking)
+
+                Button {
+                    Task { await vm.askGeminiExplorerMission() }
+                } label: {
+                    VStack(spacing: 3) {
+                        if vm.isExplorerAIThinking {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else {
+                            Image(systemName: "sparkles")
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(.teal)
+                        }
+                        Text("探索任務")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.teal)
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                    .background(Color.teal.opacity(0.14), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .disabled(vm.isExplorerAIThinking)
+            }
+        }
+        .padding(14)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .shadow(color: .black.opacity(0.16), radius: 12, y: 4)
+    }
+}
+
+private struct ExplorerHistorySheet: View {
+    @ObservedObject var vm: BridgeViewModel
+    @ObservedObject var explorer: ExplorerLocationManager
+    @Environment(\.dismiss) private var dismiss
+    @State private var confirmClearAll = false
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("探索成就（僅儲存在本機）") {
+                    LabeledContent("探索稱號", value: explorer.explorerRankTitle)
+                    LabeledContent("已解鎖區塊", value: "\(explorer.totalExploredCells) 格")
+                    LabeledContent("約涵蓋面積", value: String(format: "%.2f km²", explorer.exploredAreaKm2))
+                    LabeledContent("累計里程", value: String(format: "%.2f km", explorer.combinedDistanceKm))
+                    LabeledContent("足跡打卡", value: "\(explorer.pins.count) 處")
+                }
+
+                Section("匯出與隱私") {
+                    ShareLink(
+                        item: explorer.buildGPX(),
+                        preview: SharePreview("BW1300_Explorer.gpx")
+                    ) {
+                        Label("匯出全部足跡為 GPX", systemImage: "square.and.arrow.up")
+                    }
+                    .disabled(explorer.savedSessions.isEmpty && explorer.pins.isEmpty)
+
+                    Button(role: .destructive) {
+                        confirmClearAll = true
+                    } label: {
+                        Label("清除所有本機探索資料", systemImage: "trash")
+                    }
+                    .disabled(explorer.savedSessions.isEmpty && explorer.pins.isEmpty && explorer.exploredCells.isEmpty)
+                }
+
+                if !explorer.pins.isEmpty {
+                    Section("足跡打卡（\(explorer.pins.count)）") {
+                        ForEach(explorer.pins) { pin in
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack {
+                                    Text(pin.title)
+                                        .font(.subheadline.weight(.semibold))
+                                    Spacer()
+                                    Text(pin.createdAt.formatted(date: .abbreviated, time: .shortened))
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                                if !pin.note.isEmpty {
+                                    Text(pin.note)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .swipeActions {
+                                Button(role: .destructive) {
+                                    explorer.deletePin(id: pin.id)
+                                } label: {
+                                    Label("刪除", systemImage: "trash")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Section("路線紀錄（\(explorer.savedSessions.count)）") {
+                    if explorer.savedSessions.isEmpty {
+                        Text("尚未有路線紀錄。點「開始探索」走走看就能解鎖區域並留下路線！")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(explorer.savedSessions) { session in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(session.title)
+                                    .font(.subheadline.weight(.semibold))
+                                Text(
+                                    String(
+                                        format: "%.2f km · 新解鎖 %d 格 · %d 個座標點",
+                                        session.distanceMeters / 1000.0,
+                                        session.unlockedCellCount,
+                                        session.points.count
+                                    )
+                                )
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            }
+                            .swipeActions {
+                                Button(role: .destructive) {
+                                    explorer.deleteSession(id: session.id)
+                                } label: {
+                                    Label("刪除", systemImage: "trash")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("探索日誌")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") { dismiss() }
+                }
+            }
+            .alert("清除所有本機探索資料？", isPresented: $confirmClearAll) {
+                Button("取消", role: .cancel) {}
+                Button("全部清除", role: .destructive) {
+                    explorer.clearAllData()
+                }
+            } message: {
+                Text("這會刪除 iPhone 上所有已解鎖區域、路線紀錄與打卡標記，且無法復原。")
+            }
         }
     }
 }

@@ -9,7 +9,8 @@ struct GlassesSyncView: View {
         GlassesSyncDashboard(
             vm: vm,
             ble: vm.ble,
-            mediaStore: vm.mediaStore
+            mediaStore: vm.mediaStore,
+            explorer: vm.explorer
         )
     }
 }
@@ -18,6 +19,7 @@ private struct GlassesSyncDashboard: View {
     @ObservedObject var vm: BridgeViewModel
     @ObservedObject var ble: GlassesBLEManager
     @ObservedObject var mediaStore: LocalMediaStore
+    @ObservedObject var explorer: ExplorerLocationManager
 
     var body: some View {
         NavigationStack {
@@ -481,6 +483,61 @@ private struct GlassesSyncDashboard: View {
                 }
                 .buttonStyle(.plain)
             }
+
+            // Full-width Card: R9 MapKit Explorer (Footprint, Routes, Photo Pins & Local AI Missions)
+            Button {
+                vm.openExplorerMap()
+            } label: {
+                HStack(spacing: 12) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(Color.teal.opacity(0.14))
+                            .frame(width: 46, height: 46)
+                        Image(systemName: "map.fill")
+                            .font(.title3.weight(.semibold))
+                            .foregroundStyle(.teal)
+                    }
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            Text("探索地圖")
+                                .font(.headline)
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                            Text(explorer.trackingState == .recording ? "紀錄中" : explorer.explorerRankTitle)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(explorer.trackingState == .recording ? .white : .teal)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(
+                                    explorer.trackingState == .recording ? Color.teal : Color.teal.opacity(0.13),
+                                    in: Capsule()
+                                )
+                        }
+                        Text(
+                            explorer.totalExploredCells > 0
+                                ? String(format: "已解鎖 %d 格 · 累計 %.2f km", explorer.totalExploredCells, explorer.combinedDistanceKm)
+                                : "記錄足跡、解鎖區域與 AI 探索任務"
+                        )
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.82)
+                    }
+
+                    Spacer(minLength: 4)
+
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .padding(16)
+                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            }
+            .buttonStyle(.plain)
         }
     }
 

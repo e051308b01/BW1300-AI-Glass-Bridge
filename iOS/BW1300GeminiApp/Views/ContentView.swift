@@ -81,5 +81,9 @@ struct ContentView: View {
             GlassesRTSPLivePreviewView()
                 .environmentObject(vm)
         }
+        .fullScreenCover(isPresented: $vm.showExplorerMap) {
+            ExplorerMapSheetView()
+                .environmentObject(vm)
+        }
     }
 }
