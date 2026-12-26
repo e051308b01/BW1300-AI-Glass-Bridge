@@ -74,9 +74,16 @@ final class GlassesBLEManager: NSObject, ObservableObject {
     private var targetPrefix = BW1300BLEConstants.defaultDevicePrefix
     private var pendingFallbackSSID = "DH-wI-b294"
 
-    private var readyContinuation: CheckedContinuation<Void, Error>?
-    private var ssidContinuation: CheckedContinuation<String, Error>?
-    private var photoContinuation: CheckedContinuation<Data, Error>?
+    private var readyRequestID = UUID()
+    private var photoRequestID = UUID()
+    private var ssidRequestID = UUID()
+    private var ssidRequestIsLive = false
+    private var readyDeadline: Task<Void, Never>?
+    private var photoDeadline: Task<Void, Never>?
+    private var ssidDeadline: Task<Void, Never>?
+    private var readyContinuation: CheckedContinuation<Void, Error>? { didSet { readyDeadline?.cancel(); readyDeadline = nil } }
+    private var ssidContinuation: CheckedContinuation<String, Error>? { didSet { ssidDeadline?.cancel(); ssidDeadline = nil } }
+    private var photoContinuation: CheckedContinuation<Data, Error>? { didSet { photoDeadline?.cancel(); photoDeadline = nil } }
 
     /// Invoked whenever the glasses spontaneously push a complete JPEG over AA15.
     var onUnsolicitedBLEPhoto: (@MainActor (Data) -> Void)?
@@ -146,15 +153,17 @@ final class GlassesBLEManager: NSObject, ObservableObject {
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
             self.readyContinuation?.resume(throwing: GlassesBLEError.timeout("被新的連線請求取代"))
             self.readyContinuation = cont
+            let requestID = UUID()
+            self.readyRequestID = requestID
 
             let manager = self.ensureCentral()
             if manager.state == .poweredOn {
                 self.startDiscovery(on: manager)
             }
 
-            Task { @MainActor [weak self] in
+            self.readyDeadline = Task { @MainActor [weak self] in
                 try? await Task.sleep(nanoseconds: 15_000_000_000)
-                guard let self = self, self.readyContinuation != nil else { return }
+                guard !Task.isCancelled, let self = self, self.readyRequestID == requestID, self.readyContinuation != nil else { return }
                 self.isScanning = false
                 if let c = self.central, c.state == .poweredOn {
                     c.stopScan()
@@ -194,6 +203,8 @@ final class GlassesBLEManager: NSObject, ObservableObject {
         return try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Data, Error>) in
             self.photoContinuation?.resume(throwing: GlassesBLEError.timeout("被新的藍牙拍照請求取代"))
             self.photoContinuation = cont
+            let requestID = UUID()
+            self.photoRequestID = requestID
 
             do {
                 let cmd = BWBLECodec.takePhotoBLECommand(highQuality: highQuality)
@@ -205,9 +216,9 @@ final class GlassesBLEManager: NSObject, ObservableObject {
                 return
             }
 
-            Task { @MainActor [weak self] in
+            self.photoDeadline = Task { @MainActor [weak self] in
                 try? await Task.sleep(nanoseconds: 18_000_000_000)
-                guard let self = self, let pending = self.photoContinuation else { return }
+                guard !Task.isCancelled, let self = self, self.photoRequestID == requestID, let pending = self.photoContinuation else { return }
                 let recovered = BWBLECodec.repairBLEPhotoData(
                     chunks: self.photoChunks,
                     rawBuffer: self.photoBuffer,
@@ -251,6 +262,9 @@ final class GlassesBLEManager: NSObject, ObservableObject {
         return try await withCheckedThrowingContinuation { (cont: CheckedContinuation<String, Error>) in
             self.ssidContinuation?.resume(throwing: GlassesBLEError.timeout("被新的 Wi-Fi 喚醒取代"))
             self.ssidContinuation = cont
+            let requestID = UUID()
+            self.ssidRequestID = requestID
+            self.ssidRequestIsLive = false
 
             do {
                 try self.writeCommand(BWBLECodec.wakeWiFiCommand(), label: "喚醒 Wi-Fi AP 0x39")
@@ -260,9 +274,9 @@ final class GlassesBLEManager: NSObject, ObservableObject {
                 return
             }
 
-            Task { @MainActor [weak self] in
+            self.ssidDeadline = Task { @MainActor [weak self] in
                 try? await Task.sleep(nanoseconds: 10_000_000_000)
-                guard let self = self, let pending = self.ssidContinuation else { return }
+                guard !Task.isCancelled, let self = self, self.ssidRequestID == requestID, let pending = self.ssidContinuation else { return }
                 self.ssidContinuation = nil
                 self.statusText = "眼鏡 Wi-Fi 熱點應已開啟：\(self.pendingFallbackSSID)"
                 pending.resume(returning: self.pendingFallbackSSID)
@@ -281,6 +295,9 @@ final class GlassesBLEManager: NSObject, ObservableObject {
         return try await withCheckedThrowingContinuation { (cont: CheckedContinuation<String, Error>) in
             self.ssidContinuation?.resume(throwing: GlassesBLEError.timeout("被新的直播 Wi-Fi 喚醒取代"))
             self.ssidContinuation = cont
+            let requestID = UUID()
+            self.ssidRequestID = requestID
+            self.ssidRequestIsLive = true
 
             do {
                 try self.writeCommand(BWBLECodec.startLiveWiFiCommand(), label: "啟動直播 Wi-Fi 0x67 (30)")
@@ -290,9 +307,9 @@ final class GlassesBLEManager: NSObject, ObservableObject {
                 return
             }
 
-            Task { @MainActor [weak self] in
+            self.ssidDeadline = Task { @MainActor [weak self] in
                 try? await Task.sleep(nanoseconds: 8_000_000_000)
-                guard let self = self, let pending = self.ssidContinuation else { return }
+                guard !Task.isCancelled, let self = self, self.ssidRequestID == requestID, let pending = self.ssidContinuation else { return }
                 self.ssidContinuation = nil
                 self.statusText = "已送出 0x67 直播喚醒（請確認 iPhone 已連上眼鏡 Wi-Fi）"
                 pending.resume(returning: self.discoveredSSID ?? self.pendingFallbackSSID)
@@ -688,9 +705,10 @@ final class GlassesBLEManager: NSObject, ObservableObject {
                 statusText = "眼鏡 Wi-Fi 已啟動（\(pendingFallbackSSID)）"
                 appendLog(direction: "RX", summary: "Wi-Fi 喚醒成功 0x39 (0x01)", rawHex: rawHex)
                 // Give 0x25 1.2s to report a custom SSID; otherwise return immediately!
+                let requestID = ssidRequestID
                 Task { @MainActor [weak self] in
                     try? await Task.sleep(nanoseconds: 1_200_000_000)
-                    guard !Task.isCancelled, let self = self, let pending = self.ssidContinuation else { return }
+                    guard !Task.isCancelled, let self = self, self.ssidRequestID == requestID, self.ssidRequestIsLive == false, let pending = self.ssidContinuation else { return }
                     self.ssidContinuation = nil
                     pending.resume(returning: self.pendingFallbackSSID)
                 }
@@ -698,7 +716,7 @@ final class GlassesBLEManager: NSObject, ObservableObject {
                 isGlassesWiFiActive = false
                 statusText = "眼鏡拒絕開啟 Wi-Fi（請確認電量 > 15% 且未充電）"
                 appendLog(direction: "RX", summary: "Wi-Fi 喚醒被拒 0x39 (0x00)", rawHex: rawHex)
-                if let pending = ssidContinuation {
+                if !ssidRequestIsLive, let pending = ssidContinuation {
                     ssidContinuation = nil
                     pending.resume(throwing: GlassesBLEError.wifiRefusedLowBatteryOrCharging)
                 }
@@ -710,15 +728,16 @@ final class GlassesBLEManager: NSObject, ObservableObject {
             if accepted {
                 isGlassesWiFiActive = true
                 statusText = "直播 Wi-Fi 0x67 已回應（\(pendingFallbackSSID)）"
+                let requestID = ssidRequestID
                 Task { @MainActor [weak self] in
                     try? await Task.sleep(nanoseconds: 1_500_000_000)
-                    guard !Task.isCancelled, let self = self, let pending = self.ssidContinuation else { return }
+                    guard !Task.isCancelled, let self = self, self.ssidRequestID == requestID, self.ssidRequestIsLive == true, let pending = self.ssidContinuation else { return }
                     self.ssidContinuation = nil
                     pending.resume(returning: self.discoveredSSID ?? self.pendingFallbackSSID)
                 }
             } else {
                 statusText = "眼鏡拒絕 0x67 直播 Wi-Fi（\(payloadHex)）"
-                if let pending = ssidContinuation {
+                if ssidRequestIsLive, let pending = ssidContinuation {
                     ssidContinuation = nil
                     pending.resume(throwing: GlassesBLEError.wifiRefusedLowBatteryOrCharging)
                 }
