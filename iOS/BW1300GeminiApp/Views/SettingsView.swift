@@ -156,7 +156,7 @@ private struct SettingsContent: View {
                     NavigationLink {
                         DeveloperDiagnosticsView(vm: vm, ble: ble)
                     } label: {
-                        Label("進階連線與開發者診斷", systemImage: "wrench.and.screwdriver")
+                        Label("進階設定與連線參數", systemImage: "slider.horizontal.3")
                     }
                 }
 
@@ -182,78 +182,9 @@ private struct DeveloperDiagnosticsView: View {
     @State private var wifiPasswordInput = ""
     @State private var feedbackMessage = ""
     @State private var showBLELog = false
-    @State private var copiedProbeReport = false
 
     var body: some View {
         Form {
-            Section {
-                Button {
-                    copiedProbeReport = false
-                    Task { await vm.wakeLivePreviewWiFi0x67() }
-                } label: {
-                    HStack {
-                        Label("步驟 1：喚醒直播 Wi-Fi（BLE 0x67）", systemImage: "dot.radiowaves.left.and.right")
-                        Spacer()
-                        if vm.isLiveLooking {
-                            ProgressView()
-                                .controlSize(.small)
-                        }
-                    }
-                }
-                .disabled(vm.isLiveLooking)
-
-                Button {
-                    if let url = URL(string: UIApplication.openSettingsURLString) {
-                        UIApplication.shared.open(url)
-                    }
-                } label: {
-                    Label("開啟 iOS 設定（確認連上眼鏡 Wi-Fi）", systemImage: "wifi")
-                }
-
-                Button {
-                    copiedProbeReport = false
-                    Task { await vm.runFullRTSPSDPProbe() }
-                } label: {
-                    HStack {
-                        Label("步驟 2：掃描 RTSP SDP（554 / 8554 / 2019）", systemImage: "video.badge.waveform")
-                        Spacer()
-                        if vm.isLiveLooking {
-                            ProgressView()
-                                .controlSize(.small)
-                        }
-                    }
-                }
-                .disabled(vm.isLiveLooking)
-
-                Button(role: .destructive) {
-                    vm.stopLivePreviewWiFi0x67()
-                } label: {
-                    Label("停止直播 Wi-Fi（BLE 0x67 00・省電降溫）", systemImage: "stop.circle")
-                }
-
-                if let report = vm.liveCameraProbeReport {
-                    Button {
-                        UIPasteboard.general.string = report
-                        copiedProbeReport = true
-                    } label: {
-                        Label(
-                            copiedProbeReport ? "已複製報告 ✅（可直接貼回聊天）" : "一鍵複製探測報告",
-                            systemImage: copiedProbeReport ? "checkmark.circle.fill" : "doc.on.doc"
-                        )
-                    }
-                    .foregroundStyle(copiedProbeReport ? .green : .accentColor)
-
-                    Text(report)
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
-                }
-            } header: {
-                Text("RTSP 即時預覽實測（階段一）")
-            } footer: {
-                Text("先點步驟 1 喚醒眼鏡直播熱點 → 確認 iPhone 右上角已連上眼鏡 Wi-Fi（非 4G/5G）→ 點步驟 2 掃描各埠 SDP，完成後按「一鍵複製探測報告」即可；測完請點「停止直播 Wi-Fi」避免鏡腳發熱。")
-            }
-
             Section("自訂模型名稱") {
                 TextField("自訂模型名稱", text: $vm.geminiModel)
                     .textInputAutocapitalization(.never)
@@ -321,40 +252,12 @@ private struct DeveloperDiagnosticsView: View {
                 )
             }
 
-            Section("協定診斷") {
-                Button {
-                    Task { await vm.testLiveViewSnapshotAndRTSP() }
+            Section {
+                Button(role: .destructive) {
+                    vm.stopLivePreviewWiFi0x67()
+                    feedbackMessage = "已送出停止眼鏡直播熱點指令（BLE 0x67 00）。"
                 } label: {
-                    HStack {
-                        Label("測試眼鏡即時截圖（2015+2017/2018 + RTSP）", systemImage: "bolt.circle")
-                        Spacer()
-                        if vm.isLiveLooking {
-                            ProgressView()
-                                .controlSize(.small)
-                        }
-                    }
-                }
-                .disabled(vm.isLiveLooking)
-
-                Button {
-                    Task { await vm.runLiveCameraProbe() }
-                } label: {
-                    HStack {
-                        Label("偵測眼鏡即時鏡頭能力", systemImage: "eye")
-                        Spacer()
-                        if vm.isLiveLooking {
-                            ProgressView()
-                                .controlSize(.small)
-                        }
-                    }
-                }
-                .disabled(vm.isLiveLooking)
-
-                if let report = vm.liveCameraProbeReport {
-                    Text(report)
-                        .font(.caption.monospaced())
-                        .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
+                    Label("關閉眼鏡直播熱點（省電降溫）", systemImage: "stop.circle")
                 }
 
                 DisclosureGroup("BLE 即時封包紀錄（\(ble.eventLog.count)）", isExpanded: $showBLELog) {
@@ -382,6 +285,8 @@ private struct DeveloperDiagnosticsView: View {
                         }
                     }
                 }
+            } header: {
+                Text("維護與除錯")
             }
 
             if !feedbackMessage.isEmpty {
@@ -392,7 +297,7 @@ private struct DeveloperDiagnosticsView: View {
                 }
             }
         }
-        .navigationTitle("進階與開發者診斷")
+        .navigationTitle("進階設定")
         .navigationBarTitleDisplayMode(.inline)
     }
 }

@@ -122,11 +122,11 @@ private struct GlassesSyncDashboard: View {
                         Task { await vm.startSmartSync() }
                     } label: {
                         Label(vm.isOnGlassesWiFi ? "抓原圖" : "同步原圖", systemImage: "arrow.down.circle")
-                            .font(.footnote.weight(.semibold))
+                            .font(.subheadline.weight(.semibold))
                             .fixedSize(horizontal: true, vertical: false)
                     }
                     .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .controlSize(.regular)
                     .tint(vm.isOnGlassesWiFi ? .green : .accentColor)
                     .disabled(vm.isPipelineBusy)
                 }
@@ -215,34 +215,37 @@ private struct GlassesSyncDashboard: View {
         }
     }
 
-    // MARK: - 2. Apple Health / Home Style Primary Action Cards
+    // MARK: - 2. Hero Live Viewfinder + Clean 2x2 Large Feature Tiles
 
     private var primaryActionsGrid: some View {
         VStack(spacing: 12) {
-            // Hero Wide Card: Look Through Glasses
+            // Top Hero Card: First-Person Live Preview + 4G Simultaneous AI
             Button {
-                Task { await vm.captureThroughGlassesBLEAndAskGemini() }
+                vm.showRTSPLivePreview = true
             } label: {
-                HStack(spacing: 14) {
+                HStack(spacing: 15) {
                     ZStack {
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .fill(Color.blue.opacity(0.12))
-                            .frame(width: 48, height: 48)
-                        if vm.isCapturingBLEPhoto {
-                            ProgressView()
-                                .tint(.blue)
-                        } else {
-                            Image(systemName: "eye.fill")
-                                .font(.title3.weight(.semibold))
-                                .foregroundStyle(.blue)
-                        }
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .fill(Color.red.opacity(0.14))
+                            .frame(width: 56, height: 56)
+                        Image(systemName: "video.fill")
+                            .font(.title2.weight(.semibold))
+                            .foregroundStyle(.red)
                     }
 
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(vm.isCapturingBLEPhoto ? "讀取眼前畫面..." : "眼鏡看眼前")
-                            .font(.headline)
-                            .foregroundStyle(.primary)
-                        Text(ble.photoTransferProgress ?? "藍牙直拍・耳機播報")
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(spacing: 8) {
+                            Text("眼鏡即時預覽")
+                                .font(.title3.weight(.bold))
+                                .foregroundStyle(.primary)
+                            Text(vm.selectedVisionMode.shortTitle)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.red)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(Color.red.opacity(0.12), in: Capsule())
+                        }
+                        Text("第一人稱即時畫面 · 4G 同步問 AI 與語音互動")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -251,31 +254,65 @@ private struct GlassesSyncDashboard: View {
                     Spacer(minLength: 4)
 
                     Image(systemName: "chevron.right")
-                        .font(.footnote.weight(.semibold))
+                        .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.tertiary)
                 }
-                .padding(16)
-                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .padding(18)
+                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
             }
             .buttonStyle(.plain)
-            .disabled(vm.isCapturingBLEPhoto)
 
-            // Twin Clean Square Tiles: Voice Chat + Simultaneous Interpretation
+            // Row 1: BLE Look Through Glasses + Pure Voice Chat
             HStack(spacing: 12) {
+                Button {
+                    Task { await vm.captureThroughGlassesBLEAndAskGemini() }
+                } label: {
+                    VStack(alignment: .leading, spacing: 14) {
+                        ZStack {
+                            Circle()
+                                .fill(Color.blue.opacity(0.13))
+                                .frame(width: 48, height: 48)
+                            if vm.isCapturingBLEPhoto {
+                                ProgressView()
+                                    .tint(.blue)
+                            } else {
+                                Image(systemName: "eye.fill")
+                                    .font(.title3.weight(.semibold))
+                                    .foregroundStyle(.blue)
+                            }
+                        }
+
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(vm.isCapturingBLEPhoto ? "讀取眼前..." : "眼鏡看眼前")
+                                .font(.headline)
+                                .foregroundStyle(.primary)
+                            Text(ble.photoTransferProgress ?? "藍牙快拍・免切 Wi-Fi")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    .padding(16)
+                    .frame(maxWidth: .infinity, minHeight: 124, alignment: .leading)
+                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .disabled(vm.isCapturingBLEPhoto)
+
                 Button {
                     vm.openVoiceAssistant(startFresh: false)
                 } label: {
                     VStack(alignment: .leading, spacing: 14) {
                         ZStack {
                             Circle()
-                                .fill(Color.indigo.opacity(0.12))
-                                .frame(width: 42, height: 42)
+                                .fill(Color.indigo.opacity(0.13))
+                                .frame(width: 48, height: 48)
                             Image(systemName: "waveform")
-                                .font(.headline.weight(.semibold))
+                                .font(.title3.weight(.semibold))
                                 .foregroundStyle(.indigo)
                         }
 
-                        VStack(alignment: .leading, spacing: 2) {
+                        VStack(alignment: .leading, spacing: 3) {
                             Text("語音聊")
                                 .font(.headline)
                                 .foregroundStyle(.primary)
@@ -286,11 +323,14 @@ private struct GlassesSyncDashboard: View {
                         }
                     }
                     .padding(16)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    .frame(maxWidth: .infinity, minHeight: 124, alignment: .leading)
+                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
                 }
                 .buttonStyle(.plain)
+            }
 
+            // Row 2: Simultaneous Interpretation + Pocket Companion
+            HStack(spacing: 12) {
                 Button {
                     vm.openInterpreter()
                 } label: {
@@ -298,22 +338,22 @@ private struct GlassesSyncDashboard: View {
                         HStack {
                             ZStack {
                                 Circle()
-                                    .fill(Color.orange.opacity(0.13))
-                                    .frame(width: 42, height: 42)
+                                    .fill(Color.orange.opacity(0.14))
+                                    .frame(width: 48, height: 48)
                                 Image(systemName: "captions.bubble.fill")
-                                    .font(.headline.weight(.semibold))
+                                    .font(.title3.weight(.semibold))
                                     .foregroundStyle(.orange)
                             }
                             Spacer()
                             Text("\(vm.interpreterSource.shortName)→\(vm.interpreterTarget.shortName)")
-                                .font(.caption2.weight(.semibold))
+                                .font(.caption.weight(.semibold))
                                 .foregroundStyle(.orange)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 3)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
                                 .background(Color.orange.opacity(0.12), in: Capsule())
                         }
 
-                        VStack(alignment: .leading, spacing: 2) {
+                        VStack(alignment: .leading, spacing: 3) {
                             Text("同聲傳譯")
                                 .font(.headline)
                                 .foregroundStyle(.primary)
@@ -324,122 +364,86 @@ private struct GlassesSyncDashboard: View {
                         }
                     }
                     .padding(16)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    .frame(maxWidth: .infinity, minHeight: 124, alignment: .leading)
+                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    vm.selectedTab = .pet
+                } label: {
+                    VStack(alignment: .leading, spacing: 14) {
+                        HStack {
+                            ZStack {
+                                Circle()
+                                    .fill(Color.purple.opacity(0.13))
+                                    .frame(width: 48, height: 48)
+                                Image(systemName: vm.viveeState.persona.badgeIcon)
+                                    .font(.title3.weight(.semibold))
+                                    .foregroundStyle(.purple)
+                            }
+                            Spacer()
+                            Text("Lv.\(vm.viveeState.level)")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.purple)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(Color.purple.opacity(0.12), in: Capsule())
+                        }
+
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(vm.viveeState.displayName)
+                                .font(.headline)
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                            Text("\(vm.viveeState.persona.name) · 體感陪聊")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    .padding(16)
+                    .frame(maxWidth: .infinity, minHeight: 124, alignment: .leading)
+                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
                 }
                 .buttonStyle(.plain)
             }
         }
     }
 
-    // MARK: - 3. Native Apple Grouped Utility List
+    // MARK: - 3. Resume Latest Voice Session (Only shown when available)
 
+    @ViewBuilder
     private var quickUtilityList: some View {
-        VStack(spacing: 0) {
+        if let latestSession = mediaStore.voiceSessions.first {
             Button {
-                vm.selectedTab = .pet
+                vm.openVoiceSession(latestSession.id)
             } label: {
                 HStack(spacing: 12) {
-                    Image(systemName: vm.viveeState.persona.badgeIcon)
-                        .font(.body.weight(.medium))
-                        .foregroundStyle(.purple)
-                        .frame(width: 28)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(vm.viveeState.displayName)
-                            .font(.body)
-                            .foregroundStyle(.primary)
-                        Text("\(vm.viveeState.persona.name) · Lv.\(vm.viveeState.level)")
-                            .font(.caption)
+                    Image(systemName: "clock.arrow.circlepath")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(.indigo)
+                        .frame(width: 30)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("繼續上次對話")
+                            .font(.caption.weight(.medium))
                             .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.tertiary)
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 13)
-            }
-            .buttonStyle(.plain)
-
-            Divider().padding(.leading, 56)
-
-            Button {
-                vm.showRTSPLivePreview = true
-            } label: {
-                HStack(spacing: 12) {
-                    Image(systemName: "video.fill")
-                        .font(.body.weight(.medium))
-                        .foregroundStyle(.red)
-                        .frame(width: 28)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("眼鏡即時預覽")
-                            .font(.body)
-                            .foregroundStyle(.primary)
-                        Text("第一人稱 RTSP 觀景窗 · 截圖問 AI")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.tertiary)
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 13)
-            }
-            .buttonStyle(.plain)
-
-            Divider().padding(.leading, 56)
-
-            Button {
-                vm.showQuickCamera = true
-            } label: {
-                HStack(spacing: 12) {
-                    Image(systemName: "camera")
-                        .font(.body.weight(.medium))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 28)
-                    Text("手機快拍問 AI")
-                        .font(.body)
-                        .foregroundStyle(.primary)
-                    Spacer()
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.tertiary)
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 13)
-            }
-            .buttonStyle(.plain)
-
-            if let latestSession = mediaStore.voiceSessions.first {
-                Divider().padding(.leading, 56)
-
-                Button {
-                    vm.openVoiceSession(latestSession.id)
-                } label: {
-                    HStack(spacing: 12) {
-                        Image(systemName: "clock")
-                            .font(.body.weight(.medium))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 28)
-                        Text("續聊：\(latestSession.title)")
-                            .font(.body)
+                        Text(latestSession.title)
+                            .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.primary)
                             .lineLimit(1)
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.tertiary)
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 13)
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.tertiary)
                 }
-                .buttonStyle(.plain)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 14)
+                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
             }
+            .buttonStyle(.plain)
         }
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
     }
 
     // MARK: - 4. Apple Photos-Style Recent Captures Strip
