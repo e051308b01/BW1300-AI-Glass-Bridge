@@ -2396,13 +2396,20 @@ final class GeminiLiveTranslateEngine: ObservableObject {
     @Published var lastErrorMessage: String?
 
     /// Invoked whenever a translated utterance finishes (or pauses cleanly) so BridgeViewModel appends a bilingual card.
-    var onCommitLivePair: (@MainActor (_ sourceText: String, _ translatedText: String) -> Void)?
+    var onCommitLivePair: (@MainActor (
+        _ sourceText: String,
+        _ translatedText: String,
+        _ sourceLanguage: InterpreterLanguage,
+        _ targetLanguage: InterpreterLanguage
+    ) -> Void)?
     /// Invoked when an error occurs so BridgeViewModel can surface it or offer legacy fallback.
     var onEngineError: (@MainActor (_ message: String, _ suggestLegacyFallback: Bool) -> Void)?
 
     private let wsQueue = DispatchQueue(label: "bw1300.gemini.livetranslate.ws", qos: .userInitiated)
     private let audioEngine = AVAudioEngine()
-    private let resampler = LiveAudioResampler()
+    private var resampler = LiveAudioResampler()
+    private var audioGraphFence: R42TranslateReceiveFence?
+    private var inputTapInstalled = false
     private let playbackBuffer = LivePCMPlaybackBuffer()
     private let transportBox = LiveTransportBox()
     private let outputMuteBox = LiveMuteBox()
@@ -2413,6 +2420,7 @@ final class GeminiLiveTranslateEngine: ObservableObject {
         interleaved: false
     )!
 
+    private var receiveFence: R42TranslateReceiveFence?
     private var sourceNode: AVAudioSourceNode?
     private var urlSession: URLSession?
     private var urlSessionDelegate: LiveURLSessionDelegate?
@@ -2420,16 +2428,19 @@ final class GeminiLiveTranslateEngine: ObservableObject {
     private var nwConnection: NWConnection?
     private var sessionID: Int = 0
     private var setupCompleted = false
-    private var audioSessionActive = false
+    private let audioSessionWork = R42AudioSessionWork()
     private var reconnectAttempts = 0
+    private var reconnectTask: Task<Void, Never>?
     private var routeRebuildTask: Task<Void, Never>?
     private var setupTimeoutTask: Task<Void, Never>?
     private var speakingMonitorTask: Task<Void, Never>?
     private var segmentFlushTask: Task<Void, Never>?
+    private var segmentFlushTicket = UUID()
     private var routeObserver: NSObjectProtocol?
     private var lastLevelUpdateAt: TimeInterval = 0
 
     private var activeAPIKey = ""
+    private var activeRecordSourceLanguage: InterpreterLanguage = .traditionalChinese
     private var activeTargetLanguage: InterpreterLanguage = .traditionalChinese
     private var activeHeadsetMode: InterpreterHeadsetMode = .airPods
     private var activeVoiceStyle: InterpreterVoiceStyle = .voiceReplication
@@ -2458,13 +2469,16 @@ final class GeminiLiveTranslateEngine: ObservableObject {
 
     func start(
         apiKey: String,
+        recordSourceLanguage: InterpreterLanguage = .traditionalChinese,
         targetLanguage: InterpreterLanguage,
         headsetMode: InterpreterHeadsetMode,
         voiceStyle: InterpreterVoiceStyle,
         preferCellular: Bool,
         outputMuted: Bool
     ) async {
+        guard !Task.isCancelled else { return }
         stop(deactivateAudioSession: false, userInitiated: false)
+        let startSID = sessionID
 
         let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmedKey.isEmpty else {
@@ -2479,6 +2493,15 @@ final class GeminiLiveTranslateEngine: ObservableObject {
         statusText = "正在確認麥克風權限..."
 
         let micAllowed = await AVAudioApplication.requestRecordPermission()
+
+        // A stopped or superseded start must never revive the old session.
+        guard sessionID == startSID else { return }
+
+        guard !Task.isCancelled else {
+            stop(deactivateAudioSession: false, userInitiated: true)
+            return
+        }
+
         guard micAllowed else {
             isConnecting = false
             let msg = VoiceAssistantError.micPermissionDenied.localizedDescription
@@ -2489,6 +2512,7 @@ final class GeminiLiveTranslateEngine: ObservableObject {
         }
 
         activeAPIKey = trimmedKey
+        activeRecordSourceLanguage = recordSourceLanguage
         activeTargetLanguage = targetLanguage
         activeHeadsetMode = headsetMode
         activeVoiceStyle = voiceStyle
@@ -2501,6 +2525,8 @@ final class GeminiLiveTranslateEngine: ObservableObject {
 
     func stop(deactivateAudioSession: Bool = false, userInitiated: Bool = true) {
         sessionID += 1
+        reconnectTask?.cancel()
+        reconnectTask = nil
         setupTimeoutTask?.cancel()
         setupTimeoutTask = nil
         routeRebuildTask?.cancel()
@@ -2551,10 +2577,20 @@ final class GeminiLiveTranslateEngine: ObservableObject {
                 fallbackSpeakerOnly: activeHeadsetMode == .speaker
             )
         } catch {
+            guard sid == sessionID else { return }
+            if Task.isCancelled {
+                stop(deactivateAudioSession: false, userInitiated: true)
+                return
+            }
+
             do {
                 try await configureInterpreterAudioSessionAsync(headsetMode: .speaker, fallbackSpeakerOnly: true)
             } catch {
                 guard sid == sessionID else { return }
+                if Task.isCancelled {
+                    stop(deactivateAudioSession: false, userInitiated: true)
+                    return
+                }
                 isConnecting = false
                 let msg = "無法啟動音訊裝置：\(error.localizedDescription)"
                 lastErrorMessage = msg
@@ -2565,6 +2601,10 @@ final class GeminiLiveTranslateEngine: ObservableObject {
         }
 
         guard sid == sessionID else { return }
+        if Task.isCancelled {
+            stop(deactivateAudioSession: false, userInitiated: true)
+            return
+        }
 
         guard let encodedKey = activeAPIKey.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
               let url = URL(string: "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=\(encodedKey)") else {
@@ -2594,27 +2634,49 @@ final class GeminiLiveTranslateEngine: ObservableObject {
         }
     }
 
+    private func ownsStandardTransport(
+        sid: Int, delegate: LiveURLSessionDelegate
+    ) -> Bool {
+        sessionID == sid && urlSessionDelegate === delegate
+    }
+
+    private func ownsCellularTransport(
+        sid: Int, connection: NWConnection
+    ) -> Bool {
+        sessionID == sid && nwConnection === connection
+    }
+
     private func openStandardURLSessionWebSocket(url: URL, sid: Int) {
         closeActiveTransport()
+        receiveFence = R42TranslateReceiveFence()
 
         let delegate = LiveURLSessionDelegate()
-        delegate.onOpen = { [weak self] in
-            Task { @MainActor [weak self] in
-                guard let self, self.sessionID == sid else { return }
+        delegate.onOpen = { [weak self, weak delegate] in
+            Task { @MainActor [weak self, weak delegate] in
+                guard let self, let delegate,
+                      self.ownsStandardTransport(
+                        sid: sid, delegate: delegate
+                      ) else { return }
                 self.statusText = "已建立通道，正在初始化直譯引擎..."
                 self.sendTranslateSetupMessage()
             }
         }
-        delegate.onClose = { [weak self] closeCode, reasonData in
+        delegate.onClose = { [weak self, weak delegate] closeCode, reasonData in
             let reason = Self.decodeCloseReason(reasonData)
-            Task { @MainActor [weak self] in
-                guard let self, self.sessionID == sid else { return }
+            Task { @MainActor [weak self, weak delegate] in
+                guard let self, let delegate,
+                      self.ownsStandardTransport(
+                        sid: sid, delegate: delegate
+                      ) else { return }
                 self.handleServerClose(sid: sid, codeDesc: "\(closeCode.rawValue)", reason: reason)
             }
         }
-        delegate.onCompleteWithError = { [weak self] error in
-            Task { @MainActor [weak self] in
-                guard let self, self.sessionID == sid else { return }
+        delegate.onCompleteWithError = { [weak self, weak delegate] error in
+            Task { @MainActor [weak self, weak delegate] in
+                guard let self, let delegate,
+                      self.ownsStandardTransport(
+                        sid: sid, delegate: delegate
+                      ) else { return }
                 let nsErr = error as NSError
                 if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled { return }
                 self.handleFailure(
@@ -2643,6 +2705,7 @@ final class GeminiLiveTranslateEngine: ObservableObject {
     }
 
     private func receiveNextURLSessionMessage(on task: URLSessionWebSocketTask, sid: Int) {
+        guard let fence = receiveFence else { return }
         let localPlayback = playbackBuffer
         let localMute = outputMuteBox
         task.receive { [weak self] result in
@@ -2657,7 +2720,7 @@ final class GeminiLiveTranslateEngine: ObservableObject {
                 }
 
                 let event = payloadData.flatMap {
-                    Self.parseAndEnqueueOffMain($0, playbackBuffer: localPlayback, muteBox: localMute)
+                    Self.parseAndEnqueueOffMain($0, playbackBuffer: localPlayback, muteBox: localMute, fence: fence)
                 }
 
                 Task { @MainActor [weak self] in
@@ -2689,6 +2752,7 @@ final class GeminiLiveTranslateEngine: ObservableObject {
 
     private func openCellularNWWebSocket(url: URL, sid: Int) {
         closeActiveTransport()
+        receiveFence = R42TranslateReceiveFence()
 
         let wsOptions = NWProtocolWebSocket.Options()
         wsOptions.autoReplyPing = true
@@ -2702,9 +2766,12 @@ final class GeminiLiveTranslateEngine: ObservableObject {
         self.nwConnection = conn
         self.transportBox.setNWConnection(conn)
 
-        conn.stateUpdateHandler = { [weak self] state in
-            Task { @MainActor [weak self] in
-                guard let self, self.sessionID == sid else { return }
+        conn.stateUpdateHandler = { [weak self, weak conn] state in
+            Task { @MainActor [weak self, weak conn] in
+                guard let self, let conn,
+                      self.ownsCellularTransport(
+                        sid: sid, connection: conn
+                      ) else { return }
                 switch state {
                 case .ready:
                     self.statusText = "已建立行動通道，正在初始化直譯引擎..."
@@ -2736,13 +2803,16 @@ final class GeminiLiveTranslateEngine: ObservableObject {
     }
 
     private func receiveNextNWMessage(on conn: NWConnection, sid: Int) {
+        guard let fence = receiveFence else { return }
         let localPlayback = playbackBuffer
         let localMute = outputMuteBox
         conn.receiveMessage { [weak self] data, context, _, error in
             guard let self else { return }
             if let error {
                 Task { @MainActor in
-                    guard self.sessionID == sid else { return }
+                    guard self.ownsCellularTransport(
+                        sid: sid, connection: conn
+                    ) else { return }
                     self.handleFailure(
                         sid: sid,
                         message: "即時直譯連線中斷：\(error.localizedDescription)",
@@ -2758,7 +2828,9 @@ final class GeminiLiveTranslateEngine: ObservableObject {
                 let codeDesc = wsMeta.map { Self.describeCloseCode($0.closeCode) } ?? "closed"
                 let reason = Self.decodeCloseReason(data)
                 Task { @MainActor in
-                    guard self.sessionID == sid else { return }
+                    guard self.ownsCellularTransport(
+                        sid: sid, connection: conn
+                    ) else { return }
                     self.handleServerClose(sid: sid, codeDesc: codeDesc, reason: reason)
                 }
                 return
@@ -2767,7 +2839,7 @@ final class GeminiLiveTranslateEngine: ObservableObject {
             let event: LiveServerParsedEvent? = {
                 guard let data, !data.isEmpty,
                       (wsMeta == nil || wsMeta?.opcode == .text || wsMeta?.opcode == .binary) else { return nil }
-                return Self.parseAndEnqueueOffMain(data, playbackBuffer: localPlayback, muteBox: localMute)
+                return Self.parseAndEnqueueOffMain(data, playbackBuffer: localPlayback, muteBox: localMute, fence: fence)
             }()
 
             Task { @MainActor in
@@ -2783,6 +2855,7 @@ final class GeminiLiveTranslateEngine: ObservableObject {
     }
 
     private func sendTranslateSetupMessage() {
+        guard let fence = receiveFence else { return }
         var generationConfig: [String: Any] = [
             "responseModalities": ["AUDIO"],
             "translationConfig": [
@@ -2813,8 +2886,10 @@ final class GeminiLiveTranslateEngine: ObservableObject {
         ]
 
         let payload: [String: Any] = ["setup": setupBody]
-        wsQueue.async { [transportBox] in
-            transportBox.sendJSONObject(payload)
+        wsQueue.async { [transportBox, fence] in
+            let _: Void? = fence.withActive {
+                transportBox.sendJSONObject(payload)
+            }
         }
     }
 
@@ -2834,16 +2909,19 @@ final class GeminiLiveTranslateEngine: ObservableObject {
     private nonisolated static func parseAndEnqueueOffMain(
         _ data: Data,
         playbackBuffer: LivePCMPlaybackBuffer,
-        muteBox: LiveMuteBox
+        muteBox: LiveMuteBox,
+        fence: R42TranslateReceiveFence
     ) -> LiveServerParsedEvent? {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return nil
         }
 
         var event = LiveServerParsedEvent()
+        var pcmChunks: [Data] = []
+        var shouldEndTurn = false
         if root["setupComplete"] != nil {
             event.isSetupComplete = true
-            return event
+            return fence.withActive { event }
         }
         if root["goAway"] != nil {
             event.isGoAway = true
@@ -2851,7 +2929,6 @@ final class GeminiLiveTranslateEngine: ObservableObject {
 
         if let serverContent = root["serverContent"] as? [String: Any] {
             if let interrupted = serverContent["interrupted"] as? Bool, interrupted {
-                playbackBuffer.clear()
                 event.isInterrupted = true
             }
 
@@ -2873,24 +2950,33 @@ final class GeminiLiveTranslateEngine: ObservableObject {
                        mime.lowercased().hasPrefix("audio/"),
                        let b64 = inlineData["data"] as? String,
                        let pcmData = Data(base64Encoded: b64) {
-                        if !muteBox.isMuted {
-                            playbackBuffer.enqueue(pcm16LittleEndian: pcmData)
-                            event.receivedAudio = true
-                        }
+                        pcmChunks.append(pcmData)
                     }
                 }
             }
 
             let turnDone = (serverContent["turnComplete"] as? Bool) == true
             let genDone = (serverContent["generationComplete"] as? Bool) == true
-            if turnDone || genDone {
-                playbackBuffer.markTurnEnded()
-            }
+            shouldEndTurn = turnDone || genDone
             if turnDone {
                 event.isTurnComplete = true
             }
         }
-        return event
+        return fence.withActive {
+            if event.isInterrupted {
+                playbackBuffer.clear()
+            }
+            for pcmData in pcmChunks {
+                if !muteBox.isMuted {
+                    playbackBuffer.enqueue(pcm16LittleEndian: pcmData)
+                    event.receivedAudio = true
+                }
+            }
+            if shouldEndTurn {
+                playbackBuffer.markTurnEnded()
+            }
+            return event
+        }
     }
 
     private func applyServerEvent(_ event: LiveServerParsedEvent, sid: Int) {
@@ -2910,17 +2996,25 @@ final class GeminiLiveTranslateEngine: ObservableObject {
                 startSpeakingStateMonitor(sid: sid)
                 statusText = "聆聽直譯中 · 自動偵測 70+ 語"
             } catch {
+                guard let fallbackFence = receiveFence else { return }
                 Task { @MainActor [weak self] in
-                    guard let self, self.sessionID == sid else { return }
+                    guard !Task.isCancelled, let self,
+                          self.sessionID == sid,
+                          self.receiveFence === fallbackFence else { return }
                     do {
                         try await self.configureInterpreterAudioSessionAsync(headsetMode: .speaker, fallbackSpeakerOnly: true)
-                        guard self.sessionID == sid else { return }
+                        guard !Task.isCancelled,
+                              self.sessionID == sid,
+                              self.receiveFence === fallbackFence else { return }
                         try self.startAudioEngineGraph()
                         self.resampler.setMuted(false)
                         self.resampler.setSendingEnabled(true)
                         self.startSpeakingStateMonitor(sid: sid)
                         self.statusText = "聆聽直譯中 · 手機喇叭防回音"
                     } catch {
+                        guard !Task.isCancelled,
+                              self.sessionID == sid,
+                              self.receiveFence === fallbackFence else { return }
                         self.handleFailure(
                             sid: sid,
                             message: "麥克風與播音引擎啟動失敗：\(error.localizedDescription)",
@@ -2933,15 +3027,22 @@ final class GeminiLiveTranslateEngine: ObservableObject {
             return
         }
 
-        if event.isGoAway {
-            statusText = "單次連線已達 60 分鐘上限，自動無縫續接中..."
-            attemptAutoReconnect(sid: sid)
-            return
-        }
+        applyTranscriptEvent(event, sid: sid)
+    }
+
+    private func applyTranscriptEvent(
+        _ event: LiveServerParsedEvent,
+        sid: Int
+    ) {
+        guard sid == sessionID,
+              let eventFence = receiveFence else { return }
 
         if event.isInterrupted {
             isModelSpeaking = false
             commitPendingTranscripts()
+
+            guard sid == sessionID,
+                  receiveFence === eventFence else { return }
         }
 
         if let chunk = event.inputTranscriptChunk {
@@ -2954,7 +3055,14 @@ final class GeminiLiveTranslateEngine: ObservableObject {
             scheduleDebouncedSegmentCommit(sid: sid)
         }
 
-        if event.receivedAudio && !outputMuteBox.isMuted && !isModelSpeaking {
+        if event.isGoAway {
+            statusText = "單次連線已達 60 分鐘上限，自動無縫續接中..."
+            attemptAutoReconnect(sid: sid)
+            return
+        }
+
+        if event.receivedAudio &&
+            !outputMuteBox.isMuted && !isModelSpeaking {
             isModelSpeaking = true
         }
 
@@ -2965,24 +3073,78 @@ final class GeminiLiveTranslateEngine: ObservableObject {
 
     private func scheduleDebouncedSegmentCommit(sid: Int) {
         segmentFlushTask?.cancel()
+        segmentFlushTask = nil
+        segmentFlushTicket = UUID()
+
+        guard sid == sessionID,
+              let fence = receiveFence else { return }
+
+        let ticket = segmentFlushTicket
+
         segmentFlushTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 2_300_000_000)
-            guard !Task.isCancelled, let self, self.sessionID == sid, self.isRunning else { return }
-            if !self.liveOutputTranscript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                self.commitPendingTranscripts()
-            }
+            guard !Task.isCancelled, let self else { return }
+
+            self.flushDebouncedSegment(
+                sid: sid, fence: fence, ticket: ticket
+            )
+        }
+    }
+
+    private func flushDebouncedSegment(
+        sid: Int,
+        fence: R42TranslateReceiveFence,
+        ticket: UUID
+    ) {
+        guard sid == sessionID,
+              receiveFence === fence,
+              segmentFlushTicket == ticket,
+              isRunning else { return }
+
+        segmentFlushTask = nil
+
+        if !liveOutputTranscript.trimmingCharacters(
+            in: .whitespacesAndNewlines
+        ).isEmpty {
+            commitPendingTranscripts()
+        }
+    }
+
+    func discardPendingTranscripts() {
+        segmentFlushTask?.cancel()
+        segmentFlushTask = nil
+        segmentFlushTicket = UUID()
+
+        if !liveInputTranscript.isEmpty {
+            liveInputTranscript = ""
+        }
+
+        if !liveOutputTranscript.isEmpty {
+            liveOutputTranscript = ""
         }
     }
 
     private func commitPendingTranscripts() {
-        segmentFlushTask?.cancel()
-        segmentFlushTask = nil
-        let src = liveInputTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
-        let tgt = liveOutputTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+        let src = liveInputTranscript.trimmingCharacters(
+            in: .whitespacesAndNewlines
+        )
+        let tgt = liveOutputTranscript.trimmingCharacters(
+            in: .whitespacesAndNewlines
+        )
+
+        let sourceLanguage = activeRecordSourceLanguage
+        let targetLanguage = activeTargetLanguage
+
+        discardPendingTranscripts()
+
         guard !src.isEmpty || !tgt.isEmpty else { return }
-        liveInputTranscript = ""
-        liveOutputTranscript = ""
-        onCommitLivePair?(src.isEmpty ? "（語音直譯）" : src, tgt)
+
+        onCommitLivePair?(
+            src.isEmpty ? "（語音直譯）" : src,
+            tgt,
+            sourceLanguage,
+            targetLanguage
+        )
     }
 
     private func startSpeakingStateMonitor(sid: Int) {
@@ -3038,24 +3200,54 @@ final class GeminiLiveTranslateEngine: ObservableObject {
 
     private func attemptAutoReconnect(sid: Int) {
         guard sid == sessionID, reconnectAttempts < 2 else { return }
+
         reconnectAttempts += 1
         let attempt = reconnectAttempts
 
+        // Invalidate callbacks from the previous connection immediately.
+        sessionID += 1
+        let reconnectSID = sessionID
+
+        reconnectTask?.cancel()
+        setupTimeoutTask?.cancel()
+        setupTimeoutTask = nil
+
         resampler.setSendingEnabled(false)
         closeActiveTransport()
+
         setupCompleted = false
         isRunning = false
         isConnecting = true
         statusText = "正在重新連線直譯引擎（第 \(attempt) 次）..."
 
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(attempt) * 700_000_000)
-            guard let self, self.isConnecting else { return }
+        reconnectTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(
+                nanoseconds: UInt64(attempt) * 700_000_000
+            )
+
+            guard !Task.isCancelled,
+                  let self,
+                  self.sessionID == reconnectSID,
+                  self.isConnecting else { return }
+
             await self.openConnection(forceStandardSession: false)
+
+            // Do not clear a newer session's reconnect task.
+            if self.sessionID == reconnectSID + 1 {
+                self.reconnectTask = nil
+            }
         }
     }
 
     private func closeActiveTransport() {
+        audioSessionWork.cancelConfiguration()
+        if audioGraphFence != nil || inputTapInstalled ||
+            sourceNode != nil || audioEngine.isRunning {
+            resetAudioGraph()
+        }
+        receiveFence?.invalidate()
+        receiveFence = nil
+        playbackBuffer.clear()
         transportBox.clear()
         if let task = wsTask {
             wsTask = nil
@@ -3076,6 +3268,8 @@ final class GeminiLiveTranslateEngine: ObservableObject {
                 conn.cancel()
             })
         }
+
+        commitPendingTranscripts()
     }
 
     private nonisolated static func decodeCloseReason(_ data: Data?) -> String {
@@ -3104,7 +3298,10 @@ final class GeminiLiveTranslateEngine: ObservableObject {
         headsetMode: InterpreterHeadsetMode,
         fallbackSpeakerOnly: Bool
     ) async throws {
-        try await Task.detached(priority: .userInitiated) {
+        let sid = sessionID
+        try Task.checkCancellation()
+
+        try await audioSessionWork.configure {
             let session = AVAudioSession.sharedInstance()
             try? session.setActive(false, options: .notifyOthersOnDeactivation)
             if fallbackSpeakerOnly || headsetMode == .speaker {
@@ -3130,20 +3327,39 @@ final class GeminiLiveTranslateEngine: ObservableObject {
                 }
             }
             try session.setActive(true)
-        }.value
-        audioSessionActive = true
+        }
+
+        guard sid == sessionID else {
+            throw CancellationError()
+        }
+        try Task.checkCancellation()
     }
 
     private func startAudioEngineGraph() throws {
-        if audioEngine.isRunning {
-            audioEngine.stop()
+        guard let fence = receiveFence else {
+            throw NSError(
+                domain: "BW1300GeminiLiveTranslate",
+                code: 3,
+                userInfo: [
+                    NSLocalizedDescriptionKey:
+                        "直譯連線已結束，請重新啟動。"
+                ]
+            )
         }
-        audioEngine.inputNode.removeTap(onBus: 0)
-        if let oldSource = sourceNode {
-            audioEngine.detach(oldSource)
-            sourceNode = nil
+        resetAudioGraph()
+
+        let graphFence = R42TranslateReceiveFence()
+        audioGraphFence = graphFence
+        let localResampler = LiveAudioResampler()
+        resampler = localResampler
+        lastLevelUpdateAt = 0
+
+        var graphStarted = false
+        defer {
+            if !graphStarted {
+                resetAudioGraph()
+            }
         }
-        audioEngine.reset()
 
         let localPlayback = playbackBuffer
         let renderSource = AVAudioSourceNode(format: playbackFormat24k) { _, _, frameCount, audioBufferList -> OSStatus in
@@ -3168,7 +3384,10 @@ final class GeminiLiveTranslateEngine: ObservableObject {
         let inputNode = audioEngine.inputNode
         let outputFormat = inputNode.outputFormat(forBus: 0)
         let hardwareFormat = inputNode.inputFormat(forBus: 0)
-        guard outputFormat.sampleRate > 0 || hardwareFormat.sampleRate > 0 else {
+        guard
+            (outputFormat.sampleRate > 0 && outputFormat.channelCount > 0) ||
+            (hardwareFormat.sampleRate > 0 && hardwareFormat.channelCount > 0)
+        else {
             throw NSError(
                 domain: "BW1300GeminiLiveTranslate",
                 code: 2,
@@ -3184,7 +3403,6 @@ final class GeminiLiveTranslateEngine: ObservableObject {
             resampler.clearConverter()
         }
 
-        let localResampler = resampler
         let localTransport = transportBox
         let localWSQueue = wsQueue
         let sid = sessionID
@@ -3193,12 +3411,19 @@ final class GeminiLiveTranslateEngine: ObservableObject {
             let (chunk, level) = localResampler.process(buffer: buffer)
             if let chunk {
                 localWSQueue.async {
-                    localTransport.sendAudioPCM16k(chunk)
+                    let _: Void? = graphFence.withActive {
+                        let _: Void? = fence.withActive {
+                            localTransport.sendAudioPCM16k(chunk)
+                        }
+                    }
                 }
             }
             if level > 0.01 || chunk != nil {
                 Task { @MainActor [weak self] in
-                    guard let self, self.sessionID == sid, self.isRunning else { return }
+                    guard let self,
+                          self.sessionID == sid,
+                          self.audioGraphFence === graphFence,
+                          self.isRunning else { return }
                     let now = Date().timeIntervalSinceReferenceDate
                     if now - self.lastLevelUpdateAt > 0.12 {
                         self.lastLevelUpdateAt = now
@@ -3208,26 +3433,41 @@ final class GeminiLiveTranslateEngine: ObservableObject {
             }
         }
 
+        inputTapInstalled = true
         audioEngine.prepare()
         try audioEngine.start()
+        graphStarted = true
     }
 
-    private func teardownAudioEngine(deactivateSession: Bool) {
+    private func resetAudioGraph() {
+        audioGraphFence?.invalidate()
+        audioGraphFence = nil
+        resampler.setSendingEnabled(false)
+
         if audioEngine.isRunning {
             audioEngine.stop()
         }
-        audioEngine.inputNode.removeTap(onBus: 0)
+
+        if inputTapInstalled {
+            audioEngine.inputNode.removeTap(onBus: 0)
+            inputTapInstalled = false
+        }
+
         if let oldSource = sourceNode {
             audioEngine.detach(oldSource)
             sourceNode = nil
         }
-        audioEngine.reset()
 
-        if deactivateSession && audioSessionActive {
-            audioSessionActive = false
-            Task.detached(priority: .utility) {
-                try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-            }
+        audioEngine.reset()
+    }
+
+    private func teardownAudioEngine(deactivateSession: Bool) {
+        resetAudioGraph()
+
+        audioSessionWork.stop(deactivate: deactivateSession) {
+            try AVAudioSession.sharedInstance().setActive(
+                false, options: .notifyOthersOnDeactivation
+            )
         }
     }
 
@@ -3258,5 +3498,127 @@ final class GeminiLiveTranslateEngine: ObservableObject {
         default:
             break
         }
+    }
+}
+
+
+/// Serialized AVAudioSession work owned only by the live translate engine.
+private final class R42AudioSessionWork: @unchecked Sendable {
+    private let queue = DispatchQueue(
+        label: "bw1300.r42.translate.audio-session",
+        qos: .userInitiated
+    )
+    private let lock = NSLock()
+    private var generation: UInt64 = 0
+    private var configuring = false
+
+    // Accessed exclusively on queue.
+    private var needsDeactivation = false
+
+    private func nextTicket(configuring: Bool) -> UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        generation &+= 1
+        self.configuring = configuring
+        return generation
+    }
+
+    private func isCurrent(_ ticket: UInt64) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return generation == ticket
+    }
+
+    private func cancel(_ ticket: UInt64) {
+        lock.lock()
+        defer { lock.unlock() }
+        if generation == ticket {
+            generation &+= 1
+            configuring = false
+        }
+    }
+
+    func cancelConfiguration() {
+        lock.lock()
+        defer { lock.unlock() }
+        if configuring {
+            generation &+= 1
+            configuring = false
+        }
+    }
+
+    func configure(
+        _ operation: @escaping @Sendable () throws -> Void
+    ) async throws {
+        try Task.checkCancellation()
+        let ticket = nextTicket(configuring: true)
+
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation {
+                (continuation: CheckedContinuation<Void, Error>) in
+
+                queue.async { [self] in
+                    guard isCurrent(ticket) else {
+                        continuation.resume(throwing: CancellationError())
+                        return
+                    }
+
+                    do {
+                        needsDeactivation = true
+                        try operation()
+
+                        guard isCurrent(ticket) else {
+                            throw CancellationError()
+                        }
+
+                        continuation.resume(returning: ())
+                    } catch {
+                        continuation.resume(throwing: error)
+                    }
+                }
+            }
+        } onCancel: {
+            self.cancel(ticket)
+        }
+    }
+
+    func stop(
+        deactivate: Bool,
+        operation: @escaping @Sendable () throws -> Void
+    ) {
+        let ticket = nextTicket(configuring: false)
+        guard deactivate else { return }
+
+        queue.async { [self] in
+            guard isCurrent(ticket), needsDeactivation else {
+                return
+            }
+
+            do {
+                try operation()
+                needsDeactivation = false
+            } catch {
+                // Retain cleanup responsibility for a later explicit stop.
+            }
+        }
+    }
+}
+
+/// Receive-only lifetime fence for GeminiLiveTranslateEngine.
+private final class R42TranslateReceiveFence: @unchecked Sendable {
+    private let lock = NSLock()
+    private var active = true
+
+    func withActive<T>(_ body: () -> T) -> T? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard active else { return nil }
+        return body()
+    }
+
+    func invalidate() {
+        lock.lock()
+        active = false
+        lock.unlock()
     }
 }

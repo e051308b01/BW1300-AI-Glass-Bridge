@@ -313,14 +313,15 @@ final class BridgeViewModel: ObservableObject {
             self?.interpreterError = message
         }
 
-        liveTranslate.onCommitLivePair = { [weak self] sourceText, translatedText in
+        liveTranslate.onCommitLivePair = { [weak self] sourceText, translatedText,
+            sourceLanguage, targetLanguage in
             guard let self else { return }
             let src = sourceText.trimmingCharacters(in: .whitespacesAndNewlines)
             let tgt = translatedText.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !src.isEmpty || !tgt.isEmpty else { return }
             let seg = InterpreterSegment(
-                sourceLanguage: self.interpreterSource,
-                targetLanguage: self.interpreterTarget,
+                sourceLanguage: sourceLanguage,
+                targetLanguage: targetLanguage,
                 sourceText: src.isEmpty ? "（自動偵測語音）" : src,
                 translatedText: tgt.isEmpty ? nil : tgt,
                 isTranslating: false
@@ -1657,6 +1658,7 @@ final class BridgeViewModel: ObservableObject {
             let onGlassesSubnet = isOnGlassesWiFi && (BWNovatekClient.localWiFiIPv4Address()?.hasPrefix("192.168.1.") == true)
             await liveTranslate.start(
                 apiKey: apiKey,
+                recordSourceLanguage: interpreterSource,
                 targetLanguage: interpreterTarget,
                 headsetMode: interpreterHeadsetMode,
                 voiceStyle: interpreterVoiceStyle,
@@ -1760,6 +1762,7 @@ final class BridgeViewModel: ObservableObject {
 
     func clearInterpreterSegments() {
         invalidateInterpreterRequests()
+        liveTranslate.discardPendingTranscripts()
         interpreterSegments.removeAll()
         interpreterSummary = nil
         interpreterError = nil
