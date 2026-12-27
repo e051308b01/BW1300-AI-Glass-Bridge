@@ -53,7 +53,7 @@ private struct GlassesSyncDashboard: View {
                 .padding(.top, 6)
             }
             .background(Color(.systemGroupedBackground))
-            .navigationTitle("BW1300")
+            .navigationTitle("視界 AI")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
@@ -97,8 +97,8 @@ private struct GlassesSyncDashboard: View {
                     Circle()
                         .fill(statusTint.opacity(0.12))
                         .frame(width: 44, height: 44)
-                    Image(systemName: vm.isOnGlassesWiFi ? "wifi" : "eyeglasses")
-                        .font(.title3.weight(.medium))
+                    Image(systemName: vm.isOnGlassesWiFi ? "wifi" : "sunglasses.fill")
+                        .font(.system(size: 19, weight: .semibold))
                         .foregroundStyle(statusTint)
                 }
 
@@ -225,7 +225,7 @@ private struct GlassesSyncDashboard: View {
 
     private var primaryActionsGrid: some View {
         VStack(spacing: 12) {
-            // Top Hero Card: Dual-Camera Live Preview (BW1300 Glasses + iPhone Camera)
+            // Top Hero Card: Dual-Camera Live Preview (Smart Glasses + iPhone Camera)
             VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 12) {
                     ZStack {
@@ -267,17 +267,17 @@ private struct GlassesSyncDashboard: View {
                     Button {
                         vm.openLivePreview(usePhoneCamera: false)
                     } label: {
-                        VStack(spacing: 4) {
-                            Image(systemName: "eyeglasses")
-                                .font(.body.weight(.semibold))
+                        VStack(spacing: 5) {
+                            Image(systemName: "sunglasses.fill")
+                                .font(.system(size: 18, weight: .semibold))
+                                .frame(height: 22)
                             Text("眼鏡")
                                 .font(.subheadline.weight(.bold))
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.85)
                         }
                         .foregroundStyle(.white)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
+                        .frame(maxWidth: .infinity, minHeight: 68, maxHeight: 68)
                         .background(Color.red, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     }
                     .buttonStyle(.plain)
@@ -285,17 +285,17 @@ private struct GlassesSyncDashboard: View {
                     Button {
                         vm.openLivePreview(usePhoneCamera: true)
                     } label: {
-                        VStack(spacing: 4) {
+                        VStack(spacing: 5) {
                             Image(systemName: "iphone")
-                                .font(.body.weight(.semibold))
+                                .font(.system(size: 18, weight: .semibold))
+                                .frame(height: 22)
                             Text("手機")
                                 .font(.subheadline.weight(.bold))
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.85)
                         }
                         .foregroundStyle(.white)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
+                        .frame(maxWidth: .infinity, minHeight: 68, maxHeight: 68)
                         .background(Color.blue, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     }
                     .buttonStyle(.plain)
@@ -303,17 +303,17 @@ private struct GlassesSyncDashboard: View {
                     Button {
                         vm.showQuickCamera = true
                     } label: {
-                        VStack(spacing: 4) {
+                        VStack(spacing: 5) {
                             Image(systemName: "camera.fill")
-                                .font(.body.weight(.semibold))
+                                .font(.system(size: 18, weight: .semibold))
+                                .frame(height: 22)
                             Text("快拍")
                                 .font(.subheadline.weight(.bold))
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.85)
                         }
                         .foregroundStyle(.primary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
+                        .frame(maxWidth: .infinity, minHeight: 68, maxHeight: 68)
                         .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     }
                     .buttonStyle(.plain)
@@ -411,7 +411,11 @@ private struct GlassesSyncDashboard: View {
                                     .foregroundStyle(.orange)
                             }
                             Spacer(minLength: 4)
-                            Text("\(vm.interpreterSource.shortName)→\(vm.interpreterTarget.shortName)")
+                            Text(
+                                vm.interpreterEngineMode == .geminiLiveTranslate
+                                    ? "多語→\(vm.interpreterTarget.shortName)"
+                                    : "\(vm.interpreterSource.shortName)→\(vm.interpreterTarget.shortName)"
+                            )
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.orange)
                                 .lineLimit(1)

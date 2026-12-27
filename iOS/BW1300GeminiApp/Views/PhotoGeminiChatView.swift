@@ -1405,6 +1405,7 @@ final class AudioOutputRouteMonitor: ObservableObject {
     @Published private(set) var outputName: String = "iPhone"
     @Published private(set) var symbol: String = "iphone"
     @Published private(set) var isAirPods = false
+    @Published private(set) var isBuiltInSpeaker = false
 
     private var observer: NSObjectProtocol?
 
@@ -1430,19 +1431,21 @@ final class AudioOutputRouteMonitor: ObservableObject {
             outputName = "iPhone"
             symbol = "iphone"
             isAirPods = false
+            isBuiltInSpeaker = true
             return
         }
         let name = port.portName
         let lower = name.lowercased()
         switch port.portType {
         case .bluetoothA2DP, .bluetoothHFP, .bluetoothLE:
+            isBuiltInSpeaker = false
             if lower.contains("airpods") {
                 outputName = name
                 symbol = lower.contains("max") ? "airpodsmax" : (lower.contains("pro") ? "airpodspro" : "airpods")
                 isAirPods = true
             } else if lower.contains("bw") || lower.contains("glass") || name.contains("眼鏡") {
                 outputName = name
-                symbol = "eyeglasses"
+                symbol = "sunglasses.fill"
                 isAirPods = false
             } else {
                 outputName = name
@@ -1453,22 +1456,27 @@ final class AudioOutputRouteMonitor: ObservableObject {
             outputName = "iPhone 喇叭"
             symbol = "speaker.wave.2.fill"
             isAirPods = false
+            isBuiltInSpeaker = true
         case .builtInReceiver:
             outputName = "iPhone 聽筒"
             symbol = "iphone"
             isAirPods = false
+            isBuiltInSpeaker = true
         case .headphones, .usbAudio:
             outputName = name
             symbol = "headphones"
             isAirPods = false
+            isBuiltInSpeaker = false
         case .airPlay:
             outputName = name
             symbol = "airplayaudio"
             isAirPods = false
+            isBuiltInSpeaker = false
         default:
             outputName = name
             symbol = "speaker.wave.2.fill"
             isAirPods = false
+            isBuiltInSpeaker = false
         }
     }
 }
@@ -1574,7 +1582,6 @@ private struct SimultaneousInterpreterContent: View {
     @ObservedObject var liveTranslate: GeminiLiveTranslateEngine
     @AppStorage("bw1300.ios.interpreterDarkMode") private var darkMode = false
     @StateObject private var routeMonitor = AudioOutputRouteMonitor()
-    @State private var headsetRoutePickerTrigger = 0
 
     private var isLiveMode: Bool {
         vm.interpreterEngineMode == .geminiLiveTranslate
@@ -1642,7 +1649,7 @@ private struct SimultaneousInterpreterContent: View {
     var body: some View {
         VStack(spacing: 0) {
             topHeaderBar
-            headsetSelectorStrip
+            audioControlStrip
             if !isLiveMode {
                 quickPresetStrip
             }
@@ -1667,22 +1674,39 @@ private struct SimultaneousInterpreterContent: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(topBackground.ignoresSafeArea())
-        .background(
-            AudioRoutePickerHost(trigger: headsetRoutePickerTrigger)
-                .frame(width: 1, height: 1)
-                .allowsHitTesting(false)
-        )
         .preferredColorScheme(darkMode ? .dark : .light)
+        .onAppear {
+            routeMonitor.refresh()
+            syncHeadsetModeFromRoute(restartIfChanged: false)
+        }
         .onChange(of: isRunning) { _, running in
             UIApplication.shared.isIdleTimerDisabled = running
         }
         .onChange(of: routeMonitor.outputName) { _, _ in
+            syncHeadsetModeFromRoute(restartIfChanged: true)
             vm.restartInterpreterAfterOutputRouteChange()
         }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
             liveTranslate.stop(deactivateAudioSession: true, userInitiated: true)
             interpreter.stop(deactivateAudioSession: true)
+        }
+    }
+
+    private func syncHeadsetModeFromRoute(restartIfChanged: Bool) {
+        let inferred: InterpreterHeadsetMode
+        if routeMonitor.isBuiltInSpeaker {
+            inferred = .speaker
+        } else if routeMonitor.isAirPods {
+            inferred = .airPods
+        } else {
+            inferred = .glasses
+        }
+        guard inferred != vm.interpreterHeadsetMode else { return }
+        if restartIfChanged {
+            vm.setInterpreterHeadsetMode(inferred)
+        } else {
+            vm.interpreterHeadsetMode = inferred
         }
     }
 
@@ -1707,13 +1731,12 @@ private struct SimultaneousInterpreterContent: View {
                         Image(systemName: "waveform")
                             .font(.caption2.bold())
                             .foregroundStyle(accentColor)
-                        Text("多語自動")
+                        Text("自動")
                             .font(.subheadline.weight(.semibold))
                             .lineLimit(1)
-                            .minimumScaleFactor(0.75)
                     }
                     .foregroundStyle(primaryInk)
-                    .padding(.horizontal, 10)
+                    .padding(.horizontal, 11)
                     .padding(.vertical, 6)
                     .background(chipBackground, in: Capsule())
 
@@ -1735,16 +1758,15 @@ private struct SimultaneousInterpreterContent: View {
                         }
                     } label: {
                         HStack(spacing: 4) {
-                            Text(vm.interpreterTarget.displayName)
+                            Text(vm.interpreterTarget.shortName)
                                 .font(.subheadline.weight(.semibold))
                                 .lineLimit(1)
-                                .minimumScaleFactor(0.75)
                             Image(systemName: "chevron.down")
                                 .font(.caption2.bold())
                                 .foregroundStyle(secondaryInk)
                         }
                         .foregroundStyle(primaryInk)
-                        .padding(.horizontal, 10)
+                        .padding(.horizontal, 11)
                         .padding(.vertical, 6)
                         .background(chipBackground, in: Capsule())
                     }
@@ -1765,10 +1787,9 @@ private struct SimultaneousInterpreterContent: View {
                         }
                     } label: {
                         HStack(spacing: 3) {
-                            Text(vm.interpreterSource.displayName)
+                            Text(vm.interpreterSource.shortName)
                                 .font(.subheadline.weight(.semibold))
                                 .lineLimit(1)
-                                .minimumScaleFactor(0.75)
                             Image(systemName: "chevron.down")
                                 .font(.caption2.bold())
                                 .foregroundStyle(secondaryInk)
@@ -1804,10 +1825,9 @@ private struct SimultaneousInterpreterContent: View {
                         }
                     } label: {
                         HStack(spacing: 3) {
-                            Text(vm.interpreterTarget.displayName)
+                            Text(vm.interpreterTarget.shortName)
                                 .font(.subheadline.weight(.semibold))
                                 .lineLimit(1)
-                                .minimumScaleFactor(0.75)
                             Image(systemName: "chevron.down")
                                 .font(.caption2.bold())
                                 .foregroundStyle(secondaryInk)
@@ -1850,21 +1870,7 @@ private struct SimultaneousInterpreterContent: View {
                     }
                 }
 
-                if isLiveMode {
-                    Section("直譯人聲") {
-                        ForEach(InterpreterVoiceStyle.allCases) { style in
-                            Button {
-                                vm.setInterpreterVoiceStyle(style)
-                            } label: {
-                                if vm.interpreterVoiceStyle == style {
-                                    Label(style.label, systemImage: "checkmark")
-                                } else {
-                                    Text(style.label)
-                                }
-                            }
-                        }
-                    }
-                } else {
+                if !isLiveMode {
                     Menu {
                         ForEach(InterpreterSpeechRate.allCases) { rate in
                             Button {
@@ -1930,95 +1936,53 @@ private struct SimultaneousInterpreterContent: View {
         .background(topBackground)
     }
 
-    /// Horizontally scrollable Headset / Output / Voice toolbar — NEVER overflows screen width at Bold Large Text!
-    private var headsetSelectorStrip: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(InterpreterHeadsetMode.allCases) { mode in
-                    let isSelected = vm.interpreterHeadsetMode == mode
-                    Button {
-                        selectHeadsetMode(mode)
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: mode.symbol)
-                                .font(.system(size: 12, weight: .semibold))
-                            Text(mode.shortLabel)
-                                .font(.caption.weight(.bold))
-                                .lineLimit(1)
-                        }
-                        .foregroundStyle(isSelected ? Color.white : primaryInk)
-                        .padding(.horizontal, 11)
-                        .frame(minHeight: 34)
-                        .background(
-                            isSelected ? accentColor : chipBackground,
-                            in: Capsule()
-                        )
-                    }
-                    .buttonStyle(.plain)
-                }
+    /// Clean, non-redundant single-row bar: Playback Output Picker (AirPods / Glasses / iPhone) + Single Voice Picker.
+    private var audioControlStrip: some View {
+        HStack(spacing: 10) {
+            AudioOutputRouteButton(
+                monitor: routeMonitor,
+                tint: accentColor,
+                background: chipBackground,
+                maxNameWidth: 150
+            )
 
-                AudioOutputRouteButton(
-                    monitor: routeMonitor,
-                    tint: accentColor,
-                    background: chipBackground,
-                    maxNameWidth: 112
-                )
+            Spacer(minLength: 6)
 
-                if isLiveMode {
-                    Menu {
-                        ForEach(InterpreterVoiceStyle.allCases) { style in
-                            Button {
-                                vm.setInterpreterVoiceStyle(style)
-                            } label: {
-                                if vm.interpreterVoiceStyle == style {
-                                    Label(style.label, systemImage: "checkmark")
-                                } else {
-                                    Text(style.label)
-                                }
+            if isLiveMode {
+                Menu {
+                    ForEach(InterpreterVoiceStyle.allCases) { style in
+                        Button {
+                            vm.setInterpreterVoiceStyle(style)
+                        } label: {
+                            if vm.interpreterVoiceStyle == style {
+                                Label(style.label, systemImage: "checkmark")
+                            } else {
+                                Text(style.label)
                             }
                         }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "person.wave.2.fill")
-                                .font(.system(size: 11, weight: .semibold))
-                            Text(vm.interpreterVoiceStyle.shortLabel)
-                                .font(.caption.weight(.semibold))
-                                .lineLimit(1)
-                            Image(systemName: "chevron.down")
-                                .font(.system(size: 9, weight: .bold))
-                                .opacity(0.7)
-                        }
-                        .foregroundStyle(accentColor)
-                        .padding(.horizontal, 11)
-                        .frame(minHeight: 34)
-                        .background(accentColor.opacity(0.14), in: Capsule())
                     }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "person.wave.2.fill")
+                            .font(.system(size: 12, weight: .semibold))
+                        Text(vm.interpreterVoiceStyle.shortLabel)
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 9, weight: .bold))
+                            .opacity(0.7)
+                    }
+                    .foregroundStyle(accentColor)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 36)
+                    .background(accentColor.opacity(0.14), in: Capsule())
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 8)
         }
         .frame(maxWidth: .infinity)
+        .padding(.horizontal, 16)
+        .padding(.bottom, 8)
         .background(topBackground)
-    }
-
-    private func selectHeadsetMode(_ mode: InterpreterHeadsetMode) {
-        vm.setInterpreterHeadsetMode(mode)
-        routeMonitor.refresh()
-        switch mode {
-        case .airPods:
-            if !routeMonitor.isAirPods {
-                headsetRoutePickerTrigger += 1
-            }
-        case .glasses:
-            let lower = routeMonitor.outputName.lowercased()
-            let onGlasses = lower.contains("bw") || lower.contains("glass") || routeMonitor.outputName.contains("眼鏡")
-            if !onGlasses {
-                headsetRoutePickerTrigger += 1
-            }
-        case .speaker:
-            break
-        }
     }
 
     private var quickPresetStrip: some View {
@@ -2188,15 +2152,16 @@ private struct SimultaneousInterpreterContent: View {
                     .buttonStyle(.plain)
                 } else {
                     HStack(spacing: 4) {
-                        Image(systemName: vm.interpreterMuted ? "speaker.slash.fill" : vm.interpreterHeadsetMode.symbol)
+                        Image(systemName: vm.interpreterMuted ? "speaker.slash.fill" : routeMonitor.symbol)
                             .font(.caption2)
                         Text(
                             vm.interpreterMuted
                                 ? "已靜音"
-                                : (isSpeaking ? "自然人聲播報中" : "\(vm.interpreterHeadsetMode.shortLabel) 待命")
+                                : (isSpeaking ? "自然人聲播報中" : "\(routeMonitor.outputName) 待命")
                         )
                         .font(.caption2.weight(.medium))
                         .lineLimit(1)
+                        .truncationMode(.middle)
                         .minimumScaleFactor(0.85)
                     }
                     .foregroundStyle(vm.interpreterMuted ? mutedInk : accentColor)

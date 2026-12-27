@@ -34,7 +34,7 @@ struct ContentView: View {
         TabView(selection: $vm.selectedTab) {
             GlassesSyncView()
                 .tabItem {
-                    Label("眼鏡", systemImage: "eyeglasses")
+                    Label("視界", systemImage: "sunglasses.fill")
                 }
                 .tag(AppTab.sync)
 
