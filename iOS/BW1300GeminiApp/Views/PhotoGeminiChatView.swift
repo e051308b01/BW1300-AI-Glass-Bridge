@@ -1639,18 +1639,13 @@ private struct SimultaneousInterpreterContent: View {
         ("繁中 → 英", .traditionalChinese, .english)
     ]
 
-    private let liveTargetPresets: [(label: String, target: InterpreterLanguage)] = [
-        ("自動 → 繁中", .traditionalChinese),
-        ("自動 → 英", .english),
-        ("自動 → 日", .japanese),
-        ("自動 → 韓", .korean)
-    ]
-
     var body: some View {
         VStack(spacing: 0) {
             topHeaderBar
             headsetSelectorStrip
-            quickPresetStrip
+            if !isLiveMode {
+                quickPresetStrip
+            }
 
             sourcePane
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1670,6 +1665,7 @@ private struct SimultaneousInterpreterContent: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(topBackground.ignoresSafeArea())
         .background(
             AudioRoutePickerHost(trigger: headsetRoutePickerTrigger)
@@ -1696,14 +1692,14 @@ private struct SimultaneousInterpreterContent: View {
                 vm.closeInterpreter()
             } label: {
                 Image(systemName: "chevron.left")
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(primaryInk)
                     .frame(width: 34, height: 34)
                     .background(chipBackground, in: Circle())
             }
             .buttonStyle(.plain)
 
-            Spacer(minLength: 2)
+            Spacer(minLength: 4)
 
             if isLiveMode {
                 HStack(spacing: 6) {
@@ -1714,15 +1710,15 @@ private struct SimultaneousInterpreterContent: View {
                         Text("多語自動")
                             .font(.subheadline.weight(.semibold))
                             .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
+                            .minimumScaleFactor(0.75)
                     }
                     .foregroundStyle(primaryInk)
                     .padding(.horizontal, 10)
-                    .padding(.vertical, 7)
+                    .padding(.vertical, 6)
                     .background(chipBackground, in: Capsule())
 
                     Image(systemName: "arrow.right")
-                        .font(.caption.weight(.bold))
+                        .font(.caption2.weight(.bold))
                         .foregroundStyle(accentColor)
 
                     Menu {
@@ -1742,19 +1738,19 @@ private struct SimultaneousInterpreterContent: View {
                             Text(vm.interpreterTarget.displayName)
                                 .font(.subheadline.weight(.semibold))
                                 .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
+                                .minimumScaleFactor(0.75)
                             Image(systemName: "chevron.down")
                                 .font(.caption2.bold())
                                 .foregroundStyle(secondaryInk)
                         }
                         .foregroundStyle(primaryInk)
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 7)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
                         .background(chipBackground, in: Capsule())
                     }
                 }
             } else {
-                HStack(spacing: 6) {
+                HStack(spacing: 5) {
                     Menu {
                         ForEach(InterpreterLanguage.allCases) { lang in
                             Button {
@@ -1768,18 +1764,18 @@ private struct SimultaneousInterpreterContent: View {
                             }
                         }
                     } label: {
-                        HStack(spacing: 4) {
+                        HStack(spacing: 3) {
                             Text(vm.interpreterSource.displayName)
                                 .font(.subheadline.weight(.semibold))
                                 .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
+                                .minimumScaleFactor(0.75)
                             Image(systemName: "chevron.down")
                                 .font(.caption2.bold())
                                 .foregroundStyle(secondaryInk)
                         }
                         .foregroundStyle(primaryInk)
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 7)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
                         .background(chipBackground, in: Capsule())
                     }
 
@@ -1787,9 +1783,9 @@ private struct SimultaneousInterpreterContent: View {
                         vm.swapInterpreterLanguages()
                     } label: {
                         Image(systemName: "arrow.left.arrow.right")
-                            .font(.footnote.weight(.bold))
+                            .font(.caption.weight(.bold))
                             .foregroundStyle(accentColor)
-                            .frame(width: 32, height: 32)
+                            .frame(width: 30, height: 30)
                             .background(accentColor.opacity(0.14), in: Circle())
                     }
                     .buttonStyle(.plain)
@@ -1807,24 +1803,24 @@ private struct SimultaneousInterpreterContent: View {
                             }
                         }
                     } label: {
-                        HStack(spacing: 4) {
+                        HStack(spacing: 3) {
                             Text(vm.interpreterTarget.displayName)
                                 .font(.subheadline.weight(.semibold))
                                 .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
+                                .minimumScaleFactor(0.75)
                             Image(systemName: "chevron.down")
                                 .font(.caption2.bold())
                                 .foregroundStyle(secondaryInk)
                         }
                         .foregroundStyle(primaryInk)
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 7)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
                         .background(chipBackground, in: Capsule())
                     }
                 }
             }
 
-            Spacer(minLength: 2)
+            Spacer(minLength: 4)
 
             Button {
                 withAnimation(.easeInOut(duration: 0.2)) {
@@ -1927,50 +1923,82 @@ private struct SimultaneousInterpreterContent: View {
                     .background(chipBackground, in: Circle())
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.top, 10)
-        .padding(.bottom, 6)
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .padding(.bottom, 8)
         .background(topBackground)
     }
 
-    /// Prominent on-page Headset / Audio Output selector (defaults to AirPods, works completely without glasses!)
+    /// Horizontally scrollable Headset / Output / Voice toolbar — NEVER overflows screen width at Bold Large Text!
     private var headsetSelectorStrip: some View {
-        HStack(spacing: 6) {
-            ForEach(InterpreterHeadsetMode.allCases) { mode in
-                let isSelected = vm.interpreterHeadsetMode == mode
-                Button {
-                    selectHeadsetMode(mode)
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: mode.symbol)
-                            .font(.system(size: 11, weight: .semibold))
-                        Text(mode.shortLabel)
-                            .font(.caption2.weight(.bold))
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(InterpreterHeadsetMode.allCases) { mode in
+                    let isSelected = vm.interpreterHeadsetMode == mode
+                    Button {
+                        selectHeadsetMode(mode)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: mode.symbol)
+                                .font(.system(size: 12, weight: .semibold))
+                            Text(mode.shortLabel)
+                                .font(.caption.weight(.bold))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(isSelected ? Color.white : primaryInk)
+                        .padding(.horizontal, 11)
+                        .frame(minHeight: 34)
+                        .background(
+                            isSelected ? accentColor : chipBackground,
+                            in: Capsule()
+                        )
                     }
-                    .foregroundStyle(isSelected ? Color.white : primaryInk)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 6)
-                    .background(
-                        isSelected ? accentColor : chipBackground,
-                        in: Capsule()
-                    )
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
+
+                AudioOutputRouteButton(
+                    monitor: routeMonitor,
+                    tint: accentColor,
+                    background: chipBackground,
+                    maxNameWidth: 112
+                )
+
+                if isLiveMode {
+                    Menu {
+                        ForEach(InterpreterVoiceStyle.allCases) { style in
+                            Button {
+                                vm.setInterpreterVoiceStyle(style)
+                            } label: {
+                                if vm.interpreterVoiceStyle == style {
+                                    Label(style.label, systemImage: "checkmark")
+                                } else {
+                                    Text(style.label)
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "person.wave.2.fill")
+                                .font(.system(size: 11, weight: .semibold))
+                            Text(vm.interpreterVoiceStyle.shortLabel)
+                                .font(.caption.weight(.semibold))
+                                .lineLimit(1)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 9, weight: .bold))
+                                .opacity(0.7)
+                        }
+                        .foregroundStyle(accentColor)
+                        .padding(.horizontal, 11)
+                        .frame(minHeight: 34)
+                        .background(accentColor.opacity(0.14), in: Capsule())
+                    }
+                }
             }
-
-            Spacer(minLength: 4)
-
-            AudioOutputRouteButton(
-                monitor: routeMonitor,
-                tint: accentColor,
-                background: chipBackground,
-                maxNameWidth: 104
-            )
+            .padding(.horizontal, 16)
+            .padding(.bottom, 8)
         }
-        .padding(.horizontal, 14)
-        .padding(.bottom, 7)
+        .frame(maxWidth: .infinity)
         .background(topBackground)
     }
 
@@ -1995,97 +2023,47 @@ private struct SimultaneousInterpreterContent: View {
 
     private var quickPresetStrip: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 7) {
-                if isLiveMode {
-                    ForEach(liveTargetPresets, id: \.label) { preset in
-                        let isSelected = vm.interpreterTarget == preset.target
-                        Button {
-                            vm.setInterpreterTarget(preset.target)
-                        } label: {
-                            Text(preset.label)
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(isSelected ? Color.white : secondaryInk)
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                                .padding(.horizontal, 11)
-                                .padding(.vertical, 5)
-                                .background(
-                                    isSelected ? accentColor : chipBackground,
-                                    in: Capsule()
-                                )
-                        }
-                        .buttonStyle(.plain)
-                    }
-
-                    Menu {
-                        ForEach(InterpreterVoiceStyle.allCases) { style in
-                            Button {
-                                vm.setInterpreterVoiceStyle(style)
-                            } label: {
-                                if vm.interpreterVoiceStyle == style {
-                                    Label(style.label, systemImage: "checkmark")
-                                } else {
-                                    Text(style.label)
-                                }
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 3) {
-                            Image(systemName: "person.wave.2.fill")
-                                .font(.system(size: 10))
-                            Text(vm.interpreterVoiceStyle.shortLabel)
-                                .font(.caption.weight(.semibold))
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                        }
-                        .foregroundStyle(accentColor)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(accentColor.opacity(0.14), in: Capsule())
-                    }
-                } else {
-                    ForEach(quickPresets, id: \.label) { preset in
-                        let isSelected = vm.interpreterSource == preset.source && vm.interpreterTarget == preset.target
-                        Button {
-                            vm.applyInterpreterPair(source: preset.source, target: preset.target)
-                        } label: {
-                            Text(preset.label)
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(isSelected ? Color.white : secondaryInk)
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                                .padding(.horizontal, 11)
-                                .padding(.vertical, 5)
-                                .background(
-                                    isSelected ? accentColor : chipBackground,
-                                    in: Capsule()
-                                )
-                        }
-                        .buttonStyle(.plain)
-                    }
-
+            HStack(spacing: 8) {
+                ForEach(quickPresets, id: \.label) { preset in
+                    let isSelected = vm.interpreterSource == preset.source && vm.interpreterTarget == preset.target
                     Button {
-                        vm.setInterpreterEngineMode(.geminiLiveTranslate)
+                        vm.applyInterpreterPair(source: preset.source, target: preset.target)
                     } label: {
-                        HStack(spacing: 3) {
-                            Image(systemName: "bolt.fill")
-                                .font(.system(size: 10))
-                            Text("切回 Live 直譯")
-                                .font(.caption.weight(.semibold))
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                        }
-                        .foregroundStyle(accentColor)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(accentColor.opacity(0.14), in: Capsule())
+                        Text(preset.label)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(isSelected ? Color.white : secondaryInk)
+                            .lineLimit(1)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 5)
+                            .background(
+                                isSelected ? accentColor : chipBackground,
+                                in: Capsule()
+                            )
                     }
                     .buttonStyle(.plain)
                 }
+
+                Button {
+                    vm.setInterpreterEngineMode(.geminiLiveTranslate)
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "bolt.fill")
+                            .font(.system(size: 10))
+                        Text("切回 Live 直譯")
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(accentColor)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(accentColor.opacity(0.14), in: Capsule())
+                }
+                .buttonStyle(.plain)
             }
-            .padding(.horizontal, 14)
+            .padding(.horizontal, 16)
             .padding(.bottom, 8)
         }
+        .frame(maxWidth: .infinity)
         .background(topBackground)
     }
 
@@ -2096,10 +2074,11 @@ private struct SimultaneousInterpreterContent: View {
                     .fill(isStarting ? Color.orange : (isRunning ? Color.green : Color.gray.opacity(0.45)))
                     .frame(width: 8, height: 8)
                 Text(activeStatusText)
-                    .font(.caption2.weight(.medium))
+                    .font(.caption.weight(.medium))
                     .foregroundStyle(secondaryInk)
                     .lineLimit(1)
-                Spacer()
+                    .minimumScaleFactor(0.85)
+                Spacer(minLength: 6)
                 Text(vm.interpreterEngineMode.shortLabel)
                     .font(.caption2.weight(.bold))
                     .foregroundStyle(isLiveMode ? Color.green : accentColor)
@@ -2107,7 +2086,7 @@ private struct SimultaneousInterpreterContent: View {
                     .padding(.vertical, 3)
                     .background((isLiveMode ? Color.green : accentColor).opacity(0.14), in: Capsule())
             }
-            .padding(.horizontal, 18)
+            .padding(.horizontal, 16)
             .padding(.top, 6)
             .padding(.bottom, 8)
 
@@ -2130,28 +2109,37 @@ private struct SimultaneousInterpreterContent: View {
                             }
                             .padding(.top, 10)
                         } else {
-                            ForEach(vm.interpreterSegments) { seg in
-                                Text(seg.sourceText)
-                                    .font(.system(size: 18, weight: .regular))
-                                    .foregroundStyle(primaryInk)
-                                    .lineSpacing(4)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .textSelection(.enabled)
+                            ForEach(Array(vm.interpreterSegments.enumerated()), id: \.element.id) { idx, seg in
+                                VStack(alignment: .leading, spacing: 8) {
+                                    if idx > 0 {
+                                        Divider().opacity(0.45)
+                                    }
+                                    Text(seg.sourceText)
+                                        .font(.system(size: 16.5, weight: .regular))
+                                        .foregroundStyle(primaryInk.opacity(0.85))
+                                        .lineSpacing(4)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .textSelection(.enabled)
+                                }
                             }
 
                             if !activeLiveInput.isEmpty {
-                                HStack(alignment: .top, spacing: 6) {
-                                    Image(systemName: "waveform")
-                                        .font(.caption)
-                                        .foregroundStyle(accentColor)
-                                        .padding(.top, 5)
+                                HStack(alignment: .top, spacing: 10) {
+                                    RoundedRectangle(cornerRadius: 2)
+                                        .fill(accentColor)
+                                        .frame(width: 3)
                                     Text(activeLiveInput)
-                                        .font(.system(size: 18, weight: .regular))
-                                        .italic()
+                                        .font(.system(size: 17, weight: .medium))
                                         .foregroundStyle(accentColor)
                                         .lineSpacing(4)
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                 }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 10)
+                                .background(
+                                    accentColor.opacity(darkMode ? 0.14 : 0.08),
+                                    in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                )
                             }
                         }
 
@@ -2159,7 +2147,7 @@ private struct SimultaneousInterpreterContent: View {
                             .frame(height: 8)
                             .id("source-bottom")
                     }
-                    .padding(.horizontal, 18)
+                    .padding(.horizontal, 16)
                     .padding(.bottom, 12)
                 }
                 .onChange(of: vm.interpreterSegments.count) { _, _ in
@@ -2180,6 +2168,7 @@ private struct SimultaneousInterpreterContent: View {
                 Text(vm.interpreterTarget.displayName)
                     .font(.caption.weight(.bold))
                     .foregroundStyle(accentColor)
+                    .lineLimit(1)
 
                 if !isLiveMode {
                     Button {
@@ -2203,15 +2192,17 @@ private struct SimultaneousInterpreterContent: View {
                             .font(.caption2)
                         Text(
                             vm.interpreterMuted
-                                ? "已靜音（僅字幕）"
-                                : (isSpeaking ? "自然人聲直譯中..." : "\(vm.interpreterHeadsetMode.label) 待命")
+                                ? "已靜音"
+                                : (isSpeaking ? "自然人聲播報中" : "\(vm.interpreterHeadsetMode.shortLabel) 待命")
                         )
                         .font(.caption2.weight(.medium))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                     }
                     .foregroundStyle(vm.interpreterMuted ? mutedInk : accentColor)
                 }
 
-                Spacer()
+                Spacer(minLength: 6)
 
                 if vm.interpreterSegments.contains(where: { !($0.translatedText?.isEmpty ?? true) }) {
                     Button {
@@ -2228,10 +2219,11 @@ private struct SimultaneousInterpreterContent: View {
                             }
                             Text(vm.isSummarizingInterpreter ? "整理中..." : "AI 重點")
                                 .font(.system(size: 11, weight: .bold))
+                                .lineLimit(1)
                         }
                         .foregroundStyle(.white)
                         .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
+                        .padding(.vertical, 5)
                         .background(accentColor, in: Capsule())
                     }
                     .buttonStyle(.plain)
@@ -2246,11 +2238,12 @@ private struct SimultaneousInterpreterContent: View {
                                 : (isSpeaking ? "播報中..." : "耳機待命")
                         )
                         .font(.caption2.weight(.medium))
+                        .lineLimit(1)
                     }
                     .foregroundStyle(vm.interpreterMuted ? mutedInk : accentColor)
                 }
             }
-            .padding(.horizontal, 18)
+            .padding(.horizontal, 16)
             .padding(.top, 10)
             .padding(.bottom, 8)
 
@@ -2356,44 +2349,58 @@ private struct SimultaneousInterpreterContent: View {
                                 .lineSpacing(4)
                                 .padding(.top, 10)
                         } else {
-                            ForEach(vm.interpreterSegments) { seg in
-                                if seg.isTranslating {
-                                    HStack(spacing: 8) {
-                                        ProgressView()
-                                            .tint(accentColor)
-                                            .controlSize(.small)
-                                        Text("翻譯中...")
-                                            .font(.subheadline)
-                                            .foregroundStyle(accentColor)
+                            ForEach(Array(vm.interpreterSegments.enumerated()), id: \.element.id) { idx, seg in
+                                VStack(alignment: .leading, spacing: 10) {
+                                    if idx > 0 {
+                                        Divider().opacity(0.45)
                                     }
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                } else if let translated = seg.translatedText {
-                                    Button {
-                                        vm.replayInterpreterSegment(seg)
-                                    } label: {
-                                        Text(translated)
-                                            .font(.system(size: 20, weight: .medium))
-                                            .foregroundStyle(primaryInk)
-                                            .lineSpacing(5)
-                                            .multilineTextAlignment(.leading)
-                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                    if seg.isTranslating {
+                                        HStack(spacing: 8) {
+                                            ProgressView()
+                                                .tint(accentColor)
+                                                .controlSize(.small)
+                                            Text("翻譯中...")
+                                                .font(.subheadline)
+                                                .foregroundStyle(accentColor)
+                                        }
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                    } else if let translated = seg.translatedText {
+                                        Button {
+                                            vm.replayInterpreterSegment(seg)
+                                        } label: {
+                                            Text(translated)
+                                                .font(.system(size: 19, weight: .medium))
+                                                .foregroundStyle(primaryInk)
+                                                .lineSpacing(5)
+                                                .multilineTextAlignment(.leading)
+                                                .frame(maxWidth: .infinity, alignment: .leading)
+                                        }
+                                        .buttonStyle(.plain)
                                     }
-                                    .buttonStyle(.plain)
                                 }
                             }
 
                             if !activeLiveOutput.isEmpty {
-                                HStack(alignment: .top, spacing: 6) {
-                                    Image(systemName: "waveform.and.mic")
-                                        .font(.caption)
-                                        .foregroundStyle(accentColor)
-                                        .padding(.top, 6)
+                                HStack(alignment: .top, spacing: 10) {
+                                    RoundedRectangle(cornerRadius: 2)
+                                        .fill(accentColor)
+                                        .frame(width: 3)
                                     Text(activeLiveOutput)
-                                        .font(.system(size: 20, weight: .semibold))
-                                        .foregroundStyle(accentColor)
+                                        .font(.system(size: 19.5, weight: .semibold))
+                                        .foregroundStyle(darkMode ? accentColor : Color(red: 0.78, green: 0.36, blue: 0.02))
                                         .lineSpacing(5)
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                 }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 10)
+                                .background(
+                                    darkMode ? Color.black.opacity(0.28) : Color.white.opacity(0.85),
+                                    in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                        .stroke(accentColor.opacity(0.28), lineWidth: 1)
+                                )
                             }
                         }
 
@@ -2401,7 +2408,7 @@ private struct SimultaneousInterpreterContent: View {
                             .frame(height: 104)
                             .id("target-bottom")
                     }
-                    .padding(.horizontal, 18)
+                    .padding(.horizontal, 16)
                 }
                 .onChange(of: vm.interpreterSegments.count) { _, _ in
                     withAnimation(.easeOut(duration: 0.2)) {

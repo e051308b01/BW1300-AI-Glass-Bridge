@@ -2908,7 +2908,7 @@ final class GeminiLiveTranslateEngine: ObservableObject {
                 resampler.setMuted(false)
                 resampler.setSendingEnabled(true)
                 startSpeakingStateMonitor(sid: sid)
-                statusText = "直譯中（自動辨識 → \(activeTargetLanguage.shortName)・\(activeHeadsetMode.micSummary)）"
+                statusText = "聆聽直譯中 · \(activeHeadsetMode.label)"
             } catch {
                 Task { @MainActor [weak self] in
                     guard let self, self.sessionID == sid else { return }
@@ -2919,7 +2919,7 @@ final class GeminiLiveTranslateEngine: ObservableObject {
                         self.resampler.setMuted(false)
                         self.resampler.setSendingEnabled(true)
                         self.startSpeakingStateMonitor(sid: sid)
-                        self.statusText = "直譯中（手機喇叭防回音 → \(self.activeTargetLanguage.shortName)）"
+                        self.statusText = "聆聽直譯中 · 手機喇叭"
                     } catch {
                         self.handleFailure(
                             sid: sid,
