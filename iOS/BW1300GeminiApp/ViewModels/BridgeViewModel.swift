@@ -24,6 +24,7 @@ enum SyncStage: Equatable {
     case waitingForWiFi(ssid: String)
     case syncing(detail: String)
     case completed(downloadedCount: Int, latestRecordID: UUID?)
+    case partial(downloadedCount: Int, totalCount: Int, latestRecordID: UUID?)
 }
 
 @MainActor
@@ -54,6 +55,7 @@ final class BridgeViewModel: ObservableObject {
     @Published var isRunningOCR = false
     @Published var isSavingToPhotos = false
     @Published var photoSaveFeedback: String?
+    @Published var photoExportWarning: String?
 
     // Pure voice/text Gemini assistant & quick phone camera-to-Gemini
     @Published var showVoiceAssistant = false {
@@ -346,9 +348,14 @@ final class BridgeViewModel: ObservableObject {
                 turns.append(BWGeminiChatTurn(role: .model, text: modelText))
             }
             guard !turns.isEmpty else { return }
-            let sid = self.mediaStore.appendVoiceTurns(turns, sessionID: self.activeVoiceSessionID)
-            self.activeVoiceSessionID = sid
-            self.voiceChatHistory.append(contentsOf: turns)
+            do {
+                let sid = try self.mediaStore.appendVoiceTurns(turns, sessionID: self.activeVoiceSessionID)
+                self.activeVoiceSessionID = sid
+                self.voiceChatHistory.append(contentsOf: turns)
+            } catch {
+                self.lastErrorMessage = error.localizedDescription
+                self.liveVoice.lastErrorMessage = error.localizedDescription
+            }
         }
 
         // Automatically connect BLE on launch so user never has to tap "查電量" manually.
@@ -393,7 +400,10 @@ final class BridgeViewModel: ObservableObject {
 
     /// Called whenever user switches back from iOS Wi-Fi Settings (or opens the app).
     func handleAppBecameActive() async {
-        mediaStore.reloadVoiceSessions()
+        mediaStore.reloadFromDisk()
+        if let error = mediaStore.loadError {
+            lastErrorMessage = error
+        }
         ble.startAutoConnect(devicePrefix: bleDevicePrefix)
         guard !showRTSPLivePreview, Date() >= suppressAutoSyncUntil else {
             return
@@ -591,10 +601,12 @@ final class BridgeViewModel: ObservableObject {
                     break
                 }
             }
-            syncStage = .completed(downloadedCount: downloadedCount, latestRecordID: latestRecord?.id)
-            if downloadedCount > 0 {
-                let suffix = autoSaveToPhotosLibrary ? "（已自動存入 iPhone 相簿）" : ""
-                pipelineStatus = "已自動同步 \(downloadedCount) 張新照片\(suffix)！點下方直接問 Gemini。"
+            if downloadedCount < targets.count {
+                syncStage = .partial(downloadedCount: downloadedCount, totalCount: targets.count, latestRecordID: latestRecord?.id)
+                pipelineStatus = "本次同步 \(downloadedCount)/\(targets.count) 張，部分未儲存，請查看錯誤訊息。"
+            } else {
+                syncStage = .completed(downloadedCount: downloadedCount, latestRecordID: latestRecord?.id)
+                pipelineStatus = "已自動同步 \(downloadedCount) 張新照片至本機紀錄！"
             }
         }
 
@@ -603,7 +615,7 @@ final class BridgeViewModel: ObservableObject {
             isOnGlassesWiFi = false
             ble.stopAllGlassesWiFi()
             try? await Task.sleep(nanoseconds: 1_500_000_000)
-            if let id = latestRecord?.id, hasGeminiAPIKey {
+            if lastErrorMessage == nil, let id = latestRecord?.id, hasGeminiAPIKey {
                 openRecordInGemini(id)
                 await analyzeRecordWithGemini(id, speakResult: autoSpeakAnswers)
             }
@@ -659,9 +671,12 @@ final class BridgeViewModel: ObservableObject {
                 break
             }
         }
-        syncStage = .completed(downloadedCount: done, latestRecordID: latestID)
-        let suffix = autoSaveToPhotosLibrary ? "並存入 iPhone 相簿" : ""
-        pipelineStatus = "已完成下載 \(done) 張照片\(suffix)！"
+        syncStage = done == pending.count
+            ? .completed(downloadedCount: done, latestRecordID: latestID)
+            : .partial(downloadedCount: done, totalCount: pending.count, latestRecordID: latestID)
+        pipelineStatus = done == pending.count
+            ? "已下載 \(done) 張照片至本機紀錄！"
+            : "已下載 \(done)/\(pending.count) 張，部分未儲存，請查看錯誤訊息。"
     }
 
     func downloadSingleGlassesPhoto(_ item: BWMediaItem) async {
@@ -677,9 +692,7 @@ final class BridgeViewModel: ObservableObject {
             let record = try mediaStore.saveDownloadedPhoto(item: item, data: data, evidence: evidence)
             await autoSaveToPhotosIfEnabled(record: record, data: data)
             syncStage = .completed(downloadedCount: 1, latestRecordID: record.id)
-            pipelineStatus = autoSaveToPhotosLibrary
-                ? "已下載 \(record.name) 並存入 iPhone 相簿！"
-                : "已下載 \(record.name)，點擊即可問 Gemini！"
+            pipelineStatus = "已下載 \(record.name) 至本機紀錄，點擊即可問 Gemini！"
         } catch {
             syncStage = .idle
             lastErrorMessage = error.localizedDescription
@@ -705,29 +718,44 @@ final class BridgeViewModel: ObservableObject {
         guard autoSaveToPhotosLibrary, !record.isSavedToPhotos else { return }
         do {
             try await PhotoLibrarySaver.saveJPEGData(data)
-            mediaStore.markSavedToPhotos(true, for: record.id)
+            do {
+                try mediaStore.markSavedToPhotos(true, for: record.id)
+            } catch {
+                photoExportWarning = "照片已加入 iPhone 相簿，但本機儲存標記更新失敗，請勿直接重複匯出。\(error.localizedDescription)"
+            }
         } catch {
             // Keep local download intact even if user declined Photos permission.
-            lastErrorMessage = error.localizedDescription
+            photoExportWarning = error.localizedDescription
         }
     }
 
-    func saveRecordToPhotosLibrary(_ recordID: UUID) async {
+    @discardableResult
+    func saveRecordToPhotosLibrary(_ recordID: UUID) async -> Bool {
         guard !isSavingToPhotos,
-              let record = mediaStore.records.first(where: { $0.id == recordID }),
-              let data = mediaStore.imageData(for: record) else { return }
+              let record = mediaStore.records.first(where: { $0.id == recordID }) else {
+            photoExportWarning = "目前無法匯出照片，請稍候重試。"
+            return false
+        }
         isSavingToPhotos = true
         lastErrorMessage = nil
         photoSaveFeedback = nil
+        photoExportWarning = nil
         defer { isSavingToPhotos = false }
 
         do {
+            let data = try mediaStore.readImageData(for: record)
             try await PhotoLibrarySaver.saveJPEGData(data)
-            mediaStore.markSavedToPhotos(true, for: recordID)
-            photoSaveFeedback = "已存入 iPhone 系統相簿"
+            do {
+                try mediaStore.markSavedToPhotos(true, for: recordID)
+                photoSaveFeedback = "已存入 iPhone 系統相簿"
+                return true
+            } catch {
+                photoExportWarning = "照片已加入 iPhone 相簿，但本機儲存標記更新失敗，請勿直接重複匯出。\(error.localizedDescription)"
+            }
         } catch {
-            lastErrorMessage = error.localizedDescription
+            photoExportWarning = error.localizedDescription
         }
+        return false
     }
 
     // MARK: - Pure Voice / Text Gemini Assistant (No Photo Required, Persisted)
@@ -781,7 +809,7 @@ final class BridgeViewModel: ObservableObject {
                 BWGeminiChatTurn(role: .user, text: trimmed),
                 BWGeminiChatTurn(role: .model, text: reply)
             ]
-            let sid = mediaStore.appendVoiceTurns(newTurns, sessionID: requestSessionID)
+            let sid = try mediaStore.appendVoiceTurns(newTurns, sessionID: requestSessionID)
             activeVoiceSessionID = sid
             voiceChatHistory.append(contentsOf: newTurns)
             if autoSpeakAnswers {
@@ -897,7 +925,7 @@ final class BridgeViewModel: ObservableObject {
                     let record = try mediaStore.saveDownloadedPhoto(item: target, data: data, evidence: evidence)
                     await autoSaveToPhotosIfEnabled(record: record, data: data)
                     if attachOCRToGemini, let rows = try? await VisionOCRService.recognizeText(from: data) {
-                        mediaStore.updateOCR(rows.map(\.text), for: record.id)
+                        try mediaStore.updateOCR(rows.map(\.text), for: record.id)
                     }
                     pipelineStatus = "已透過 Wi-Fi 取得高畫質原圖（\(data.count / 1024) KB），正在交給 Gemini 分析！"
                     openRecordInGemini(record.id)
@@ -907,6 +935,10 @@ final class BridgeViewModel: ObservableObject {
                             question: "請直接告訴我眼前看到什麼？若畫面中有清楚文字或菜單重點，請直接幫我念出或翻譯；用簡短自然的繁體中文口語說明。"
                         )
                     }
+                    return
+                } catch let error as MediaPersistenceError {
+                    lastErrorMessage = error.localizedDescription
+                    pipelineStatus = "本機紀錄儲存失敗，請確認儲存空間後重試。"
                     return
                 } catch {
                     // Fall through to BLE AA15 if Wi-Fi download hiccups.
@@ -1317,8 +1349,10 @@ final class BridgeViewModel: ObservableObject {
             let prefix = usingPhoneCam ? "PhoneLive" : "GlassesLive"
             let name = "\(prefix)_\(Int(Date().timeIntervalSince1970)).jpg"
             let record = try mediaStore.saveImportedPhoto(name: name, data: jpeg)
-            if saveToPhotos || autoSaveToPhotosLibrary {
-                await saveRecordToPhotosLibrary(record.id)
+            let exportRequested = saveToPhotos || autoSaveToPhotosLibrary
+            var exportSucceeded = false
+            if exportRequested {
+                exportSucceeded = await saveRecordToPhotosLibrary(record.id)
             }
             if openInGemini {
                 if usingPhoneCam {
@@ -1331,7 +1365,13 @@ final class BridgeViewModel: ObservableObject {
                 openRecordInGemini(record.id)
                 pipelineStatus = "已擷取眼鏡高清即時畫面！連回網路後即可直接問 Gemini。"
             } else {
-                rtspSnapshotFeedback = "已擷取高清畫面並存入紀錄與相簿 ✅"
+                if exportRequested {
+                    rtspSnapshotFeedback = exportSucceeded
+                        ? "已擷取高清畫面並存入紀錄與相簿 ✅"
+                        : "已存入本機紀錄；相簿匯出狀態：\(photoExportWarning ?? "未完成")"
+                } else {
+                    rtspSnapshotFeedback = "已擷取高清畫面並存入本機紀錄 ✅"
+                }
                 Task { @MainActor [weak self] in
                     try? await Task.sleep(nanoseconds: 2_600_000_000)
                     guard !Task.isCancelled else { return }
@@ -1417,7 +1457,9 @@ final class BridgeViewModel: ObservableObject {
                 let record = try mediaStore.saveImportedPhoto(name: name, data: liveFrame)
                 openRecordInGemini(record.id)
                 await askGemini(for: record.id, question: question)
-                pipelineStatus = "已從眼鏡即時鏡頭看到眼前並由 Gemini 回答！"
+                pipelineStatus = lastErrorMessage == nil
+                    ? "已從眼鏡即時鏡頭看到眼前並由 Gemini 回答！"
+                    : "已擷取照片，但 AI 對話未完成儲存，請查看錯誤訊息。"
                 return
             }
 
@@ -1462,7 +1504,9 @@ final class BridgeViewModel: ObservableObject {
                 await autoSaveToPhotosIfEnabled(record: record, data: data)
                 openRecordInGemini(record.id)
                 await askGemini(for: record.id, question: question)
-                pipelineStatus = "已透過眼鏡遠端快門看到眼前並由 Gemini 回答！"
+                pipelineStatus = lastErrorMessage == nil
+                    ? "已透過眼鏡遠端快門看到眼前並由 Gemini 回答！"
+                    : "已擷取照片，但 AI 對話未完成儲存，請查看錯誤訊息。"
                 return
             }
 
@@ -1470,6 +1514,9 @@ final class BridgeViewModel: ObservableObject {
             let streamInfo = probe.liveStreamInfoXML ?? "無"
             lastErrorMessage = "眼鏡尚未開放遠端拍照（Status=\(shutter.status.map(String.init) ?? "?")）。\n3001：\(modeInfo)\n1001：\(shutter.captureXML)\n2019：\(streamInfo)"
             pipelineStatus = "已取得眼鏡遠端指令回應，詳見錯誤卡片或開發者診斷"
+        } catch let error as MediaPersistenceError {
+            lastErrorMessage = error.localizedDescription
+            pipelineStatus = "本機紀錄儲存失敗"
         } catch {
             lastErrorMessage = "無法連上眼鏡鏡頭（請先連上眼鏡 Wi-Fi \(targetSSIDDisplay)）：\(error.localizedDescription)"
             pipelineStatus = "無法透過眼鏡鏡頭取畫面"
@@ -1481,7 +1528,7 @@ final class BridgeViewModel: ObservableObject {
     func importPhotoData(_ data: Data, suggestedName: String = "Imported_Photo.jpg") {
         lastErrorMessage = nil
         do {
-            let record = try mediaStore.saveImportedPhoto(name: suggestedName, data: data)
+            let record = try mediaStore.saveImportedPhoto(name: suggestedName, data: data, alreadyInPhotos: true)
             openRecordInGemini(record.id)
         } catch {
             lastErrorMessage = error.localizedDescription
@@ -1505,15 +1552,15 @@ final class BridgeViewModel: ObservableObject {
 
     func runOCR(for recordID: UUID) async {
         guard !isRunningOCR,
-              let record = mediaStore.records.first(where: { $0.id == recordID }),
-              let data = mediaStore.imageData(for: record) else { return }
+              let record = mediaStore.records.first(where: { $0.id == recordID }) else { return }
         isRunningOCR = true
         lastErrorMessage = nil
         defer { isRunningOCR = false }
 
         do {
+            let data = try mediaStore.readImageData(for: record)
             let rows = try await VisionOCRService.recognizeText(from: data)
-            mediaStore.updateOCR(rows.map(\.text), for: recordID)
+            try mediaStore.updateOCR(rows.map(\.text), for: recordID)
         } catch {
             lastErrorMessage = error.localizedDescription
         }
@@ -1521,19 +1568,19 @@ final class BridgeViewModel: ObservableObject {
 
     func analyzeRecordWithGemini(_ recordID: UUID, speakResult: Bool = false) async {
         guard !isAnalyzing,
-              let record = mediaStore.records.first(where: { $0.id == recordID }),
-              let data = mediaStore.imageData(for: record) else { return }
+              let record = mediaStore.records.first(where: { $0.id == recordID }) else { return }
         isAnalyzing = true
         lastErrorMessage = nil
         defer { isAnalyzing = false }
 
         do {
+            let data = try mediaStore.readImageData(for: record)
             let client = try makeGeminiClient()
             let analysis = try await client.analyze(
                 imageData: data,
                 mediaID: record.remotePath ?? record.name
             )
-            mediaStore.updateAnalysis(analysis, for: recordID)
+            try mediaStore.updateAnalysis(analysis, for: recordID)
             if speakResult {
                 voice.speak(analysis.observedDescription)
             }
@@ -1545,14 +1592,14 @@ final class BridgeViewModel: ObservableObject {
     func askGemini(for recordID: UUID, question: String) async {
         let trimmed = question.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !isAsking, !trimmed.isEmpty,
-              let record = mediaStore.records.first(where: { $0.id == recordID }),
-              let data = mediaStore.imageData(for: record) else { return }
+              let record = mediaStore.records.first(where: { $0.id == recordID }) else { return }
 
         isAsking = true
         lastErrorMessage = nil
         defer { isAsking = false }
 
         do {
+            let data = try mediaStore.readImageData(for: record)
             let useCustomMode = selectedVisionMode != .standard
             let useVIVEE = !useCustomMode && viveeState.usePersonaForGlassesVision
             let client: BWGeminiClient
@@ -1570,7 +1617,7 @@ final class BridgeViewModel: ObservableObject {
                 history: record.chatHistory,
                 ocrContext: ocrHints
             )
-            mediaStore.appendChatTurns(
+            try mediaStore.appendChatTurns(
                 [
                     BWGeminiChatTurn(role: .user, text: trimmed),
                     BWGeminiChatTurn(role: .model, text: reply)
@@ -1830,8 +1877,14 @@ final class BridgeViewModel: ObservableObject {
 
         turns.append(BWGeminiChatTurn(role: .user, text: "\(header)\n\n\(sourceBlock)"))
         turns.append(BWGeminiChatTurn(role: .model, text: targetBlock))
-        _ = mediaStore.appendVoiceTurns(turns, sessionID: nil)
-        interpreterSaveNotice = "已存入「紀錄 → 語音與傳譯」（\(completed.count) 句）"
+        interpreterSaveNotice = nil
+        do {
+            _ = try mediaStore.appendVoiceTurns(turns, sessionID: nil)
+            interpreterError = nil
+            interpreterSaveNotice = "已存入「紀錄 → 語音與傳譯」（\(completed.count) 句）"
+        } catch {
+            interpreterError = error.localizedDescription
+        }
     }
 
     private var lastOutputRouteRestartAt: Date = .distantPast
@@ -2180,8 +2233,8 @@ final class BridgeViewModel: ObservableObject {
                 BWGeminiChatTurn(role: .user, text: trimmed),
                 BWGeminiChatTurn(role: .model, text: reply)
             ]
+            _ = try mediaStore.appendVoiceTurns(newTurns, sessionID: nil)
             viveeChatHistory.append(contentsOf: newTurns)
-            _ = mediaStore.appendVoiceTurns(newTurns, sessionID: nil)
 
             viveeState.affinity += learnedNewMemory ? 2 : 1
             if learnedNewMemory {
@@ -2235,7 +2288,7 @@ final class BridgeViewModel: ObservableObject {
                 history: []
             )
 
-            mediaStore.appendChatTurns(
+            try mediaStore.appendChatTurns(
                 [
                     BWGeminiChatTurn(role: .user, text: "（給\(viveeState.displayName)看眼前）"),
                     BWGeminiChatTurn(role: .model, text: reply)
@@ -2285,7 +2338,7 @@ final class BridgeViewModel: ObservableObject {
                 history: []
             )
 
-            mediaStore.appendChatTurns(
+            try mediaStore.appendChatTurns(
                 [
                     BWGeminiChatTurn(role: .user, text: "（用 iPhone 拍給\(viveeState.displayName)看）"),
                     BWGeminiChatTurn(role: .model, text: reply)
@@ -2377,8 +2430,11 @@ final class BridgeViewModel: ObservableObject {
         defer { isExplorerAIThinking = false }
 
         let stamp = Int(Date().timeIntervalSince1970)
-        guard let record = try? mediaStore.saveImportedPhoto(name: "Explorer_\(stamp).jpg", data: jpegData) else {
-            explorer.statusMessage = "照片儲存失敗，請重試。"
+        let record: StoredMediaRecord
+        do {
+            record = try mediaStore.saveImportedPhoto(name: "Explorer_\(stamp).jpg", data: jpegData)
+        } catch {
+            explorer.statusMessage = error.localizedDescription
             viveeMood = .normal
             return
         }
@@ -2390,13 +2446,19 @@ final class BridgeViewModel: ObservableObject {
             let prompt = "我們正在「\(place)」一起探索，我剛用\(sourceLabel)拍下眼前的畫面。請用你目前的角色語氣（1～2 句自然繁體中文，不要稱呼主人），記錄我們一起看到的風景或小發現。"
             if let reply = try? await client.ask(imageData: jpegData, question: prompt, history: []) {
                 caption = reply
-                mediaStore.appendChatTurns(
-                    [
-                        BWGeminiChatTurn(role: .user, text: "（和\(viveeState.displayName)探索・\(place)）"),
-                        BWGeminiChatTurn(role: .model, text: reply)
-                    ],
-                    for: record.id
-                )
+                do {
+                    try mediaStore.appendChatTurns(
+                        [
+                            BWGeminiChatTurn(role: .user, text: "（和\(viveeState.displayName)探索・\(place)）"),
+                            BWGeminiChatTurn(role: .model, text: reply)
+                        ],
+                        for: record.id
+                    )
+                } catch {
+                    explorer.statusMessage = "已儲存照片，但 AI 對話未能儲存：\(error.localizedDescription)"
+                    viveeMood = .normal
+                    return
+                }
             }
         }
 

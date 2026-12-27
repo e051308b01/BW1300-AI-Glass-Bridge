@@ -31,7 +31,7 @@ private struct GlassesSyncDashboard: View {
                         geminiKeyPromptCard
                     }
 
-                    if let err = vm.lastErrorMessage {
+                    if let err = vm.lastErrorMessage ?? vm.photoExportWarning ?? mediaStore.loadError {
                         errorBanner(err)
                     }
 
@@ -198,6 +198,20 @@ private struct GlassesSyncDashboard: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                 Spacer()
+            }
+
+        case .partial(let count, let total, let latestID):
+            HStack(spacing: 10) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+                Text("已儲存 \(count)/\(total) 張，尚未全部完成")
+                    .font(.subheadline.weight(.medium))
+                Spacer()
+                if let id = latestID {
+                    Button("查看") { vm.openRecordInGemini(id) }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                }
             }
 
         case .completed(let count, let latestID):
@@ -666,7 +680,11 @@ private struct GlassesSyncDashboard: View {
                 .foregroundStyle(.primary)
             Spacer(minLength: 4)
             Button {
-                vm.lastErrorMessage = nil
+                if vm.lastErrorMessage != nil {
+                    vm.lastErrorMessage = nil
+                } else {
+                    vm.photoExportWarning = nil
+                }
             } label: {
                 Image(systemName: "xmark")
                     .font(.caption2.bold())

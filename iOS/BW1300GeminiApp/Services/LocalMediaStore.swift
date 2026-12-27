@@ -1,4 +1,6 @@
 import Foundation
+import Darwin
+import Combine
 import CoreLocation
 import Photos
 import BW1300SharedCore
@@ -451,237 +453,382 @@ struct VIVEEPetState: Codable, Equatable, Sendable {
     }
 }
 
-/// Persists downloaded glasses photos (and PhotosPicker imports) AND pure-voice Gemini
-/// conversation sessions inside the app's Application Support directory.
+/// A durable write/read failure is distinct from camera, BLE or Gemini errors.
+struct MediaPersistenceError: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
+}
+
+/// All App and Siri writers use the same advisory lock and re-read disk inside
+/// the critical section. Non-blocking acquisition avoids stalling the UI if a
+/// different process is suspended while holding the lock.
+enum MediaPersistenceIO {
+    static func defaultDirectory() throws -> URL {
+        guard let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+            throw MediaPersistenceError(message: "無法取得本機資料目錄，未儲存紀錄。")
+        }
+        return root.appendingPathComponent("BW1300MediaCache", isDirectory: true)
+    }
+
+    static func withLock<T>(at directory: URL, _ body: () throws -> T) throws -> T {
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        } catch {
+            throw MediaPersistenceError(message: "無法建立或存取本機資料目錄（\(error.localizedDescription)）。")
+        }
+        let lockURL = directory.appendingPathComponent(".persistence.lock")
+        let fd = lockURL.path.withCString { path in
+            Darwin.open(path, O_CREAT | O_RDWR, mode_t(S_IRUSR | S_IWUSR))
+        }
+        guard fd >= 0 else {
+            throw MediaPersistenceError(message: "無法開啟本機紀錄鎖（錯誤 \(errno)），未變更紀錄。")
+        }
+        defer { _ = Darwin.close(fd) }
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+            throw MediaPersistenceError(message: "本機紀錄目前無法鎖定（可能正由 Siri 或 App 儲存），請稍後重試。")
+        }
+        defer { _ = flock(fd, LOCK_UN) }
+        return try body()
+    }
+
+    static func isMissing(_ error: Error) -> Bool {
+        let ns = error as NSError
+        return ns.domain == NSCocoaErrorDomain &&
+            (ns.code == NSFileReadNoSuchFileError || ns.code == NSFileNoSuchFileError)
+    }
+
+    /// Only a genuinely absent file is treated as a new store. Decode failure,
+    /// locked data protection, permissions, etc. must NEVER become an empty list.
+    static func read<T: Decodable>(_ type: T.Type, from url: URL, allowMissing: Bool) throws -> T? {
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch {
+            if allowMissing && isMissing(error) { return nil }
+            throw MediaPersistenceError(message: "無法讀取 \(url.lastPathComponent)，已停止變更以保護既有紀錄（\(error.localizedDescription)）。")
+        }
+        do {
+            return try JSONDecoder().decode(type, from: data)
+        } catch {
+            throw MediaPersistenceError(message: "\(url.lastPathComponent) 格式無法讀取，已停止變更；請保留原始檔案。")
+        }
+    }
+
+    static func atomicWrite(_ data: Data, to url: URL) throws {
+        try data.write(to: url, options: .atomic)
+    }
+
+    static func write<T: Encodable>(_ value: T, to url: URL,
+                                    writer: (Data, URL) throws -> Void = MediaPersistenceIO.atomicWrite) throws {
+        do {
+            let data = try JSONEncoder().encode(value)
+            try writer(data, url)
+        } catch {
+            throw MediaPersistenceError(message: "無法儲存 \(url.lastPathComponent)，本次變更未提交（\(error.localizedDescription)）。")
+        }
+    }
+
+    static func writePhoto(_ data: Data, to url: URL) throws {
+        do {
+            try data.write(to: url, options: .atomic)
+        } catch {
+            throw MediaPersistenceError(message: "照片寫入失敗，未儲存紀錄（\(error.localizedDescription)）。")
+        }
+    }
+
+    static func hasFile(at url: URL) throws -> Bool {
+        do {
+            _ = try FileManager.default.attributesOfItem(atPath: url.path)
+            return true
+        } catch {
+            if isMissing(error) { return false }
+            throw MediaPersistenceError(message: "無法確認本機照片狀態（\(error.localizedDescription)）。")
+        }
+    }
+
+    static func removePhoto(at url: URL) throws {
+        do {
+            try FileManager.default.removeItem(at: url)
+        } catch {
+            if isMissing(error) { return }
+            throw MediaPersistenceError(message: "照片快取未能刪除（\(error.localizedDescription)）。")
+        }
+    }
+}
+
+/// Persists downloaded/imported photos and voice sessions. In-memory lists
+/// reflect committed disk data, not optimistic mutations.
 @MainActor
 final class LocalMediaStore: ObservableObject {
     @Published private(set) var records: [StoredMediaRecord] = []
     @Published private(set) var voiceSessions: [VoiceConversationSession] = []
+    @Published private(set) var loadError: String?
 
-    private let baseDirectory: URL
-    private let indexURL: URL
-    private let voiceSessionsURL: URL
+    private let baseDirectory: URL?
+    private let writeJSON: (Data, URL) throws -> Void
 
-    init() {
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
-        self.baseDirectory = appSupport.appendingPathComponent("BW1300MediaCache", isDirectory: true)
-        self.indexURL = baseDirectory.appendingPathComponent("index.json")
-        self.voiceSessionsURL = baseDirectory.appendingPathComponent("voice_sessions.json")
-        try? FileManager.default.createDirectory(at: baseDirectory, withIntermediateDirectories: true)
-        loadIndex()
-        loadVoiceSessions()
+    // The test directory and writer allow deterministic disk-failure fixtures.
+    // Production always uses the default atomic writer.
+    init(baseDirectory: URL? = nil,
+         writeJSON: @escaping (Data, URL) throws -> Void = MediaPersistenceIO.atomicWrite) {
+        self.baseDirectory = baseDirectory ?? (try? MediaPersistenceIO.defaultDirectory())
+        self.writeJSON = writeJSON
+        reloadFromDisk()
     }
 
-    func fileURL(for record: StoredMediaRecord) -> URL {
-        baseDirectory.appendingPathComponent(record.localFilename)
+    func reloadFromDisk() {
+        var failures: [String] = []
+        do {
+            let directory = try requireDirectory()
+            records = try MediaPersistenceIO.withLock(at: directory) {
+                try readIndex(in: directory)
+            }
+        } catch {
+            failures.append(error.localizedDescription)
+        }
+        do {
+            try reloadVoiceSessions()
+        } catch {
+            failures.append(error.localizedDescription)
+        }
+        loadError = failures.isEmpty ? nil : failures.joined(separator: "\n")
     }
 
+    private func requireDirectory() throws -> URL {
+        guard let baseDirectory else {
+            throw MediaPersistenceError(message: "無法取得本機資料目錄，未儲存紀錄。")
+        }
+        return baseDirectory
+    }
+
+    private func indexURL(in directory: URL) -> URL {
+        directory.appendingPathComponent("index.json")
+    }
+
+    private func readIndex(in directory: URL) throws -> [StoredMediaRecord] {
+        try MediaPersistenceIO.read([StoredMediaRecord].self, from: indexURL(in: directory),
+                                    allowMissing: records.isEmpty) ?? []
+    }
+
+    private func photoURL(for record: StoredMediaRecord, in directory: URL) -> URL {
+        directory.appendingPathComponent(record.localFilename)
+    }
+
+    // Used by SwiftUI thumbnail rendering, where a missing/unavailable image
+    // produces a placeholder rather than mutating state during view rendering.
     func imageData(for record: StoredMediaRecord) -> Data? {
-        try? Data(contentsOf: fileURL(for: record))
+        try? readImageData(for: record)
+    }
+
+    func readImageData(for record: StoredMediaRecord) throws -> Data {
+        let directory = try requireDirectory()
+        do {
+            return try Data(contentsOf: photoURL(for: record, in: directory))
+        } catch {
+            throw MediaPersistenceError(message: "無法讀取本機照片，請確認照片仍存在或稍後重試（\(error.localizedDescription)）。")
+        }
     }
 
     func existingRecord(matching item: BWMediaItem) -> StoredMediaRecord? {
-        records.first { rec in
-            rec.remotePath == item.remotePath && rec.bytes == item.bytes
+        guard let baseDirectory else { return nil }
+        return records.first { rec in
+            rec.remotePath == item.remotePath && rec.bytes == item.bytes &&
+                FileManager.default.fileExists(atPath: photoURL(for: rec, in: baseDirectory).path)
         }
     }
 
     @discardableResult
-    func saveDownloadedPhoto(
-        item: BWMediaItem,
-        data: Data,
-        evidence: BWDownloadEvidence
-    ) throws -> StoredMediaRecord {
-        if let existing = existingRecord(matching: item),
-           FileManager.default.fileExists(atPath: fileURL(for: existing).path) {
-            return existing
-        }
-
+    func saveDownloadedPhoto(item: BWMediaItem, data: Data, evidence: BWDownloadEvidence) throws -> StoredMediaRecord {
         let id = UUID()
         let safeExt = (item.name as NSString).pathExtension.lowercased()
         let ext = ["jpg", "jpeg"].contains(safeExt) ? safeExt : "jpg"
-        let filename = "\(id.uuidString).\(ext)"
-        let destination = baseDirectory.appendingPathComponent(filename)
-        try data.write(to: destination, options: .atomic)
-
         let record = StoredMediaRecord(
-            id: id,
-            name: item.name,
-            remotePath: item.remotePath,
-            recordedTime: item.recordedTime,
-            bytes: evidence.bytes,
-            sha256: evidence.sha256,
-            localFilename: filename,
-            addedAt: Date(),
-            analysis: nil,
-            ocrLines: [],
-            chatHistory: [],
-            savedToPhotos: false
+            id: id, name: item.name, remotePath: item.remotePath, recordedTime: item.recordedTime,
+            bytes: evidence.bytes, sha256: evidence.sha256, localFilename: "\(id.uuidString).\(ext)",
+            addedAt: Date(), analysis: nil, ocrLines: [], chatHistory: [], savedToPhotos: false
         )
-        records.insert(record, at: 0)
-        persistIndex()
-        return record
+        return try savePhoto(record, data: data)
     }
 
     @discardableResult
-    func saveImportedPhoto(name: String, data: Data) throws -> StoredMediaRecord {
+    func saveImportedPhoto(name: String, data: Data, alreadyInPhotos: Bool = false) throws -> StoredMediaRecord {
         let id = UUID()
-        let filename = "\(id.uuidString).jpg"
-        let destination = baseDirectory.appendingPathComponent(filename)
-        try data.write(to: destination, options: .atomic)
-
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy/MM/dd HH:mm:ss"
-
         let record = StoredMediaRecord(
-            id: id,
-            name: name,
-            remotePath: nil,
-            recordedTime: formatter.string(from: Date()),
-            bytes: Int64(data.count),
-            sha256: nil,
-            localFilename: filename,
-            addedAt: Date(),
-            analysis: nil,
-            ocrLines: [],
-            chatHistory: [],
-            savedToPhotos: true
+            id: id, name: name, remotePath: nil, recordedTime: formatter.string(from: Date()),
+            bytes: Int64(data.count), sha256: nil, localFilename: "\(id.uuidString).jpg",
+            addedAt: Date(), analysis: nil, ocrLines: [], chatHistory: [], savedToPhotos: alreadyInPhotos
         )
-        records.insert(record, at: 0)
-        persistIndex()
-        return record
+        return try savePhoto(record, data: data)
     }
 
-    func updateAnalysis(_ analysis: BWAIAnalysis, for id: UUID) {
-        guard let idx = records.firstIndex(where: { $0.id == id }) else { return }
-        records[idx].analysis = analysis
-        persistIndex()
+    private func savePhoto(_ record: StoredMediaRecord, data: Data) throws -> StoredMediaRecord {
+        let directory = try requireDirectory()
+        let (committed, saved) = try MediaPersistenceIO.withLock(at: directory) {
+            var latest = try readIndex(in: directory)
+            if let remotePath = record.remotePath,
+               let existing = latest.first(where: { $0.remotePath == remotePath && $0.bytes == record.bytes }) {
+                let url = photoURL(for: existing, in: directory)
+                if try !MediaPersistenceIO.hasFile(at: url) {
+                    // Restore an absent cache without discarding its existing chat/analysis.
+                    try MediaPersistenceIO.writePhoto(data, to: url)
+                }
+                return (latest, existing)
+            }
+
+            let destination = photoURL(for: record, in: directory)
+            try MediaPersistenceIO.writePhoto(data, to: destination)
+            latest.insert(record, at: 0)
+            do {
+                try MediaPersistenceIO.write(latest, to: indexURL(in: directory), writer: writeJSON)
+            } catch {
+                let indexError = error
+                // Only the new UUID file may be rolled back; prior media is untouched.
+                do {
+                    try MediaPersistenceIO.removePhoto(at: destination)
+                } catch {
+                    throw MediaPersistenceError(message: "\(indexError.localizedDescription) 新照片快取清理亦失敗，請保留資料目錄供檢查。")
+                }
+                throw indexError
+            }
+            return (latest, record)
+        }
+        records = committed
+        return saved
     }
 
-    func updateOCR(_ lines: [String], for id: UUID) {
-        guard let idx = records.firstIndex(where: { $0.id == id }) else { return }
-        records[idx].ocrLines = lines
-        persistIndex()
+    private func mutateRecord(_ id: UUID, _ change: (inout StoredMediaRecord) -> Void) throws {
+        let directory = try requireDirectory()
+        let committed = try MediaPersistenceIO.withLock(at: directory) {
+            var latest = try readIndex(in: directory)
+            guard let idx = latest.firstIndex(where: { $0.id == id }) else {
+                throw MediaPersistenceError(message: "找不到要更新的照片紀錄，未儲存變更。")
+            }
+            change(&latest[idx])
+            try MediaPersistenceIO.write(latest, to: indexURL(in: directory), writer: writeJSON)
+            return latest
+        }
+        records = committed
     }
 
-    func markSavedToPhotos(_ saved: Bool, for id: UUID) {
-        guard let idx = records.firstIndex(where: { $0.id == id }) else { return }
-        records[idx].savedToPhotos = saved
-        persistIndex()
+    func updateAnalysis(_ analysis: BWAIAnalysis, for id: UUID) throws {
+        try mutateRecord(id) { $0.analysis = analysis }
     }
 
-    func appendChatTurns(_ turns: [BWGeminiChatTurn], for id: UUID) {
-        guard let idx = records.firstIndex(where: { $0.id == id }) else { return }
-        records[idx].chatHistory.append(contentsOf: turns)
-        persistIndex()
+    func updateOCR(_ lines: [String], for id: UUID) throws {
+        try mutateRecord(id) { $0.ocrLines = lines }
     }
 
-    func clearChat(for id: UUID) {
-        guard let idx = records.firstIndex(where: { $0.id == id }) else { return }
-        records[idx].chatHistory.removeAll()
-        persistIndex()
+    func markSavedToPhotos(_ saved: Bool, for id: UUID) throws {
+        try mutateRecord(id) { $0.savedToPhotos = saved }
     }
 
-    func delete(id: UUID) {
-        guard let idx = records.firstIndex(where: { $0.id == id }) else { return }
-        let record = records.remove(at: idx)
-        try? FileManager.default.removeItem(at: fileURL(for: record))
-        persistIndex()
+    func appendChatTurns(_ turns: [BWGeminiChatTurn], for id: UUID) throws {
+        try mutateRecord(id) { $0.chatHistory.append(contentsOf: turns) }
+    }
+
+    func clearChat(for id: UUID) throws {
+        try mutateRecord(id) { $0.chatHistory.removeAll() }
+    }
+
+    func delete(id: UUID) throws {
+        let directory = try requireDirectory()
+        // Commit the explicit deletion to the index FIRST. If that fails, the
+        // original image remains intact. A subsequent cache-cleanup failure is
+        // a partial deletion and must be reported, not hidden by a success UI.
+        let (committed, cleanupError) = try MediaPersistenceIO.withLock(at: directory) {
+            var latest = try readIndex(in: directory)
+            guard let idx = latest.firstIndex(where: { $0.id == id }) else {
+                return (latest, nil as MediaPersistenceError?)
+            }
+            let previous = latest
+            let record = latest.remove(at: idx)
+            try MediaPersistenceIO.write(latest, to: indexURL(in: directory), writer: writeJSON)
+            do {
+                try MediaPersistenceIO.removePhoto(at: photoURL(for: record, in: directory))
+                return (latest, nil)
+            } catch {
+                let cleanupMessage = error.localizedDescription
+                do {
+                    try MediaPersistenceIO.write(previous, to: indexURL(in: directory), writer: writeJSON)
+                    return (previous, MediaPersistenceError(message: "刪除失敗，已保留原紀錄供重試。\(cleanupMessage)"))
+                } catch {
+                    return (latest, MediaPersistenceError(message: "紀錄已移除，但\(cleanupMessage) 索引回復亦失敗，請保留資料目錄供檢查。"))
+                }
+            }
+        }
+        records = committed
+        if let cleanupError { throw cleanupError }
     }
 
     // MARK: - Voice Conversation Session Persistence
 
     @discardableResult
-    func appendVoiceTurns(_ turns: [BWGeminiChatTurn], sessionID: UUID?) -> UUID {
-        let now = Date()
-        if let sid = sessionID, let idx = voiceSessions.firstIndex(where: { $0.id == sid }) {
-            voiceSessions[idx].turns.append(contentsOf: turns)
-            voiceSessions[idx].updatedAt = now
-            let updated = voiceSessions.remove(at: idx)
-            voiceSessions.insert(updated, at: 0)
-            persistVoiceSessions()
-            return sid
+    func appendVoiceTurns(_ turns: [BWGeminiChatTurn], sessionID: UUID?) throws -> UUID {
+        let directory = try requireDirectory()
+        let (committed, session) = try MediaPersistenceIO.withLock(at: directory) {
+            let url = directory.appendingPathComponent("voice_sessions.json")
+            var latest = try MediaPersistenceIO.read([VoiceConversationSession].self, from: url,
+                                                     allowMissing: voiceSessions.isEmpty) ?? []
+            let now = Date()
+            let updated: VoiceConversationSession
+            if let sid = sessionID {
+                guard let idx = latest.firstIndex(where: { $0.id == sid }) else {
+                    throw MediaPersistenceError(message: "此語音紀錄已不存在，請開啟新對話後重試。")
+                }
+                var existing = latest.remove(at: idx)
+                existing.turns.append(contentsOf: turns)
+                existing.updatedAt = now
+                updated = existing
+            } else {
+                let title = String((turns.first(where: { $0.role == .user })?.text ?? "語音對話").prefix(24))
+                updated = VoiceConversationSession(id: UUID(), title: title, createdAt: now,
+                                                   updatedAt: now, turns: turns)
+            }
+            latest.insert(updated, at: 0)
+            try MediaPersistenceIO.write(latest, to: url, writer: writeJSON)
+            return (latest, updated)
         }
-
-        let firstUserText = turns.first(where: { $0.role == .user })?.text ?? "語音對話"
-        let title = String(firstUserText.prefix(24))
-        let newSession = VoiceConversationSession(
-            id: UUID(),
-            title: title,
-            createdAt: now,
-            updatedAt: now,
-            turns: turns
-        )
-        voiceSessions.insert(newSession, at: 0)
-        persistVoiceSessions()
-        return newSession.id
+        voiceSessions = committed
+        return session.id
     }
 
-    func deleteVoiceSession(id: UUID) {
-        voiceSessions.removeAll { $0.id == id }
-        persistVoiceSessions()
-    }
-
-    func reloadVoiceSessions() {
-        loadVoiceSessions()
-    }
-
-    /// Thread-safe helper used by background Siri AppIntents (`AskGeminiIntent`) so voice Q&A
-    /// performed while the screen is locked appears inside the app's Voice History tab.
-    nonisolated static func appendVoiceTurnsToDisk(_ turns: [BWGeminiChatTurn]) {
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
-        let dir = appSupport.appendingPathComponent("BW1300MediaCache", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let url = dir.appendingPathComponent("voice_sessions.json")
-
-        var existing: [VoiceConversationSession] = []
-        if let data = try? Data(contentsOf: url),
-           let decoded = try? JSONDecoder().decode([VoiceConversationSession].self, from: data) {
-            existing = decoded
+    func deleteVoiceSession(id: UUID) throws {
+        let directory = try requireDirectory()
+        let committed = try MediaPersistenceIO.withLock(at: directory) {
+            let url = directory.appendingPathComponent("voice_sessions.json")
+            var latest = try MediaPersistenceIO.read([VoiceConversationSession].self, from: url,
+                                                     allowMissing: voiceSessions.isEmpty) ?? []
+            latest.removeAll { $0.id == id }
+            try MediaPersistenceIO.write(latest, to: url, writer: writeJSON)
+            return latest
         }
+        voiceSessions = committed
+    }
 
-        let now = Date()
-        let firstUserText = turns.first(where: { $0.role == .user })?.text ?? "Siri 語音提問"
-        let title = "Siri：" + String(firstUserText.prefix(20))
-        let session = VoiceConversationSession(
-            id: UUID(),
-            title: title,
-            createdAt: now,
-            updatedAt: now,
-            turns: turns
-        )
-        existing.insert(session, at: 0)
-        if let encoded = try? JSONEncoder().encode(existing) {
-            try? encoded.write(to: url, options: .atomic)
+    func reloadVoiceSessions() throws {
+        let directory = try requireDirectory()
+        voiceSessions = try MediaPersistenceIO.withLock(at: directory) {
+            let url = directory.appendingPathComponent("voice_sessions.json")
+            return try MediaPersistenceIO.read([VoiceConversationSession].self, from: url,
+                                                allowMissing: voiceSessions.isEmpty) ?? []
         }
     }
 
-    private func loadIndex() {
-        guard let data = try? Data(contentsOf: indexURL),
-              let decoded = try? JSONDecoder().decode([StoredMediaRecord].self, from: data) else {
-            return
+    /// Background Siri AppIntents share the App's lock and disk-backed transaction.
+    nonisolated static func appendVoiceTurnsToDisk(_ turns: [BWGeminiChatTurn], baseDirectory: URL? = nil) throws {
+        let directory = try baseDirectory ?? MediaPersistenceIO.defaultDirectory()
+        try MediaPersistenceIO.withLock(at: directory) {
+            let url = directory.appendingPathComponent("voice_sessions.json")
+            var latest = try MediaPersistenceIO.read([VoiceConversationSession].self, from: url,
+                                                     allowMissing: true) ?? []
+            let now = Date()
+            let title = "Siri：" + String((turns.first(where: { $0.role == .user })?.text ?? "Siri 語音提問").prefix(20))
+            latest.insert(VoiceConversationSession(id: UUID(), title: title, createdAt: now,
+                                                   updatedAt: now, turns: turns), at: 0)
+            try MediaPersistenceIO.write(latest, to: url)
         }
-        records = decoded.filter { FileManager.default.fileExists(atPath: fileURL(for: $0).path) }
-    }
-
-    private func persistIndex() {
-        guard let data = try? JSONEncoder().encode(records) else { return }
-        try? data.write(to: indexURL, options: .atomic)
-    }
-
-    private func loadVoiceSessions() {
-        guard let data = try? Data(contentsOf: voiceSessionsURL),
-              let decoded = try? JSONDecoder().decode([VoiceConversationSession].self, from: data) else {
-            return
-        }
-        voiceSessions = decoded
-    }
-
-    private func persistVoiceSessions() {
-        guard let data = try? JSONEncoder().encode(voiceSessions) else { return }
-        try? data.write(to: voiceSessionsURL, options: .atomic)
     }
 }
 

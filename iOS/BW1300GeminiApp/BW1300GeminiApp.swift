@@ -89,10 +89,15 @@ struct AskGeminiIntent: AppIntent {
                 .replacingOccurrences(of: "##", with: "")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
 
-            LocalMediaStore.appendVoiceTurnsToDisk([
-                BWGeminiChatTurn(role: .user, text: trimmed),
-                BWGeminiChatTurn(role: .model, text: cleanedReply)
-            ])
+            do {
+                try LocalMediaStore.appendVoiceTurnsToDisk([
+                    BWGeminiChatTurn(role: .user, text: trimmed),
+                    BWGeminiChatTurn(role: .model, text: cleanedReply)
+                ])
+            } catch {
+                let warning = cleanedReply + "\n提醒：本次回答未存入語音紀錄。\(error.localizedDescription)"
+                return .result(value: warning, dialog: IntentDialog(stringLiteral: warning))
+            }
 
             return .result(
                 value: cleanedReply,
@@ -157,10 +162,15 @@ struct LookThroughGlassesIntent: AppIntent {
                 .replacingOccurrences(of: "##", with: "")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
 
-            LocalMediaStore.appendVoiceTurnsToDisk([
-                BWGeminiChatTurn(role: .user, text: "（眼鏡看眼前）眼前是什麼？"),
-                BWGeminiChatTurn(role: .model, text: cleanedReply)
-            ])
+            do {
+                try LocalMediaStore.appendVoiceTurnsToDisk([
+                    BWGeminiChatTurn(role: .user, text: "（眼鏡看眼前）眼前是什麼？"),
+                    BWGeminiChatTurn(role: .model, text: cleanedReply)
+                ])
+            } catch {
+                let warning = cleanedReply + "\n提醒：本次回答未存入語音紀錄。\(error.localizedDescription)"
+                return .result(value: warning, dialog: IntentDialog(stringLiteral: warning))
+            }
 
             return .result(
                 value: cleanedReply,

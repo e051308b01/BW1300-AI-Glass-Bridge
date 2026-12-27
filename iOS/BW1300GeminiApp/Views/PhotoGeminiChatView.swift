@@ -52,7 +52,7 @@ private struct PhotoGeminiChatContent: View {
                                 visionModePickerRow
                                 quickActionRow(rec)
 
-                                if let err = vm.lastErrorMessage {
+                                if let err = vm.lastErrorMessage ?? vm.photoExportWarning ?? mediaStore.loadError {
                                     HStack(alignment: .top, spacing: 8) {
                                         Image(systemName: "exclamationmark.triangle.fill")
                                             .foregroundStyle(.red)
@@ -140,7 +140,12 @@ private struct PhotoGeminiChatContent: View {
                                 }
                                 if !rec.chatHistory.isEmpty {
                                     Button(role: .destructive) {
-                                        mediaStore.clearChat(for: rec.id)
+                                        do {
+                                            try mediaStore.clearChat(for: rec.id)
+                                            vm.lastErrorMessage = nil
+                                        } catch {
+                                            vm.lastErrorMessage = error.localizedDescription
+                                        }
                                     } label: {
                                         Label("清除對話紀錄", systemImage: "trash")
                                     }
@@ -2525,7 +2530,7 @@ private struct VIVEEPetTabContent: View {
                             pet3DStageCard
                             speechBubbleCard
 
-                            if let err = vm.viveeError {
+                            if let err = vm.viveeError ?? vm.photoExportWarning {
                                 HStack(alignment: .top, spacing: 8) {
                                     Image(systemName: "exclamationmark.circle.fill")
                                         .foregroundStyle(.red)

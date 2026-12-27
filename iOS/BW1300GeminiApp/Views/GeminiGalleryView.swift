@@ -41,6 +41,16 @@ private struct GeminiGalleryContent: View {
                 .padding(.vertical, 8)
                 .background(Color(.systemGroupedBackground))
 
+                if let error = vm.lastErrorMessage ?? vm.photoExportWarning ?? mediaStore.loadError {
+                    HStack(alignment: .top) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                        Text(error).font(.caption)
+                    }
+                    .foregroundStyle(.red)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                }
+
                 if segment == .photos {
                     photosGridBody
                 } else {
@@ -113,7 +123,12 @@ private struct GeminiGalleryContent: View {
                                 Label("存入 iPhone 相簿", systemImage: "square.and.arrow.down")
                             }
                             Button(role: .destructive) {
-                                mediaStore.delete(id: record.id)
+                                do {
+                                    try mediaStore.delete(id: record.id)
+                                    vm.lastErrorMessage = nil
+                                } catch {
+                                    vm.lastErrorMessage = error.localizedDescription
+                                }
                             } label: {
                                 Label("刪除本機快取", systemImage: "trash")
                             }
@@ -184,7 +199,12 @@ private struct GeminiGalleryContent: View {
                     }
                     .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                         Button(role: .destructive) {
-                            mediaStore.deleteVoiceSession(id: session.id)
+                            do {
+                                try mediaStore.deleteVoiceSession(id: session.id)
+                                vm.lastErrorMessage = nil
+                            } catch {
+                                vm.lastErrorMessage = error.localizedDescription
+                            }
                         } label: {
                             Label("刪除", systemImage: "trash")
                         }
