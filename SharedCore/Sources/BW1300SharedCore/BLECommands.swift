@@ -116,6 +116,11 @@ public extension BWBLECodec {
         (try? makeCommand(0x39, payload: Data([0x30]))) ?? Data([0xAB, 0x55, 0x00, 0x03, 0x39, 0x30, 0x69])
     }
 
+    /// Non-destructive 0x39 Wi-Fi AP stop packet: AB 55 00 03 39 00 39 (never deletes media).
+    static func stopWiFiAPCommand() -> Data {
+        (try? makeCommand(0x39, payload: Data([0x00]))) ?? Data([0xAB, 0x55, 0x00, 0x03, 0x39, 0x00, 0x39])
+    }
+
     /// E09/BW1300 live preview Wi-Fi trigger (`0x67`, AP mode `0x30`): AB 55 00 03 67 30 97.
     static func startLiveWiFiCommand() -> Data {
         (try? makeCommand(0x67, payload: Data([0x30]))) ?? Data([0xAB, 0x55, 0x00, 0x03, 0x67, 0x30, 0x97])

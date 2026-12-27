@@ -105,6 +105,10 @@ final class GlassesBLEManager: NSObject, ObservableObject {
     private var lastKnownThumbnailCount: Int?
     private var waitingForPhysicalShutterFinish = false
     private var physicalShutterFallbackTask: Task<Void, Never>?
+    private var scanStopTask: Task<Void, Never>?
+    private var lastConnectedAt: Date?
+    private var rapidDisconnectCount = 0
+    private var reconnectCooldownUntil: Date = .distantPast
 
     override init() {
         super.init()
@@ -321,17 +325,56 @@ final class GlassesBLEManager: NSObject, ObservableObject {
     func stopLivePreviewWiFi() {
         do {
             try writeCommand(BWBLECodec.stopLiveWiFiCommand(), label: "停止直播 Wi-Fi 0x67 (00)")
+            isGlassesWiFiActive = false
             statusText = "已送出停止直播 Wi-Fi（0x67 00）"
         } catch {
             appendLog(direction: "ERR", summary: "停止直播 Wi-Fi 失敗：\(error.localizedDescription)", rawHex: "")
         }
     }
 
+    /// Non-destructively stops BOTH Live Preview Wi-Fi (`0x67 00`) and Media Sync Wi-Fi AP (`0x39 00`)
+    /// so the Novatek Wi-Fi hotspot stops broadcasting/searching and never triggers timeout chimes.
+    func stopAllGlassesWiFi(force: Bool = false) {
+        guard isConnected, peripheral?.state == .connected, writeChar != nil else { return }
+        guard force || isGlassesWiFiActive else { return }
+        do {
+            try writeCommand(BWBLECodec.stopLiveWiFiCommand(), label: "關閉直播熱點 0x67 (00)")
+            try writeCommand(BWBLECodec.stopWiFiAPCommand(), label: "關閉同步熱點 0x39 (00)")
+            isGlassesWiFiActive = false
+            statusText = "已關閉眼鏡 Wi-Fi 熱點（BLE 保持待機）"
+        } catch {
+            appendLog(direction: "ERR", summary: "關閉眼鏡 Wi-Fi 失敗：\(error.localizedDescription)", rawHex: "")
+        }
+    }
+
+    /// Called when the app moves to background (Home button / screen lock):
+    /// stops active scanning and shuts down any idle glasses Wi-Fi hotspot,
+    /// while KEEPING the BLE AA12 control link alive so BW1300 stays quiet (no disconnected search chime!).
+    func prepareForBackground(allowWiFiStayOpen: Bool) {
+        stopActiveScan()
+        if !allowWiFiStayOpen && isGlassesWiFiActive {
+            stopAllGlassesWiFi(force: true)
+        }
+    }
+
+    /// Called right before iOS terminates the app (user force-quits):
+    /// immediately shuts down any active glasses Wi-Fi AP so the hotspot doesn't stay stuck broadcasting.
+    func prepareForTermination() {
+        stopActiveScan()
+        if isGlassesWiFiActive {
+            stopAllGlassesWiFi(force: true)
+        }
+    }
+
     func disconnect() {
         autoReconnectEnabled = false
-        isScanning = false
+        rapidDisconnectCount = 0
+        reconnectCooldownUntil = .distantPast
+        stopActiveScan()
+        if isGlassesWiFiActive {
+            stopAllGlassesWiFi(force: true)
+        }
         if let c = central, c.state == .poweredOn {
-            c.stopScan()
             if let p = peripheral {
                 c.cancelPeripheralConnection(p)
             }
@@ -343,6 +386,7 @@ final class GlassesBLEManager: NSObject, ObservableObject {
         isCmdNotifyReady = false
         isPhotoNotifyReady = false
         isConnected = false
+        isGlassesWiFiActive = false
         connectedName = nil
         resetPhotoCaptureState()
         if let pendingPhoto = photoContinuation {
@@ -350,6 +394,28 @@ final class GlassesBLEManager: NSObject, ObservableObject {
             pendingPhoto.resume(throwing: GlassesBLEError.notConnected)
         }
         statusText = "未連線"
+    }
+
+    private func stopActiveScan() {
+        scanStopTask?.cancel()
+        scanStopTask = nil
+        isScanning = false
+        if let c = central, c.state == .poweredOn {
+            c.stopScan()
+        }
+    }
+
+    private func startBoundedScan(on manager: CBCentralManager, withServices services: [CBUUID]?) {
+        scanStopTask?.cancel()
+        isScanning = true
+        statusText = "正在掃描 \(targetPrefix)..."
+        manager.scanForPeripherals(withServices: services, options: nil)
+        scanStopTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 12_000_000_000)
+            guard !Task.isCancelled, let self, self.isScanning, !self.isConnected else { return }
+            self.stopActiveScan()
+            self.statusText = "等待眼鏡開機自動連線..."
+        }
     }
 
     private func writeCommand(_ data: Data, label: String) throws {
@@ -367,22 +433,23 @@ final class GlassesBLEManager: NSObject, ObservableObject {
     private func startDiscovery(on manager: CBCentralManager) {
         switch manager.state {
         case .poweredOn:
-            // 1) Fast background-capable reconnect using saved peripheral UUID (no scan required!).
+            // 1) Fast background-capable passive reconnect using saved peripheral UUID (no scan required!).
+            // CoreBluetooth holds a pending connect request quietly at OS level with zero chime spam.
             if let uuidStr = UserDefaults.standard.string(forKey: Self.savedPeripheralUUIDKey),
                let uuid = UUID(uuidString: uuidStr),
                let saved = manager.retrievePeripherals(withIdentifiers: [uuid]).first {
                 peripheral = saved
-                isScanning = false
+                stopActiveScan()
                 statusText = "正在自動連線 \(saved.name ?? targetPrefix)..."
                 manager.connect(saved, options: nil)
-                // If direct reconnect hasn't finished within 4s (e.g. glasses just woke up), also scan!
-                Task { @MainActor [weak self] in
-                    try? await Task.sleep(nanoseconds: 4_000_000_000)
-                    guard let self = self, !self.isConnected,
-                          let c = self.central, c.state == .poweredOn, !self.isScanning else { return }
-                    self.isScanning = true
-                    self.statusText = "正在掃描 \(self.targetPrefix)..."
-                    c.scanForPeripherals(withServices: nil, options: nil)
+                // Only run a brief foreground fallback scan if an explicit user action (`readyContinuation`) is waiting.
+                if readyContinuation != nil {
+                    Task { @MainActor [weak self] in
+                        try? await Task.sleep(nanoseconds: 4_000_000_000)
+                        guard let self, !self.isConnected, self.readyContinuation != nil,
+                              let c = self.central, c.state == .poweredOn, !self.isScanning else { return }
+                        self.startBoundedScan(on: c, withServices: nil)
+                    }
                 }
                 return
             }
@@ -393,16 +460,14 @@ final class GlassesBLEManager: NSObject, ObservableObject {
                 ($0.name ?? "").lowercased().contains(targetPrefix.lowercased())
             }) {
                 peripheral = match
-                isScanning = false
+                stopActiveScan()
                 statusText = "正在連線 \(match.name ?? targetPrefix)..."
                 manager.connect(match, options: nil)
                 return
             }
 
-            // 3) Foreground BLE discovery scan.
-            isScanning = true
-            statusText = "正在掃描 \(targetPrefix)..."
-            manager.scanForPeripherals(withServices: nil, options: nil)
+            // 3) Bounded BLE discovery scan (specifies serviceUUID when auto-connecting so background mode stays compliant).
+            startBoundedScan(on: manager, withServices: readyContinuation != nil ? nil : [serviceUUID])
 
         case .unauthorized:
             failReady(GlassesBLEError.bluetoothUnavailable("請至 iOS「設定」開啟本 App 的藍牙權限"))
@@ -416,7 +481,7 @@ final class GlassesBLEManager: NSObject, ObservableObject {
     }
 
     private func failReady(_ error: Error) {
-        isScanning = false
+        stopActiveScan()
         statusText = error.localizedDescription
         readyContinuation?.resume(throwing: error)
         readyContinuation = nil
@@ -439,7 +504,7 @@ final class GlassesBLEManager: NSObject, ObservableObject {
     // MARK: - MainActor Event Handlers
 
     private func handleStateUpdate(_ manager: CBCentralManager) {
-        if readyContinuation != nil || (autoReconnectEnabled && !isConnected) {
+        if readyContinuation != nil || (autoReconnectEnabled && !isConnected && Date() >= reconnectCooldownUntil) {
             startDiscovery(on: manager)
         }
     }
@@ -462,13 +527,14 @@ final class GlassesBLEManager: NSObject, ObservableObject {
         guard peripheral == nil || peripheral?.state != .connected else { return }
         guard localName.lowercased().contains(targetPrefix.lowercased()) else { return }
         peripheral = device
-        isScanning = false
-        manager.stopScan()
+        stopActiveScan()
         statusText = "正在連線 \(localName)..."
         manager.connect(device, options: nil)
     }
 
     private func handleConnected(_ device: CBPeripheral) {
+        stopActiveScan()
+        lastConnectedAt = Date()
         UserDefaults.standard.set(device.identifier.uuidString, forKey: Self.savedPeripheralUUIDKey)
         connectedName = device.name ?? targetPrefix
         statusText = "已連線，初始化通道..."
@@ -478,6 +544,13 @@ final class GlassesBLEManager: NSObject, ObservableObject {
 
     private func handleDisconnected(_ error: Error?) {
         let previousPeripheral = peripheral
+        let connectedDuration = lastConnectedAt.map { Date().timeIntervalSince($0) } ?? 99
+        if connectedDuration < 4.0 {
+            rapidDisconnectCount += 1
+        } else {
+            rapidDisconnectCount = 0
+        }
+
         isConnected = false
         isGlassesWiFiActive = false
         hasPhotoChannel = false
@@ -487,7 +560,6 @@ final class GlassesBLEManager: NSObject, ObservableObject {
         photoNotifyChar = nil
         peripheral = nil
         resetPhotoCaptureState()
-        statusText = autoReconnectEnabled ? "眼鏡已離線，等待自動重連..." : "已離線（點擊同步時將自動重連）"
         if let pending = readyContinuation {
             readyContinuation = nil
             pending.resume(throwing: error ?? GlassesBLEError.notConnected)
@@ -497,14 +569,26 @@ final class GlassesBLEManager: NSObject, ObservableObject {
             pendingPhoto.resume(throwing: error ?? GlassesBLEError.notConnected)
         }
 
-        if autoReconnectEnabled, let prev = previousPeripheral, let manager = central, manager.state == .poweredOn {
-            Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: 1_500_000_000)
-                guard let self = self, self.autoReconnectEnabled, !self.isConnected,
-                      let c = self.central, c.state == .poweredOn else { return }
-                self.peripheral = prev
-                c.connect(prev, options: nil)
-            }
+        // Anti-chime protection: if glasses drop within 4s three times in a row (e.g. powering off or
+        // official app contending for BLE), pause reconnect for 30s to prevent repeated connect/disconnect beeps.
+        if rapidDisconnectCount >= 3 {
+            reconnectCooldownUntil = Date().addingTimeInterval(30)
+            rapidDisconnectCount = 0
+            statusText = "偵測到連續斷線，已暫停重連 30 秒避免提示音循環"
+            appendLog(direction: "SYS", summary: "觸發防提示音冷卻（30s，請確認未同時開啟原廠 App）", rawHex: "")
+            return
+        }
+
+        statusText = autoReconnectEnabled ? "眼鏡已離線，靜默等待回連..." : "已離線（點擊同步時將自動重連）"
+
+        // Arm CoreBluetooth's single passive pending connection (no polling timer, no chime spam!).
+        if autoReconnectEnabled,
+           Date() >= reconnectCooldownUntil,
+           let prev = previousPeripheral,
+           let manager = central,
+           manager.state == .poweredOn {
+            self.peripheral = prev
+            manager.connect(prev, options: nil)
         }
     }
 

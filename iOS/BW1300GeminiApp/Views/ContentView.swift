@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Pure Apple first-party semantic design tokens — automatically adapts to Light & Dark mode
 /// while keeping a light, airy, uncluttered iOS native feel.
@@ -56,9 +57,17 @@ struct ContentView: View {
                 .tag(AppTab.settings)
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active {
+            switch phase {
+            case .active:
                 Task { await vm.handleAppBecameActive() }
+            case .background:
+                vm.handleAppEnteredBackground()
+            default:
+                break
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willTerminateNotification)) { _ in
+            vm.handleAppWillTerminate()
         }
         .task {
             await vm.handleAppBecameActive()

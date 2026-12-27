@@ -254,10 +254,17 @@ private struct DeveloperDiagnosticsView: View {
 
             Section {
                 Button(role: .destructive) {
-                    vm.stopLivePreviewWiFi0x67()
-                    feedbackMessage = "已送出停止眼鏡直播熱點指令（BLE 0x67 00）。"
+                    vm.stopAllGlassesWiFi()
+                    feedbackMessage = "已送出關閉眼鏡 Wi-Fi 熱點指令（BLE 0x67 00 + 0x39 00）。"
                 } label: {
-                    Label("關閉眼鏡直播熱點（省電降溫）", systemImage: "stop.circle")
+                    Label("關閉眼鏡 Wi-Fi 熱點（停止搜尋與降溫）", systemImage: "wifi.slash")
+                }
+
+                Button {
+                    vm.disconnectGlassesCleanly()
+                    feedbackMessage = "已關閉熱點並中斷藍牙控制；若要完全靜音，請長按右鏡腳電源鍵 5 秒關機。"
+                } label: {
+                    Label("中斷藍牙控制（準備關機或換手機）", systemImage: "bolt.horizontal.circle")
                 }
 
                 DisclosureGroup("BLE 即時封包紀錄（\(ble.eventLog.count)）", isExpanded: $showBLELog) {
@@ -286,7 +293,9 @@ private struct DeveloperDiagnosticsView: View {
                     }
                 }
             } header: {
-                Text("維護與除錯")
+                Text("眼鏡待機與除錯")
+            } footer: {
+                Text("BW1300 韌體在 App 藍牙控制通道被強制中斷時會進入藍燈閃爍並發出搜尋提示音。建議平時讓本 App 留在背景（勿上滑滑掉），且不要同時開啟原廠 App 避免互搶藍牙；不使用時長按眼鏡右側電源鍵 5 秒即可關機。")
             }
 
             if !feedbackMessage.isEmpty {

@@ -138,6 +138,7 @@ final class BridgeViewModel: ObservableObject {
     private var rtspAutoResetAttempted = false
     private var rtspConnectTaskID: UUID?
     private var liveRTSPProactiveTask: Task<Void, Never>?
+    private var liveHotspotIdleShutoffTask: Task<Void, Never>?
 
     // Non-secret persisted preferences
     @Published var bleDevicePrefix: String {
@@ -369,6 +370,46 @@ final class BridgeViewModel: ObservableObject {
         }
     }
 
+    /// Called when the user switches away or locks iPhone (App stays in background):
+    /// stops idle glasses Wi-Fi hotspot & releases unused HFP audio routes, while keeping BLE AA12 alive
+    /// so BW1300 remains quietly connected (blue steady) instead of entering search/beep mode.
+    func handleAppEnteredBackground() {
+        liveHotspotIdleShutoffTask?.cancel()
+        liveHotspotIdleShutoffTask = nil
+        let allowWiFiStayOpen = showRTSPLivePreview || syncStage != .idle
+        ble.prepareForBackground(allowWiFiStayOpen: allowWiFiStayOpen)
+
+        if !liveVoice.isConnected && !liveVoice.isConnecting && !interpreter.isRunning && !voice.isListening && !voice.isSpeaking {
+            voice.resetAudioRoute()
+        }
+    }
+
+    /// Called right before iOS force-terminates the app: shuts down any active glasses Wi-Fi hotspot
+    /// so the Novatek AP doesn't stay stuck broadcasting/beeping after the BLE socket closes.
+    func handleAppWillTerminate() {
+        liveHotspotIdleShutoffTask?.cancel()
+        liveHotspotIdleShutoffTask = nil
+        if showRTSPLivePreview {
+            rtspEngine.stop()
+        }
+        ble.prepareForTermination()
+    }
+
+    func stopAllGlassesWiFi() {
+        liveHotspotIdleShutoffTask?.cancel()
+        liveHotspotIdleShutoffTask = nil
+        ble.stopAllGlassesWiFi(force: true)
+    }
+
+    func disconnectGlassesCleanly() {
+        liveHotspotIdleShutoffTask?.cancel()
+        liveHotspotIdleShutoffTask = nil
+        if showRTSPLivePreview {
+            stopRTSPLiveStream(alsoStopHotspot: true)
+        }
+        ble.disconnect()
+    }
+
     // MARK: - Smart Unified Sync Flow
 
     func checkBattery() async {
@@ -515,11 +556,14 @@ final class BridgeViewModel: ObservableObject {
         if let ssid = joinedSSIDToLeave, autoLeaveWiFiAfterSync {
             try? await wifi.requestLeaveGlasses(ssid: ssid)
             isOnGlassesWiFi = false
+            ble.stopAllGlassesWiFi()
             try? await Task.sleep(nanoseconds: 1_500_000_000)
             if let id = latestRecord?.id, hasGeminiAPIKey {
                 openRecordInGemini(id)
                 await analyzeRecordWithGemini(id, speakResult: autoSpeakAnswers)
             }
+        } else if autoLeaveWiFiAfterSync {
+            ble.stopAllGlassesWiFi()
         }
     }
 
@@ -999,12 +1043,15 @@ final class BridgeViewModel: ObservableObject {
         rtspEngine.start(host: prep.host, port: prep.port, path: prep.path)
     }
 
-    /// Stage 2: Stop RTSP stream cleanly, optionally sending BLE `0x67 00` to turn off glasses Wi-Fi and cool down.
+    /// Stage 2: Stop RTSP stream cleanly, optionally sending BLE `0x67 00` + `0x39 00` to turn off glasses Wi-Fi and cool down.
+    /// When `alsoStopHotspot` is false (quick close), schedules a 25s idle shutoff so the Wi-Fi AP never stays stuck broadcasting.
     func stopRTSPLiveStream(alsoStopHotspot: Bool) {
         invalidateRTSPQuestion()
         rtspConnectTaskID = nil
         rtspAutoResetAttempted = false
         stopLiveRTSPProactiveChat()
+        liveHotspotIdleShutoffTask?.cancel()
+        liveHotspotIdleShutoffTask = nil
         suppressAutoSyncUntil = Date().addingTimeInterval(20)
         rtspEngine.onHandshakeTimeout = nil
         rtspEngine.onStreamStalled = nil
@@ -1015,11 +1062,21 @@ final class BridgeViewModel: ObservableObject {
         voice.stopSpeaking()
         rtspEngine.stop()
         if alsoStopHotspot {
-            ble.stopLivePreviewWiFi()
+            ble.stopAllGlassesWiFi(force: true)
+        } else if ble.isGlassesWiFiActive {
+            liveHotspotIdleShutoffTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 25_000_000_000)
+                guard !Task.isCancelled, let self,
+                      !self.showRTSPLivePreview,
+                      self.syncStage == .idle else { return }
+                self.ble.stopAllGlassesWiFi()
+            }
         }
     }
 
     func openLivePreview(usePhoneCamera: Bool) {
+        liveHotspotIdleShutoffTask?.cancel()
+        liveHotspotIdleShutoffTask = nil
         if liveVoice.isConnected || liveVoice.isConnecting {
             liveVoice.disconnect(userInitiated: false, clearHistoryHandle: false)
         }
