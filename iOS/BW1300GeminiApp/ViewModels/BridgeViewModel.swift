@@ -36,6 +36,7 @@ final class BridgeViewModel: ObservableObject {
     let explorer = ExplorerLocationManager()
     let voice = VoiceAssistantService()
     let liveVoice = GeminiLiveVoiceEngine()
+    let liveTranslate = GeminiLiveTranslateEngine()
     let interpreter = LiveInterpreterEngine()
     private let novatek = BWNovatekClient()
 
@@ -88,11 +89,12 @@ final class BridgeViewModel: ObservableObject {
     @Published var voiceChatHistory: [BWGeminiChatTurn] = []
     @Published var isVoiceAsking = false
 
-    // Simultaneous Interpretation (英 / 韓 / 日 ⇄ 繁中)
+    // Simultaneous Interpretation (Gemini 4 Live Translate + Legacy Fallback, standalone without glasses)
     @Published var showInterpreter = false
     @Published var interpreterSegments: [InterpreterSegment] = []
     @Published var interpreterMuted = false
     @Published var interpreterError: String?
+    @Published var suggestLegacyInterpreterFallback = false
     @Published var interpreterSaveNotice: String?
     @Published var isSummarizingInterpreter = false
     @Published var interpreterSummary: String?
@@ -193,6 +195,18 @@ final class BridgeViewModel: ObservableObject {
             interpreter.speechRate = interpreterSpeechRate
         }
     }
+    @Published var interpreterEngineMode: InterpreterEngineMode {
+        didSet { UserDefaults.standard.set(interpreterEngineMode.rawValue, forKey: "bw1300.ios.interpreterEngineMode") }
+    }
+    @Published var interpreterHeadsetMode: InterpreterHeadsetMode {
+        didSet {
+            UserDefaults.standard.set(interpreterHeadsetMode.rawValue, forKey: "bw1300.ios.interpreterHeadsetMode")
+            interpreter.headsetMode = interpreterHeadsetMode
+        }
+    }
+    @Published var interpreterVoiceStyle: InterpreterVoiceStyle {
+        didSet { UserDefaults.standard.set(interpreterVoiceStyle.rawValue, forKey: "bw1300.ios.interpreterVoiceStyle") }
+    }
 
     // Keychain presence indicators
     @Published private(set) var hasGeminiAPIKey = false
@@ -250,6 +264,14 @@ final class BridgeViewModel: ObservableObject {
             .flatMap(InterpreterSpeechRate.init(rawValue:)) ?? .normal
         self.interpreterSpeechRate = savedRate
         interpreter.speechRate = savedRate
+        self.interpreterEngineMode = d.string(forKey: "bw1300.ios.interpreterEngineMode")
+            .flatMap(InterpreterEngineMode.init(rawValue:)) ?? .geminiLiveTranslate
+        let savedHeadset = d.string(forKey: "bw1300.ios.interpreterHeadsetMode")
+            .flatMap(InterpreterHeadsetMode.init(rawValue:)) ?? .airPods
+        self.interpreterHeadsetMode = savedHeadset
+        interpreter.headsetMode = savedHeadset
+        self.interpreterVoiceStyle = d.string(forKey: "bw1300.ios.interpreterVoiceStyle")
+            .flatMap(InterpreterVoiceStyle.init(rawValue:)) ?? .voiceReplication
         if let rawPet = d.data(forKey: "bw1300.ios.viveeStateJSON"),
            let decodedPet = try? JSONDecoder().decode(VIVEEPetState.self, from: rawPet) {
             self.viveeState = decodedPet
@@ -289,6 +311,29 @@ final class BridgeViewModel: ObservableObject {
 
         interpreter.onEngineError = { [weak self] message in
             self?.interpreterError = message
+        }
+
+        liveTranslate.onCommitLivePair = { [weak self] sourceText, translatedText in
+            guard let self else { return }
+            let src = sourceText.trimmingCharacters(in: .whitespacesAndNewlines)
+            let tgt = translatedText.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !src.isEmpty || !tgt.isEmpty else { return }
+            let seg = InterpreterSegment(
+                sourceLanguage: self.interpreterSource,
+                targetLanguage: self.interpreterTarget,
+                sourceText: src.isEmpty ? "（自動偵測語音）" : src,
+                translatedText: tgt.isEmpty ? nil : tgt,
+                isTranslating: false
+            )
+            self.interpreterSegments.append(seg)
+            self.interpreterError = nil
+            self.suggestLegacyInterpreterFallback = false
+        }
+
+        liveTranslate.onEngineError = { [weak self] message, suggestFallback in
+            guard let self else { return }
+            self.interpreterError = message
+            self.suggestLegacyInterpreterFallback = suggestFallback
         }
 
         liveVoice.onCompleteTurn = { [weak self] userText, modelText in
@@ -379,7 +424,7 @@ final class BridgeViewModel: ObservableObject {
         let allowWiFiStayOpen = showRTSPLivePreview || syncStage != .idle
         ble.prepareForBackground(allowWiFiStayOpen: allowWiFiStayOpen)
 
-        if !liveVoice.isConnected && !liveVoice.isConnecting && !interpreter.isRunning && !voice.isListening && !voice.isSpeaking {
+        if !liveVoice.isConnected && !liveVoice.isConnecting && !liveTranslate.isRunning && !liveTranslate.isConnecting && !interpreter.isRunning && !voice.isListening && !voice.isSpeaking {
             voice.resetAudioRoute()
         }
     }
@@ -777,6 +822,9 @@ final class BridgeViewModel: ObservableObject {
         }
 
         // Ensure other audio engines release the session cleanly before opening full-duplex voice chat.
+        if liveTranslate.isRunning || liveTranslate.isConnecting {
+            liveTranslate.stop(deactivateAudioSession: false, userInitiated: false)
+        }
         if interpreter.isRunning {
             invalidateInterpreterRequests()
             interpreter.stop(deactivateAudioSession: false)
@@ -1542,7 +1590,19 @@ final class BridgeViewModel: ObservableObject {
         }
     }
 
-    // MARK: - Simultaneous Interpretation (英 / 韓 / 日 ⇄ 繁中)
+    // MARK: - Simultaneous Interpretation (Gemini 4 Live Translate + Legacy Fallback, Standalone Without Glasses)
+
+    var isInterpreterRunning: Bool {
+        interpreterEngineMode == .geminiLiveTranslate ? liveTranslate.isRunning : interpreter.isRunning
+    }
+
+    var isInterpreterStarting: Bool {
+        interpreterEngineMode == .geminiLiveTranslate ? liveTranslate.isConnecting : interpreter.isStarting
+    }
+
+    var isInterpreterSpeaking: Bool {
+        interpreterEngineMode == .geminiLiveTranslate ? liveTranslate.isModelSpeaking : interpreter.isSpeaking
+    }
 
     func openInterpreter() {
         if liveVoice.isConnected || liveVoice.isConnecting {
@@ -1550,19 +1610,22 @@ final class BridgeViewModel: ObservableObject {
         }
         voice.resetAudioRoute()
         interpreterError = nil
+        suggestLegacyInterpreterFallback = false
         interpreterSaveNotice = nil
         showInterpreter = true
     }
 
     func closeInterpreter() {
         invalidateInterpreterRequests()
+        liveTranslate.stop(deactivateAudioSession: true, userInitiated: true)
         interpreter.stop(deactivateAudioSession: true)
         showInterpreter = false
     }
 
     func toggleInterpreter() async {
-        if interpreter.isRunning {
+        if isInterpreterRunning || isInterpreterStarting {
             invalidateInterpreterRequests()
+            liveTranslate.stop(deactivateAudioSession: false, userInitiated: true)
             interpreter.stop(deactivateAudioSession: false)
         } else {
             await startInterpreter()
@@ -1572,19 +1635,72 @@ final class BridgeViewModel: ObservableObject {
     func startInterpreter() async {
         invalidateInterpreterRequests()
         interpreterError = nil
+        suggestLegacyInterpreterFallback = false
         interpreterSaveNotice = nil
-        guard hasGeminiAPIKey else {
+
+        guard let apiKey = KeychainStore.read(
+            service: KeychainSecretKey.geminiService,
+            account: KeychainSecretKey.geminiAccount
+        )?.trimmingCharacters(in: .whitespacesAndNewlines), !apiKey.isEmpty else {
             interpreterError = "尚未設定 Gemini API Key，請先到「設定」頁輸入後即可開始同聲傳譯。"
             return
         }
+
         if liveVoice.isConnected || liveVoice.isConnecting {
             liveVoice.disconnect(userInitiated: false, clearHistoryHandle: false)
         }
         voice.resetAudioRoute()
-        do {
-            try await interpreter.start(sourceLanguage: interpreterSource)
-        } catch {
-            interpreterError = error.localizedDescription
+
+        switch interpreterEngineMode {
+        case .geminiLiveTranslate:
+            interpreter.stop(deactivateAudioSession: false)
+            let onGlassesSubnet = isOnGlassesWiFi && (BWNovatekClient.localWiFiIPv4Address()?.hasPrefix("192.168.1.") == true)
+            await liveTranslate.start(
+                apiKey: apiKey,
+                targetLanguage: interpreterTarget,
+                headsetMode: interpreterHeadsetMode,
+                voiceStyle: interpreterVoiceStyle,
+                preferCellular: onGlassesSubnet,
+                outputMuted: interpreterMuted
+            )
+
+        case .legacySpeech:
+            liveTranslate.stop(deactivateAudioSession: false, userInitiated: false)
+            do {
+                try await interpreter.start(sourceLanguage: interpreterSource, headsetMode: interpreterHeadsetMode)
+            } catch {
+                interpreterError = error.localizedDescription
+            }
+        }
+    }
+
+    func setInterpreterEngineMode(_ mode: InterpreterEngineMode) {
+        guard mode != interpreterEngineMode else { return }
+        let wasActive = isInterpreterRunning || isInterpreterStarting
+        invalidateInterpreterRequests()
+        liveTranslate.stop(deactivateAudioSession: false, userInitiated: false)
+        interpreter.stop(deactivateAudioSession: false)
+        interpreterError = nil
+        suggestLegacyInterpreterFallback = false
+        interpreterEngineMode = mode
+        if wasActive {
+            Task { @MainActor [weak self] in
+                await self?.startInterpreter()
+            }
+        }
+    }
+
+    func setInterpreterHeadsetMode(_ mode: InterpreterHeadsetMode) {
+        guard mode != interpreterHeadsetMode else { return }
+        interpreterHeadsetMode = mode
+        restartInterpreterIfRunning()
+    }
+
+    func setInterpreterVoiceStyle(_ style: InterpreterVoiceStyle) {
+        guard style != interpreterVoiceStyle else { return }
+        interpreterVoiceStyle = style
+        if interpreterEngineMode == .geminiLiveTranslate {
+            restartInterpreterIfRunning()
         }
     }
 
@@ -1620,6 +1736,7 @@ final class BridgeViewModel: ObservableObject {
 
     func toggleInterpreterMute() {
         interpreterMuted.toggle()
+        liveTranslate.setOutputMuted(interpreterMuted)
         if interpreterMuted {
             interpreterPlaybackReady.removeAll()
             interpreter.stopSpeaking()
@@ -1628,7 +1745,9 @@ final class BridgeViewModel: ObservableObject {
 
     func toggleInterpreterMicMode() {
         interpreter.usePhoneMicWithGlassesA2DP.toggle()
-        restartInterpreterIfRunning()
+        if interpreterEngineMode == .legacySpeech {
+            restartInterpreterIfRunning()
+        }
     }
 
     func cycleInterpreterSpeechRate() {
@@ -1644,6 +1763,7 @@ final class BridgeViewModel: ObservableObject {
         interpreterSegments.removeAll()
         interpreterSummary = nil
         interpreterError = nil
+        suggestLegacyInterpreterFallback = false
         interpreterSaveNotice = nil
     }
 
@@ -1672,8 +1792,9 @@ final class BridgeViewModel: ObservableObject {
             return "原文：\(seg.sourceText)\n譯文：\(tgt)"
         }.joined(separator: "\n\n")
 
+        let sourceLabel = interpreterEngineMode == .geminiLiveTranslate ? "自動偵測多語" : interpreterSource.displayName
         let prompt = """
-        以下是一段剛完成的同聲傳譯雙語逐字稿（\(interpreterSource.displayName) → \(interpreterTarget.displayName)）。
+        以下是一段剛完成的同聲傳譯雙語逐字稿（\(sourceLabel) → \(interpreterTarget.displayName)）。
         請用簡潔、口語化的繁體中文（台灣用語）幫我整理成 3 到 5 點核心重點摘要（每點一行、適合眼睛快速掃讀與耳機朗讀，不要廢話）：
 
         \(transcript)
@@ -1695,7 +1816,8 @@ final class BridgeViewModel: ObservableObject {
         guard !completed.isEmpty else { return }
 
         var turns: [BWGeminiChatTurn] = []
-        let header = "同聲傳譯（\(interpreterSource.shortName) → \(interpreterTarget.shortName)）共 \(completed.count) 句"
+        let srcLabel = interpreterEngineMode == .geminiLiveTranslate ? "多語自動" : interpreterSource.shortName
+        let header = "同聲傳譯（\(srcLabel) → \(interpreterTarget.shortName)）共 \(completed.count) 句"
         let sourceBlock = completed.map { "[\($0.sourceLanguage.shortName)] \($0.sourceText)" }.joined(separator: "\n")
         var targetBlock = completed.compactMap { seg -> String? in
             guard let t = seg.translatedText else { return nil }
@@ -1716,6 +1838,10 @@ final class BridgeViewModel: ObservableObject {
 
     /// Called when the user picks a different output (AirPods ⇄ BW1300 ⇄ iPhone) while interpreting.
     func restartInterpreterAfterOutputRouteChange() {
+        guard interpreterEngineMode == .legacySpeech else {
+            // GeminiLiveTranslateEngine automatically rebuilds its AVAudioEngine tap & render node in-place!
+            return
+        }
         guard interpreter.isRunning, !interpreter.isStarting else { return }
         let now = Date()
         guard now.timeIntervalSince(lastOutputRouteRestartAt) > 2.0 else { return }
@@ -1724,8 +1850,9 @@ final class BridgeViewModel: ObservableObject {
     }
 
     private func restartInterpreterIfRunning() {
+        let wasActive = isInterpreterRunning || isInterpreterStarting
         invalidateInterpreterRequests()
-        guard interpreter.isRunning else { return }
+        guard wasActive else { return }
         Task { @MainActor [weak self] in
             await self?.startInterpreter()
         }

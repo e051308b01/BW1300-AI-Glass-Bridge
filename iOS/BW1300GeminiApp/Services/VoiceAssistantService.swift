@@ -354,10 +354,118 @@ enum InterpreterLanguage: String, CaseIterable, Identifiable, Codable, Sendable 
     var speechLocale: String { rawValue }
     var ttsVoiceCode: String { rawValue }
 
+    /// Official BCP-47 target code accepted by `gemini-4-live-translate`.
+    var liveBCP47Code: String {
+        switch self {
+        case .english: return "en"
+        case .korean: return "ko"
+        case .japanese: return "ja"
+        case .traditionalChinese: return "zh-Hant"
+        }
+    }
+
     var isCJK: Bool {
         switch self {
         case .english: return false
         case .korean, .japanese, .traditionalChinese: return true
+        }
+    }
+}
+
+enum InterpreterEngineMode: String, CaseIterable, Identifiable, Codable, Sendable {
+    case geminiLiveTranslate
+    case legacySpeech
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .geminiLiveTranslate: return "Gemini Live 直譯（推薦）"
+        case .legacySpeech: return "系統辨識（備援）"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .geminiLiveTranslate: return "Live 直譯"
+        case .legacySpeech: return "備援辨識"
+        }
+    }
+}
+
+enum InterpreterHeadsetMode: String, CaseIterable, Identifiable, Codable, Sendable {
+    case airPods
+    case glasses
+    case speaker
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .airPods: return "AirPods"
+        case .glasses: return "眼鏡耳機"
+        case .speaker: return "手機喇叭"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .airPods: return "AirPods"
+        case .glasses: return "眼鏡"
+        case .speaker: return "喇叭"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .airPods: return "airpodspro"
+        case .glasses: return "eyeglasses"
+        case .speaker: return "speaker.wave.2.fill"
+        }
+    }
+
+    var micSummary: String {
+        switch self {
+        case .airPods: return "iPhone 遠距收音 → AirPods"
+        case .glasses: return "iPhone 遠距收音 → 眼鏡耳機"
+        case .speaker: return "iPhone 收音＋防回音喇叭"
+        }
+    }
+}
+
+enum InterpreterVoiceStyle: String, CaseIterable, Identifiable, Codable, Sendable {
+    case voiceReplication
+    case aoede = "Aoede"
+    case kore = "Kore"
+    case puck = "Puck"
+    case fenrir = "Fenrir"
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .voiceReplication: return "原聲複刻（自動）"
+        case .aoede: return "Aoede・自然女聲"
+        case .kore: return "Kore・清晰知性"
+        case .puck: return "Puck・輕快活潑"
+        case .fenrir: return "Fenrir・沉穩男聲"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .voiceReplication: return "原聲複刻"
+        case .aoede: return "Aoede"
+        case .kore: return "Kore"
+        case .puck: return "Puck"
+        case .fenrir: return "Fenrir"
+        }
+    }
+
+    var prebuiltVoiceName: String? {
+        switch self {
+        case .voiceReplication: return nil
+        default: return rawValue
         }
     }
 }
@@ -445,9 +553,10 @@ final class LiveInterpreterEngine: NSObject, ObservableObject {
     @Published var isSpeaking = false
     @Published var livePartialText = ""
     @Published var statusText = "點擊下方 ▶ 開始同聲傳譯"
-    /// True (Recommended): Far-field iPhone mic (TV/room) + BW1300 A2DP stereo output (zero HFP beeps).
-    /// False: BW1300 Bluetooth mic input + glasses speaker output.
+    /// True (Recommended): Far-field iPhone mic (TV/room) + Bluetooth A2DP stereo output (AirPods / glasses, zero HFP beeps).
+    /// False: Bluetooth headset HFP mic input + headset speaker output.
     @Published var usePhoneMicWithGlassesA2DP = true
+    @Published var headsetMode: InterpreterHeadsetMode = .airPods
     @Published var speechRate: InterpreterSpeechRate = .normal
 
     var onCommitSentence: (@MainActor (String) -> Void)?
@@ -477,8 +586,11 @@ final class LiveInterpreterEngine: NSObject, ObservableObject {
         synthesizer.delegate = self
     }
 
-    func start(sourceLanguage: InterpreterLanguage) async throws {
+    func start(sourceLanguage: InterpreterLanguage, headsetMode: InterpreterHeadsetMode? = nil) async throws {
         guard !isStarting else { return }
+        if let headsetMode {
+            self.headsetMode = headsetMode
+        }
         isStarting = true
         statusText = "正在啟動\(sourceLanguage.displayName)收音..."
         defer { isStarting = false }
@@ -509,7 +621,12 @@ final class LiveInterpreterEngine: NSObject, ObservableObject {
 
         // Configure AVAudioSession OFF MainActor so UI never freezes during Bluetooth route negotiation!
         let useFarFieldPhoneMic = usePhoneMicWithGlassesA2DP
-        try await configureLiveAudioSessionAsync(useFarFieldPhoneMic: useFarFieldPhoneMic, fallbackSpeakerOnly: false)
+        let activeHeadset = self.headsetMode
+        try await configureLiveAudioSessionAsync(
+            useFarFieldPhoneMic: useFarFieldPhoneMic,
+            headsetMode: activeHeadset,
+            fallbackSpeakerOnly: activeHeadset == .speaker
+        )
 
         func attachTapAndStartEngine() throws {
             if audioEngine.isRunning {
@@ -536,8 +653,8 @@ final class LiveInterpreterEngine: NSObject, ObservableObject {
             try attachTapAndStartEngine()
         } catch {
             // Safe fallback if Bluetooth A2DP + PlayAndRecord fails (`1852797029 / 'nope'`):
-            // retry cleanly with pure far-field `.videoRecording` + `.defaultToSpeaker`!
-            try await configureLiveAudioSessionAsync(useFarFieldPhoneMic: true, fallbackSpeakerOnly: true)
+            // retry cleanly with pure far-field `.voiceChat` + `.defaultToSpeaker`!
+            try await configureLiveAudioSessionAsync(useFarFieldPhoneMic: true, headsetMode: .speaker, fallbackSpeakerOnly: true)
             try attachTapAndStartEngine()
         }
 
@@ -548,9 +665,7 @@ final class LiveInterpreterEngine: NSObject, ObservableObject {
         committedCharCount = 0
         isRunning = true
         livePartialText = ""
-        statusText = usePhoneMicWithGlassesA2DP
-            ? "聆聽\(sourceLanguage.displayName)中（遠距電視收音 → 耳機播放）"
-            : "聆聽\(sourceLanguage.displayName)中（眼鏡麥克風收音）"
+        statusText = "聆聽\(sourceLanguage.displayName)中（\(activeHeadset.micSummary)）"
 
         beginRecognitionCycle()
     }
@@ -797,26 +912,39 @@ final class LiveInterpreterEngine: NSObject, ObservableObject {
 
     // MARK: - Non-Blocking Audio Session & TTS Helpers
 
-    private func configureLiveAudioSessionAsync(useFarFieldPhoneMic: Bool, fallbackSpeakerOnly: Bool) async throws {
+    private func configureLiveAudioSessionAsync(
+        useFarFieldPhoneMic: Bool,
+        headsetMode: InterpreterHeadsetMode,
+        fallbackSpeakerOnly: Bool
+    ) async throws {
         try await Task.detached(priority: .userInitiated) {
             let session = AVAudioSession.sharedInstance()
             try? session.setActive(false, options: .notifyOthersOnDeactivation)
-            if fallbackSpeakerOnly {
-                try session.setCategory(.playAndRecord, mode: .videoRecording, options: [.defaultToSpeaker])
+            if fallbackSpeakerOnly || headsetMode == .speaker {
+                try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker])
+                try? session.overrideOutputAudioPort(.speaker)
+                if let builtInMic = session.availableInputs?.first(where: { $0.portType == .builtInMic }) {
+                    try? session.setPreferredInput(builtInMic)
+                }
             } else if useFarFieldPhoneMic {
                 // `.videoRecording` activates iPhone's far-field ambient mic array (huge improvement for TV!),
-                // paired with `.allowBluetoothA2DP` (no HFP call mode) so glasses play stereo translations cleanly.
+                // paired with `.allowBluetoothA2DP` (no HFP call mode) so AirPods / glasses play stereo cleanly.
                 try session.setCategory(
                     .playAndRecord,
                     mode: .videoRecording,
                     options: [.allowBluetoothA2DP, .defaultToSpeaker]
                 )
+                try? session.overrideOutputAudioPort(.none)
+                if let builtInMic = session.availableInputs?.first(where: { $0.portType == .builtInMic }) {
+                    try? session.setPreferredInput(builtInMic)
+                }
             } else {
                 try session.setCategory(
                     .playAndRecord,
                     mode: .default,
                     options: [.allowBluetooth, .allowBluetoothA2DP, .defaultToSpeaker]
                 )
+                try? session.overrideOutputAudioPort(.none)
             }
             try session.setActive(true)
         }.value
@@ -2222,6 +2350,909 @@ final class GeminiLiveVoiceEngine: ObservableObject {
                 } catch {
                     self.lastErrorMessage = "切換耳機後重啟音訊失敗，請重新開啟即時對話。"
                     self.disconnect(userInitiated: false, clearHistoryHandle: false)
+                }
+            }
+        default:
+            break
+        }
+    }
+}
+
+// MARK: - Gemini 4 Live Translate End-to-End Speech-to-Speech Interpreter (`gemini-4-live-translate`)
+
+private final class LiveMuteBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var muted = false
+
+    func setMuted(_ value: Bool) {
+        lock.lock()
+        muted = value
+        lock.unlock()
+    }
+
+    var isMuted: Bool {
+        lock.lock()
+        let v = muted
+        lock.unlock()
+        return v
+    }
+}
+
+/// Real-time end-to-end speech-to-speech simultaneous interpreter backed by `gemini-4-live-translate`.
+/// Streams raw 16kHz PCM from iPhone's far-field mic directly to Gemini (skipping Apple SFSpeechRecognizer!)
+/// and plays 24kHz natural translated speech straight into AirPods / BW1300 glasses (A2DP stereo) or iPhone speaker (AEC).
+/// Works completely standalone — no smart glasses required.
+@MainActor
+final class GeminiLiveTranslateEngine: ObservableObject {
+    static let defaultModel = "gemini-4-live-translate"
+
+    @Published var isConnecting = false
+    @Published var isRunning = false
+    @Published var isModelSpeaking = false
+    @Published var micLevel: Float = 0
+    @Published var liveInputTranscript = ""
+    @Published var liveOutputTranscript = ""
+    @Published var statusText = "點擊下方 ▶ 開始即時直譯（自動辨識 70+ 語）"
+    @Published var lastErrorMessage: String?
+
+    /// Invoked whenever a translated utterance finishes (or pauses cleanly) so BridgeViewModel appends a bilingual card.
+    var onCommitLivePair: (@MainActor (_ sourceText: String, _ translatedText: String) -> Void)?
+    /// Invoked when an error occurs so BridgeViewModel can surface it or offer legacy fallback.
+    var onEngineError: (@MainActor (_ message: String, _ suggestLegacyFallback: Bool) -> Void)?
+
+    private let wsQueue = DispatchQueue(label: "bw1300.gemini.livetranslate.ws", qos: .userInitiated)
+    private let audioEngine = AVAudioEngine()
+    private let resampler = LiveAudioResampler()
+    private let playbackBuffer = LivePCMPlaybackBuffer()
+    private let transportBox = LiveTransportBox()
+    private let outputMuteBox = LiveMuteBox()
+    private let playbackFormat24k = AVAudioFormat(
+        commonFormat: .pcmFormatFloat32,
+        sampleRate: 24_000,
+        channels: 1,
+        interleaved: false
+    )!
+
+    private var sourceNode: AVAudioSourceNode?
+    private var urlSession: URLSession?
+    private var urlSessionDelegate: LiveURLSessionDelegate?
+    private var wsTask: URLSessionWebSocketTask?
+    private var nwConnection: NWConnection?
+    private var sessionID: Int = 0
+    private var setupCompleted = false
+    private var audioSessionActive = false
+    private var reconnectAttempts = 0
+    private var routeRebuildTask: Task<Void, Never>?
+    private var setupTimeoutTask: Task<Void, Never>?
+    private var speakingMonitorTask: Task<Void, Never>?
+    private var segmentFlushTask: Task<Void, Never>?
+    private var routeObserver: NSObjectProtocol?
+    private var lastLevelUpdateAt: TimeInterval = 0
+
+    private var activeAPIKey = ""
+    private var activeTargetLanguage: InterpreterLanguage = .traditionalChinese
+    private var activeHeadsetMode: InterpreterHeadsetMode = .airPods
+    private var activeVoiceStyle: InterpreterVoiceStyle = .voiceReplication
+    private var activePreferCellular = false
+
+    init() {
+        routeObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            let reasonRaw = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt ?? 0
+            Task { @MainActor [weak self] in
+                self?.handleAudioRouteChange(reasonRaw: reasonRaw)
+            }
+        }
+    }
+
+    deinit {
+        if let routeObserver {
+            NotificationCenter.default.removeObserver(routeObserver)
+        }
+    }
+
+    // MARK: - Public Controls
+
+    func start(
+        apiKey: String,
+        targetLanguage: InterpreterLanguage,
+        headsetMode: InterpreterHeadsetMode,
+        voiceStyle: InterpreterVoiceStyle,
+        preferCellular: Bool,
+        outputMuted: Bool
+    ) async {
+        stop(deactivateAudioSession: false, userInitiated: false)
+
+        let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedKey.isEmpty else {
+            let msg = "尚未設定 Gemini API Key，請先到「設定」頁輸入後即可開始同聲傳譯。"
+            lastErrorMessage = msg
+            onEngineError?(msg, false)
+            return
+        }
+
+        lastErrorMessage = nil
+        isConnecting = true
+        statusText = "正在確認麥克風權限..."
+
+        let micAllowed = await AVAudioApplication.requestRecordPermission()
+        guard micAllowed else {
+            isConnecting = false
+            let msg = VoiceAssistantError.micPermissionDenied.localizedDescription
+            statusText = "需要麥克風權限"
+            lastErrorMessage = msg
+            onEngineError?(msg, false)
+            return
+        }
+
+        activeAPIKey = trimmedKey
+        activeTargetLanguage = targetLanguage
+        activeHeadsetMode = headsetMode
+        activeVoiceStyle = voiceStyle
+        activePreferCellular = preferCellular
+        outputMuteBox.setMuted(outputMuted)
+        reconnectAttempts = 0
+
+        await openConnection(forceStandardSession: false)
+    }
+
+    func stop(deactivateAudioSession: Bool = false, userInitiated: Bool = true) {
+        sessionID += 1
+        setupTimeoutTask?.cancel()
+        setupTimeoutTask = nil
+        routeRebuildTask?.cancel()
+        routeRebuildTask = nil
+        speakingMonitorTask?.cancel()
+        speakingMonitorTask = nil
+        segmentFlushTask?.cancel()
+        segmentFlushTask = nil
+
+        commitPendingTranscripts()
+
+        resampler.reset()
+        playbackBuffer.clear()
+        teardownAudioEngine(deactivateSession: deactivateAudioSession)
+        closeActiveTransport()
+
+        setupCompleted = false
+        isConnecting = false
+        isRunning = false
+        isModelSpeaking = false
+        micLevel = 0
+
+        if userInitiated {
+            statusText = "已暫停，點擊 ▶ 繼續即時直譯"
+        }
+    }
+
+    func setOutputMuted(_ muted: Bool) {
+        outputMuteBox.setMuted(muted)
+        if muted {
+            playbackBuffer.clear()
+            isModelSpeaking = false
+        }
+    }
+
+    // MARK: - WebSocket Lifecycle
+
+    private func openConnection(forceStandardSession: Bool) async {
+        sessionID += 1
+        let sid = sessionID
+        setupCompleted = false
+        isConnecting = true
+        statusText = "正在連線 Gemini Live 直譯..."
+
+        do {
+            try await configureInterpreterAudioSessionAsync(
+                headsetMode: activeHeadsetMode,
+                fallbackSpeakerOnly: activeHeadsetMode == .speaker
+            )
+        } catch {
+            do {
+                try await configureInterpreterAudioSessionAsync(headsetMode: .speaker, fallbackSpeakerOnly: true)
+            } catch {
+                guard sid == sessionID else { return }
+                isConnecting = false
+                let msg = "無法啟動音訊裝置：\(error.localizedDescription)"
+                lastErrorMessage = msg
+                statusText = "音訊啟動失敗"
+                onEngineError?(msg, false)
+                return
+            }
+        }
+
+        guard sid == sessionID else { return }
+
+        guard let encodedKey = activeAPIKey.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+              let url = URL(string: "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=\(encodedKey)") else {
+            isConnecting = false
+            let msg = "API Key 格式無法建立即時直譯連線。"
+            lastErrorMessage = msg
+            onEngineError?(msg, false)
+            return
+        }
+
+        setupTimeoutTask?.cancel()
+        setupTimeoutTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 14_000_000_000)
+            guard !Task.isCancelled, let self, self.sessionID == sid, !self.setupCompleted else { return }
+            self.handleFailure(
+                sid: sid,
+                message: "連線 Gemini Live 直譯逾時（14 秒），請確認網路暢通，或於右上角切回「備援辨識」。",
+                allowAutoReconnect: false,
+                suggestFallback: true
+            )
+        }
+
+        if activePreferCellular && !forceStandardSession {
+            openCellularNWWebSocket(url: url, sid: sid)
+        } else {
+            openStandardURLSessionWebSocket(url: url, sid: sid)
+        }
+    }
+
+    private func openStandardURLSessionWebSocket(url: URL, sid: Int) {
+        closeActiveTransport()
+
+        let delegate = LiveURLSessionDelegate()
+        delegate.onOpen = { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.sessionID == sid else { return }
+                self.statusText = "已建立通道，正在初始化直譯引擎..."
+                self.sendTranslateSetupMessage()
+            }
+        }
+        delegate.onClose = { [weak self] closeCode, reasonData in
+            let reason = Self.decodeCloseReason(reasonData)
+            Task { @MainActor [weak self] in
+                guard let self, self.sessionID == sid else { return }
+                self.handleServerClose(sid: sid, codeDesc: "\(closeCode.rawValue)", reason: reason)
+            }
+        }
+        delegate.onCompleteWithError = { [weak self] error in
+            Task { @MainActor [weak self] in
+                guard let self, self.sessionID == sid else { return }
+                let nsErr = error as NSError
+                if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled { return }
+                self.handleFailure(
+                    sid: sid,
+                    message: "網路連線失敗：\(error.localizedDescription)",
+                    allowAutoReconnect: self.setupCompleted,
+                    suggestFallback: !self.setupCompleted
+                )
+            }
+        }
+
+        let config = URLSessionConfiguration.default
+        config.waitsForConnectivity = false
+        config.timeoutIntervalForRequest = 14
+        let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+        let task = session.webSocketTask(with: url)
+        task.maximumMessageSize = 16 * 1024 * 1024
+
+        self.urlSessionDelegate = delegate
+        self.urlSession = session
+        self.wsTask = task
+        self.transportBox.setURLSessionTask(task)
+
+        task.resume()
+        receiveNextURLSessionMessage(on: task, sid: sid)
+    }
+
+    private func receiveNextURLSessionMessage(on task: URLSessionWebSocketTask, sid: Int) {
+        let localPlayback = playbackBuffer
+        let localMute = outputMuteBox
+        task.receive { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .success(let message):
+                let payloadData: Data?
+                switch message {
+                case .string(let text): payloadData = text.data(using: .utf8)
+                case .data(let data): payloadData = data
+                @unknown default: payloadData = nil
+                }
+
+                let event = payloadData.flatMap {
+                    Self.parseAndEnqueueOffMain($0, playbackBuffer: localPlayback, muteBox: localMute)
+                }
+
+                Task { @MainActor [weak self] in
+                    guard let self, self.sessionID == sid, self.wsTask === task else { return }
+                    if let event {
+                        self.applyServerEvent(event, sid: sid)
+                    }
+                    if self.sessionID == sid, self.wsTask === task {
+                        self.receiveNextURLSessionMessage(on: task, sid: sid)
+                    }
+                }
+            case .failure(let error):
+                Task { @MainActor [weak self] in
+                    guard let self, self.sessionID == sid, self.wsTask === task else { return }
+                    let nsErr = error as NSError
+                    if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled { return }
+                    try? await Task.sleep(nanoseconds: 120_000_000)
+                    guard self.sessionID == sid, self.wsTask === task else { return }
+                    self.handleFailure(
+                        sid: sid,
+                        message: "即時直譯連線中斷：\(error.localizedDescription)",
+                        allowAutoReconnect: self.setupCompleted,
+                        suggestFallback: !self.setupCompleted
+                    )
+                }
+            }
+        }
+    }
+
+    private func openCellularNWWebSocket(url: URL, sid: Int) {
+        closeActiveTransport()
+
+        let wsOptions = NWProtocolWebSocket.Options()
+        wsOptions.autoReplyPing = true
+        wsOptions.maximumMessageSize = 16 * 1024 * 1024
+
+        let params = NWParameters.tls
+        params.defaultProtocolStack.applicationProtocols.insert(wsOptions, at: 0)
+        params.requiredInterfaceType = .cellular
+
+        let conn = NWConnection(to: .url(url), using: params)
+        self.nwConnection = conn
+        self.transportBox.setNWConnection(conn)
+
+        conn.stateUpdateHandler = { [weak self] state in
+            Task { @MainActor [weak self] in
+                guard let self, self.sessionID == sid else { return }
+                switch state {
+                case .ready:
+                    self.statusText = "已建立行動通道，正在初始化直譯引擎..."
+                    self.sendTranslateSetupMessage()
+                    self.receiveNextNWMessage(on: conn, sid: sid)
+                case .waiting:
+                    self.statusText = "改用系統網路連線..."
+                    self.openStandardURLSessionWebSocket(url: url, sid: sid)
+                case .failed:
+                    if !self.setupCompleted {
+                        self.openStandardURLSessionWebSocket(url: url, sid: sid)
+                    } else {
+                        self.handleFailure(
+                            sid: sid,
+                            message: "行動網路直譯連線中斷。",
+                            allowAutoReconnect: true,
+                            suggestFallback: false
+                        )
+                    }
+                case .cancelled:
+                    break
+                default:
+                    break
+                }
+            }
+        }
+
+        conn.start(queue: wsQueue)
+    }
+
+    private func receiveNextNWMessage(on conn: NWConnection, sid: Int) {
+        let localPlayback = playbackBuffer
+        let localMute = outputMuteBox
+        conn.receiveMessage { [weak self] data, context, _, error in
+            guard let self else { return }
+            if let error {
+                Task { @MainActor in
+                    guard self.sessionID == sid else { return }
+                    self.handleFailure(
+                        sid: sid,
+                        message: "即時直譯連線中斷：\(error.localizedDescription)",
+                        allowAutoReconnect: self.setupCompleted,
+                        suggestFallback: !self.setupCompleted
+                    )
+                }
+                return
+            }
+
+            let wsMeta = context?.protocolMetadata(definition: NWProtocolWebSocket.definition) as? NWProtocolWebSocket.Metadata
+            if wsMeta?.opcode == .close {
+                let codeDesc = wsMeta.map { Self.describeCloseCode($0.closeCode) } ?? "closed"
+                let reason = Self.decodeCloseReason(data)
+                Task { @MainActor in
+                    guard self.sessionID == sid else { return }
+                    self.handleServerClose(sid: sid, codeDesc: codeDesc, reason: reason)
+                }
+                return
+            }
+
+            let event: LiveServerParsedEvent? = {
+                guard let data, !data.isEmpty,
+                      (wsMeta == nil || wsMeta?.opcode == .text || wsMeta?.opcode == .binary) else { return nil }
+                return Self.parseAndEnqueueOffMain(data, playbackBuffer: localPlayback, muteBox: localMute)
+            }()
+
+            Task { @MainActor in
+                guard self.sessionID == sid, self.nwConnection === conn else { return }
+                if let event {
+                    self.applyServerEvent(event, sid: sid)
+                }
+                if self.sessionID == sid, self.nwConnection === conn {
+                    self.receiveNextNWMessage(on: conn, sid: sid)
+                }
+            }
+        }
+    }
+
+    private func sendTranslateSetupMessage() {
+        var generationConfig: [String: Any] = [
+            "responseModalities": ["AUDIO"],
+            "translationConfig": [
+                "targetLanguageCode": activeTargetLanguage.liveBCP47Code,
+                "echoTargetLanguage": false
+            ]
+        ]
+        if let voiceName = activeVoiceStyle.prebuiltVoiceName {
+            generationConfig["speechConfig"] = [
+                "voiceConfig": [
+                    "prebuiltVoiceConfig": [
+                        "voiceName": voiceName
+                    ]
+                ]
+            ]
+        }
+
+        let setupBody: [String: Any] = [
+            "model": "models/\(Self.defaultModel)",
+            "systemInstruction": [
+                "parts": [
+                    ["text": Self.translationSystemInstruction(for: activeTargetLanguage)]
+                ]
+            ],
+            "inputAudioTranscription": [String: Any](),
+            "outputAudioTranscription": [String: Any](),
+            "generationConfig": generationConfig
+        ]
+
+        let payload: [String: Any] = ["setup": setupBody]
+        wsQueue.async { [transportBox] in
+            transportBox.sendJSONObject(payload)
+        }
+    }
+
+    private static func translationSystemInstruction(for target: InterpreterLanguage) -> String {
+        switch target {
+        case .traditionalChinese:
+            return "Translate speech naturally and idiomatically into Traditional Chinese (Taiwan usage, 台灣日常口語與繁體中文用語). Keep brand names, product names, and proper nouns accurate."
+        case .english:
+            return "Translate speech naturally and idiomatically into clear spoken English. Keep proper nouns and brand names accurate."
+        case .japanese:
+            return "Translate speech naturally into polite, idiomatic spoken Japanese. Keep proper nouns and brand names accurate."
+        case .korean:
+            return "Translate speech naturally into polite, idiomatic spoken Korean. Keep proper nouns and brand names accurate."
+        }
+    }
+
+    private nonisolated static func parseAndEnqueueOffMain(
+        _ data: Data,
+        playbackBuffer: LivePCMPlaybackBuffer,
+        muteBox: LiveMuteBox
+    ) -> LiveServerParsedEvent? {
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+
+        var event = LiveServerParsedEvent()
+        if root["setupComplete"] != nil {
+            event.isSetupComplete = true
+            return event
+        }
+        if root["goAway"] != nil {
+            event.isGoAway = true
+        }
+
+        if let serverContent = root["serverContent"] as? [String: Any] {
+            if let interrupted = serverContent["interrupted"] as? Bool, interrupted {
+                playbackBuffer.clear()
+                event.isInterrupted = true
+            }
+
+            if let inputTrans = serverContent["inputTranscription"] as? [String: Any],
+               let chunk = inputTrans["text"] as? String, !chunk.isEmpty {
+                event.inputTranscriptChunk = chunk
+            }
+
+            if let outputTrans = serverContent["outputTranscription"] as? [String: Any],
+               let chunk = outputTrans["text"] as? String, !chunk.isEmpty {
+                event.outputTranscriptChunk = chunk
+            }
+
+            if let modelTurn = serverContent["modelTurn"] as? [String: Any],
+               let parts = modelTurn["parts"] as? [[String: Any]] {
+                for part in parts {
+                    if let inlineData = part["inlineData"] as? [String: Any],
+                       let mime = inlineData["mimeType"] as? String,
+                       mime.lowercased().hasPrefix("audio/"),
+                       let b64 = inlineData["data"] as? String,
+                       let pcmData = Data(base64Encoded: b64) {
+                        if !muteBox.isMuted {
+                            playbackBuffer.enqueue(pcm16LittleEndian: pcmData)
+                            event.receivedAudio = true
+                        }
+                    }
+                }
+            }
+
+            let turnDone = (serverContent["turnComplete"] as? Bool) == true
+            let genDone = (serverContent["generationComplete"] as? Bool) == true
+            if turnDone || genDone {
+                playbackBuffer.markTurnEnded()
+            }
+            if turnDone {
+                event.isTurnComplete = true
+            }
+        }
+        return event
+    }
+
+    private func applyServerEvent(_ event: LiveServerParsedEvent, sid: Int) {
+        if event.isSetupComplete {
+            setupTimeoutTask?.cancel()
+            setupTimeoutTask = nil
+            setupCompleted = true
+            isConnecting = false
+            isRunning = true
+            reconnectAttempts = 0
+            transportBox.setReadyToSendAudio(true)
+
+            do {
+                try startAudioEngineGraph()
+                resampler.setMuted(false)
+                resampler.setSendingEnabled(true)
+                startSpeakingStateMonitor(sid: sid)
+                statusText = "直譯中（自動辨識 → \(activeTargetLanguage.shortName)・\(activeHeadsetMode.micSummary)）"
+            } catch {
+                Task { @MainActor [weak self] in
+                    guard let self, self.sessionID == sid else { return }
+                    do {
+                        try await self.configureInterpreterAudioSessionAsync(headsetMode: .speaker, fallbackSpeakerOnly: true)
+                        guard self.sessionID == sid else { return }
+                        try self.startAudioEngineGraph()
+                        self.resampler.setMuted(false)
+                        self.resampler.setSendingEnabled(true)
+                        self.startSpeakingStateMonitor(sid: sid)
+                        self.statusText = "直譯中（手機喇叭防回音 → \(self.activeTargetLanguage.shortName)）"
+                    } catch {
+                        self.handleFailure(
+                            sid: sid,
+                            message: "麥克風與播音引擎啟動失敗：\(error.localizedDescription)",
+                            allowAutoReconnect: false,
+                            suggestFallback: false
+                        )
+                    }
+                }
+            }
+            return
+        }
+
+        if event.isGoAway {
+            statusText = "單次連線已達 60 分鐘上限，自動無縫續接中..."
+            attemptAutoReconnect(sid: sid)
+            return
+        }
+
+        if event.isInterrupted {
+            isModelSpeaking = false
+            commitPendingTranscripts()
+        }
+
+        if let chunk = event.inputTranscriptChunk {
+            liveInputTranscript += chunk
+            scheduleDebouncedSegmentCommit(sid: sid)
+        }
+
+        if let chunk = event.outputTranscriptChunk {
+            liveOutputTranscript += chunk
+            scheduleDebouncedSegmentCommit(sid: sid)
+        }
+
+        if event.receivedAudio && !outputMuteBox.isMuted && !isModelSpeaking {
+            isModelSpeaking = true
+        }
+
+        if event.isTurnComplete {
+            commitPendingTranscripts()
+        }
+    }
+
+    private func scheduleDebouncedSegmentCommit(sid: Int) {
+        segmentFlushTask?.cancel()
+        segmentFlushTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 2_300_000_000)
+            guard !Task.isCancelled, let self, self.sessionID == sid, self.isRunning else { return }
+            if !self.liveOutputTranscript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                self.commitPendingTranscripts()
+            }
+        }
+    }
+
+    private func commitPendingTranscripts() {
+        segmentFlushTask?.cancel()
+        segmentFlushTask = nil
+        let src = liveInputTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+        let tgt = liveOutputTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !src.isEmpty || !tgt.isEmpty else { return }
+        liveInputTranscript = ""
+        liveOutputTranscript = ""
+        onCommitLivePair?(src.isEmpty ? "（語音直譯）" : src, tgt)
+    }
+
+    private func startSpeakingStateMonitor(sid: Int) {
+        speakingMonitorTask?.cancel()
+        speakingMonitorTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 120_000_000)
+                guard !Task.isCancelled, let self, self.sessionID == sid, self.isRunning else { break }
+                let playing = !self.outputMuteBox.isMuted && self.playbackBuffer.isAudiblyPlaying
+                if self.isModelSpeaking != playing {
+                    self.isModelSpeaking = playing
+                }
+            }
+        }
+    }
+
+    private func handleServerClose(sid: Int, codeDesc: String, reason: String) {
+        let lower = reason.lowercased()
+        let friendly: String
+        let suggestFallback: Bool
+        if lower.contains("inactivity") {
+            friendly = "超過 2 分鐘未收到語音，即時直譯已自動休眠，點 ▶ 即可繼續。"
+            suggestFallback = false
+        } else if lower.contains("quota") || lower.contains("resource_exhausted") || lower.contains("429") || lower.contains("rate") {
+            friendly = "免費方案目前達到 Live 直譯配額上限，請稍候片刻再試，或點右上角切回「備援辨識」。"
+            suggestFallback = true
+        } else if lower.contains("not found") || lower.contains("unsupported") || lower.contains("permission") {
+            friendly = "此 API Key 目前尚未開通 \(Self.defaultModel)（\(reason)），建議先切回右上角「備援辨識」。"
+            suggestFallback = true
+        } else if !reason.isEmpty {
+            friendly = "即時直譯已關閉（\(codeDesc)）：\(reason)"
+            suggestFallback = !setupCompleted
+        } else {
+            friendly = "即時直譯連線已結束（\(codeDesc)）。"
+            suggestFallback = !setupCompleted
+        }
+
+        let canReconnect = setupCompleted && !lower.contains("inactivity") && !lower.contains("quota") && !lower.contains("not found")
+        handleFailure(sid: sid, message: friendly, allowAutoReconnect: canReconnect, suggestFallback: suggestFallback)
+    }
+
+    private func handleFailure(sid: Int, message: String, allowAutoReconnect: Bool, suggestFallback: Bool) {
+        guard sid == sessionID else { return }
+        if allowAutoReconnect && reconnectAttempts < 2 {
+            attemptAutoReconnect(sid: sid)
+            return
+        }
+        stop(deactivateAudioSession: false, userInitiated: false)
+        lastErrorMessage = message
+        statusText = "直譯連線已中斷"
+        onEngineError?(message, suggestFallback)
+    }
+
+    private func attemptAutoReconnect(sid: Int) {
+        guard sid == sessionID, reconnectAttempts < 2 else { return }
+        reconnectAttempts += 1
+        let attempt = reconnectAttempts
+
+        resampler.setSendingEnabled(false)
+        closeActiveTransport()
+        setupCompleted = false
+        isRunning = false
+        isConnecting = true
+        statusText = "正在重新連線直譯引擎（第 \(attempt) 次）..."
+
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(attempt) * 700_000_000)
+            guard let self, self.isConnecting else { return }
+            await self.openConnection(forceStandardSession: false)
+        }
+    }
+
+    private func closeActiveTransport() {
+        transportBox.clear()
+        if let task = wsTask {
+            wsTask = nil
+            task.cancel(with: .normalClosure, reason: nil)
+        }
+        if let session = urlSession {
+            urlSession = nil
+            session.invalidateAndCancel()
+        }
+        urlSessionDelegate = nil
+
+        if let conn = nwConnection {
+            nwConnection = nil
+            let meta = NWProtocolWebSocket.Metadata(opcode: .close)
+            meta.closeCode = .protocolCode(.normalClosure)
+            let context = NWConnection.ContentContext(identifier: "liveTranslateClose", metadata: [meta])
+            conn.send(content: nil, contentContext: context, isComplete: true, completion: .contentProcessed { _ in
+                conn.cancel()
+            })
+        }
+    }
+
+    private nonisolated static func decodeCloseReason(_ data: Data?) -> String {
+        guard let data, !data.isEmpty else { return "" }
+        if let s = String(data: data, encoding: .utf8) {
+            return s.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if data.count > 2, let s = String(data: data.dropFirst(2), encoding: .utf8) {
+            return s.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return ""
+    }
+
+    private nonisolated static func describeCloseCode(_ code: NWProtocolWebSocket.CloseCode) -> String {
+        switch code {
+        case .protocolCode(let defined): return "\(defined)"
+        case .applicationCode(let raw): return "\(raw)"
+        case .privateCode(let raw): return "\(raw)"
+        @unknown default: return "unknown"
+        }
+    }
+
+    // MARK: - Audio Engine (Far-Field iPhone Mic → AirPods/Glasses A2DP Stereo, or Speaker Hardware AEC)
+
+    private func configureInterpreterAudioSessionAsync(
+        headsetMode: InterpreterHeadsetMode,
+        fallbackSpeakerOnly: Bool
+    ) async throws {
+        try await Task.detached(priority: .userInitiated) {
+            let session = AVAudioSession.sharedInstance()
+            try? session.setActive(false, options: .notifyOthersOnDeactivation)
+            if fallbackSpeakerOnly || headsetMode == .speaker {
+                // Hardware Acoustic Echo Cancellation (AEC) lets standalone iPhone speaker play translations
+                // without feeding its own Chinese voice back into the microphone.
+                try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker])
+                try? session.overrideOutputAudioPort(.speaker)
+                if let builtInMic = session.availableInputs?.first(where: { $0.portType == .builtInMic }) {
+                    try? session.setPreferredInput(builtInMic)
+                }
+            } else {
+                // AirPods (default) or BW1300 glasses:
+                // `.videoRecording` activates iPhone's far-field ambient microphone array (crystal clear for TV & room speech),
+                // while `.allowBluetoothA2DP` (WITHOUT HFP!) delivers high-fidelity 24kHz stereo straight to the earbuds!
+                try session.setCategory(
+                    .playAndRecord,
+                    mode: .videoRecording,
+                    options: [.allowBluetoothA2DP, .defaultToSpeaker]
+                )
+                try? session.overrideOutputAudioPort(.none)
+                if let builtInMic = session.availableInputs?.first(where: { $0.portType == .builtInMic }) {
+                    try? session.setPreferredInput(builtInMic)
+                }
+            }
+            try session.setActive(true)
+        }.value
+        audioSessionActive = true
+    }
+
+    private func startAudioEngineGraph() throws {
+        if audioEngine.isRunning {
+            audioEngine.stop()
+        }
+        audioEngine.inputNode.removeTap(onBus: 0)
+        if let oldSource = sourceNode {
+            audioEngine.detach(oldSource)
+            sourceNode = nil
+        }
+        audioEngine.reset()
+
+        let localPlayback = playbackBuffer
+        let renderSource = AVAudioSourceNode(format: playbackFormat24k) { _, _, frameCount, audioBufferList -> OSStatus in
+            let ablPointer = UnsafeMutableAudioBufferListPointer(audioBufferList)
+            guard let first = ablPointer.first, let mData = first.mData else { return noErr }
+            let outPtr = mData.assumingMemoryBound(to: Float.self)
+            let frames = Int(frameCount)
+            localPlayback.render(into: outPtr, frameCount: frames)
+            if ablPointer.count > 1 {
+                for idx in 1..<ablPointer.count {
+                    if let otherData = ablPointer[idx].mData {
+                        otherData.copyMemory(from: mData, byteCount: frames * MemoryLayout<Float>.size)
+                    }
+                }
+            }
+            return noErr
+        }
+        sourceNode = renderSource
+        audioEngine.attach(renderSource)
+        audioEngine.connect(renderSource, to: audioEngine.mainMixerNode, format: playbackFormat24k)
+
+        let inputNode = audioEngine.inputNode
+        let outputFormat = inputNode.outputFormat(forBus: 0)
+        let hardwareFormat = inputNode.inputFormat(forBus: 0)
+        guard outputFormat.sampleRate > 0 || hardwareFormat.sampleRate > 0 else {
+            throw NSError(
+                domain: "BW1300GeminiLiveTranslate",
+                code: 2,
+                userInfo: [NSLocalizedDescriptionKey: "找不到可用的麥克風輸入格式，請重新啟動即時直譯。"]
+            )
+        }
+
+        if outputFormat.sampleRate > 0, outputFormat.channelCount > 0 {
+            resampler.configure(from: outputFormat)
+        } else if hardwareFormat.sampleRate > 0, hardwareFormat.channelCount > 0 {
+            resampler.configure(from: hardwareFormat)
+        } else {
+            resampler.clearConverter()
+        }
+
+        let localResampler = resampler
+        let localTransport = transportBox
+        let localWSQueue = wsQueue
+        let sid = sessionID
+
+        inputNode.installTap(onBus: 0, bufferSize: 2048, format: nil) { [weak self] buffer, _ in
+            let (chunk, level) = localResampler.process(buffer: buffer)
+            if let chunk {
+                localWSQueue.async {
+                    localTransport.sendAudioPCM16k(chunk)
+                }
+            }
+            if level > 0.01 || chunk != nil {
+                Task { @MainActor [weak self] in
+                    guard let self, self.sessionID == sid, self.isRunning else { return }
+                    let now = Date().timeIntervalSinceReferenceDate
+                    if now - self.lastLevelUpdateAt > 0.12 {
+                        self.lastLevelUpdateAt = now
+                        self.micLevel = level
+                    }
+                }
+            }
+        }
+
+        audioEngine.prepare()
+        try audioEngine.start()
+    }
+
+    private func teardownAudioEngine(deactivateSession: Bool) {
+        if audioEngine.isRunning {
+            audioEngine.stop()
+        }
+        audioEngine.inputNode.removeTap(onBus: 0)
+        if let oldSource = sourceNode {
+            audioEngine.detach(oldSource)
+            sourceNode = nil
+        }
+        audioEngine.reset()
+
+        if deactivateSession && audioSessionActive {
+            audioSessionActive = false
+            Task.detached(priority: .utility) {
+                try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            }
+        }
+    }
+
+    private func handleAudioRouteChange(reasonRaw: UInt) {
+        guard isRunning, setupCompleted else { return }
+        guard let reason = AVAudioSession.RouteChangeReason(rawValue: reasonRaw) else { return }
+        switch reason {
+        case .newDeviceAvailable, .oldDeviceUnavailable, .override, .routeConfigurationChange:
+            routeRebuildTask?.cancel()
+            let sid = sessionID
+            routeRebuildTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 350_000_000)
+                guard !Task.isCancelled, let self, self.sessionID == sid, self.isRunning else { return }
+                do {
+                    self.resampler.setSendingEnabled(false)
+                    try self.startAudioEngineGraph()
+                    self.resampler.setMuted(false)
+                    self.resampler.setSendingEnabled(true)
+                } catch {
+                    self.handleFailure(
+                        sid: sid,
+                        message: "切換耳機後重啟音訊失敗，請重新點 ▶ 開始直譯。",
+                        allowAutoReconnect: false,
+                        suggestFallback: false
+                    )
                 }
             }
         default:

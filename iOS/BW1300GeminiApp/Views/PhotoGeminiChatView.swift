@@ -1560,15 +1560,49 @@ struct SimultaneousInterpreterSheetView: View {
     @EnvironmentObject private var vm: BridgeViewModel
 
     var body: some View {
-        SimultaneousInterpreterContent(vm: vm, interpreter: vm.interpreter)
+        SimultaneousInterpreterContent(
+            vm: vm,
+            interpreter: vm.interpreter,
+            liveTranslate: vm.liveTranslate
+        )
     }
 }
 
 private struct SimultaneousInterpreterContent: View {
     @ObservedObject var vm: BridgeViewModel
     @ObservedObject var interpreter: LiveInterpreterEngine
+    @ObservedObject var liveTranslate: GeminiLiveTranslateEngine
     @AppStorage("bw1300.ios.interpreterDarkMode") private var darkMode = false
     @StateObject private var routeMonitor = AudioOutputRouteMonitor()
+    @State private var headsetRoutePickerTrigger = 0
+
+    private var isLiveMode: Bool {
+        vm.interpreterEngineMode == .geminiLiveTranslate
+    }
+
+    private var isRunning: Bool {
+        isLiveMode ? liveTranslate.isRunning : interpreter.isRunning
+    }
+
+    private var isStarting: Bool {
+        isLiveMode ? liveTranslate.isConnecting : interpreter.isStarting
+    }
+
+    private var isSpeaking: Bool {
+        isLiveMode ? liveTranslate.isModelSpeaking : interpreter.isSpeaking
+    }
+
+    private var activeStatusText: String {
+        isLiveMode ? liveTranslate.statusText : interpreter.statusText
+    }
+
+    private var activeLiveInput: String {
+        isLiveMode ? liveTranslate.liveInputTranscript : interpreter.livePartialText
+    }
+
+    private var activeLiveOutput: String {
+        isLiveMode ? liveTranslate.liveOutputTranscript : ""
+    }
 
     private var topBackground: Color {
         darkMode ? Color(red: 0.075, green: 0.08, blue: 0.095) : Color(.systemBackground)
@@ -1605,9 +1639,17 @@ private struct SimultaneousInterpreterContent: View {
         ("繁中 → 英", .traditionalChinese, .english)
     ]
 
+    private let liveTargetPresets: [(label: String, target: InterpreterLanguage)] = [
+        ("自動 → 繁中", .traditionalChinese),
+        ("自動 → 英", .english),
+        ("自動 → 日", .japanese),
+        ("自動 → 韓", .korean)
+    ]
+
     var body: some View {
         VStack(spacing: 0) {
             topHeaderBar
+            headsetSelectorStrip
             quickPresetStrip
 
             sourcePane
@@ -1629,16 +1671,21 @@ private struct SimultaneousInterpreterContent: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(topBackground.ignoresSafeArea())
+        .background(
+            AudioRoutePickerHost(trigger: headsetRoutePickerTrigger)
+                .frame(width: 1, height: 1)
+                .allowsHitTesting(false)
+        )
         .preferredColorScheme(darkMode ? .dark : .light)
-        .onChange(of: interpreter.isRunning) { _, running in
+        .onChange(of: isRunning) { _, running in
             UIApplication.shared.isIdleTimerDisabled = running
         }
         .onChange(of: routeMonitor.outputName) { _, _ in
-            // Switching AirPods ⇄ glasses mid-session stops AVAudioEngine; restart cleanly on the new output.
             vm.restartInterpreterAfterOutputRouteChange()
         }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
+            liveTranslate.stop(deactivateAudioSession: true, userInitiated: true)
             interpreter.stop(deactivateAudioSession: true)
         }
     }
@@ -1658,72 +1705,122 @@ private struct SimultaneousInterpreterContent: View {
 
             Spacer(minLength: 2)
 
-            HStack(spacing: 6) {
-                Menu {
-                    ForEach(InterpreterLanguage.allCases) { lang in
-                        Button {
-                            vm.setInterpreterSource(lang)
-                        } label: {
-                            if vm.interpreterSource == lang {
-                                Label(lang.displayName, systemImage: "checkmark")
-                            } else {
-                                Text(lang.displayName)
-                            }
-                        }
-                    }
-                } label: {
+            if isLiveMode {
+                HStack(spacing: 6) {
                     HStack(spacing: 4) {
-                        Text(vm.interpreterSource.displayName)
+                        Image(systemName: "waveform")
+                            .font(.caption2.bold())
+                            .foregroundStyle(accentColor)
+                        Text("多語自動")
                             .font(.subheadline.weight(.semibold))
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
-                        Image(systemName: "chevron.down")
-                            .font(.caption2.bold())
-                            .foregroundStyle(secondaryInk)
                     }
                     .foregroundStyle(primaryInk)
-                    .padding(.horizontal, 11)
+                    .padding(.horizontal, 10)
                     .padding(.vertical, 7)
                     .background(chipBackground, in: Capsule())
-                }
 
-                Button {
-                    vm.swapInterpreterLanguages()
-                } label: {
-                    Image(systemName: "arrow.left.arrow.right")
-                        .font(.footnote.weight(.bold))
+                    Image(systemName: "arrow.right")
+                        .font(.caption.weight(.bold))
                         .foregroundStyle(accentColor)
-                        .frame(width: 32, height: 32)
-                        .background(accentColor.opacity(0.14), in: Circle())
-                }
-                .buttonStyle(.plain)
 
-                Menu {
-                    ForEach(InterpreterLanguage.allCases) { lang in
-                        Button {
-                            vm.setInterpreterTarget(lang)
-                        } label: {
-                            if vm.interpreterTarget == lang {
-                                Label(lang.displayName, systemImage: "checkmark")
-                            } else {
-                                Text(lang.displayName)
+                    Menu {
+                        ForEach(InterpreterLanguage.allCases) { lang in
+                            Button {
+                                vm.setInterpreterTarget(lang)
+                            } label: {
+                                if vm.interpreterTarget == lang {
+                                    Label(lang.displayName, systemImage: "checkmark")
+                                } else {
+                                    Text(lang.displayName)
+                                }
                             }
                         }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(vm.interpreterTarget.displayName)
+                                .font(.subheadline.weight(.semibold))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                            Image(systemName: "chevron.down")
+                                .font(.caption2.bold())
+                                .foregroundStyle(secondaryInk)
+                        }
+                        .foregroundStyle(primaryInk)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 7)
+                        .background(chipBackground, in: Capsule())
                     }
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(vm.interpreterTarget.displayName)
-                            .font(.subheadline.weight(.semibold))
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                        Image(systemName: "chevron.down")
-                            .font(.caption2.bold())
-                            .foregroundStyle(secondaryInk)
+                }
+            } else {
+                HStack(spacing: 6) {
+                    Menu {
+                        ForEach(InterpreterLanguage.allCases) { lang in
+                            Button {
+                                vm.setInterpreterSource(lang)
+                            } label: {
+                                if vm.interpreterSource == lang {
+                                    Label(lang.displayName, systemImage: "checkmark")
+                                } else {
+                                    Text(lang.displayName)
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(vm.interpreterSource.displayName)
+                                .font(.subheadline.weight(.semibold))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                            Image(systemName: "chevron.down")
+                                .font(.caption2.bold())
+                                .foregroundStyle(secondaryInk)
+                        }
+                        .foregroundStyle(primaryInk)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 7)
+                        .background(chipBackground, in: Capsule())
                     }
-                    .foregroundStyle(primaryInk)
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 7)
-                    .background(chipBackground, in: Capsule())
+
+                    Button {
+                        vm.swapInterpreterLanguages()
+                    } label: {
+                        Image(systemName: "arrow.left.arrow.right")
+                            .font(.footnote.weight(.bold))
+                            .foregroundStyle(accentColor)
+                            .frame(width: 32, height: 32)
+                            .background(accentColor.opacity(0.14), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+
+                    Menu {
+                        ForEach(InterpreterLanguage.allCases) { lang in
+                            Button {
+                                vm.setInterpreterTarget(lang)
+                            } label: {
+                                if vm.interpreterTarget == lang {
+                                    Label(lang.displayName, systemImage: "checkmark")
+                                } else {
+                                    Text(lang.displayName)
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(vm.interpreterTarget.displayName)
+                                .font(.subheadline.weight(.semibold))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                            Image(systemName: "chevron.down")
+                                .font(.caption2.bold())
+                                .foregroundStyle(secondaryInk)
+                        }
+                        .foregroundStyle(primaryInk)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 7)
+                        .background(chipBackground, in: Capsule())
+                    }
                 }
             }
 
@@ -1743,31 +1840,61 @@ private struct SimultaneousInterpreterContent: View {
             .buttonStyle(.plain)
 
             Menu {
-                Menu {
-                    ForEach(InterpreterSpeechRate.allCases) { rate in
+                Section("翻譯引擎") {
+                    ForEach(InterpreterEngineMode.allCases) { mode in
                         Button {
-                            vm.interpreterSpeechRate = rate
+                            vm.setInterpreterEngineMode(mode)
                         } label: {
-                            if vm.interpreterSpeechRate == rate {
-                                Label("語速：\(rate.label)", systemImage: "checkmark")
+                            if vm.interpreterEngineMode == mode {
+                                Label(mode.label, systemImage: "checkmark")
                             } else {
-                                Text(rate.label)
+                                Text(mode.label)
                             }
                         }
                     }
-                } label: {
-                    Label("耳機語速（\(vm.interpreterSpeechRate.label)）", systemImage: "speedometer")
                 }
 
-                Button {
-                    vm.toggleInterpreterMicMode()
-                } label: {
-                    Label(
-                        interpreter.usePhoneMicWithGlassesA2DP
-                            ? "改用眼鏡麥克風收音"
-                            : "改用手機收音＋眼鏡耳機聽（推薦）",
-                        systemImage: interpreter.usePhoneMicWithGlassesA2DP ? "eyeglasses" : "iphone.gen3"
-                    )
+                if isLiveMode {
+                    Section("直譯人聲") {
+                        ForEach(InterpreterVoiceStyle.allCases) { style in
+                            Button {
+                                vm.setInterpreterVoiceStyle(style)
+                            } label: {
+                                if vm.interpreterVoiceStyle == style {
+                                    Label(style.label, systemImage: "checkmark")
+                                } else {
+                                    Text(style.label)
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Menu {
+                        ForEach(InterpreterSpeechRate.allCases) { rate in
+                            Button {
+                                vm.interpreterSpeechRate = rate
+                            } label: {
+                                if vm.interpreterSpeechRate == rate {
+                                    Label("語速：\(rate.label)", systemImage: "checkmark")
+                                } else {
+                                    Text(rate.label)
+                                }
+                            }
+                        }
+                    } label: {
+                        Label("耳機語速（\(vm.interpreterSpeechRate.label)）", systemImage: "speedometer")
+                    }
+
+                    Button {
+                        vm.toggleInterpreterMicMode()
+                    } label: {
+                        Label(
+                            interpreter.usePhoneMicWithGlassesA2DP
+                                ? "改用藍牙麥克風收音"
+                                : "改用手機遠距收音＋耳機聽（推薦）",
+                            systemImage: interpreter.usePhoneMicWithGlassesA2DP ? "mic" : "iphone.gen3"
+                        )
+                    }
                 }
 
                 Divider()
@@ -1802,69 +1929,183 @@ private struct SimultaneousInterpreterContent: View {
         }
         .padding(.horizontal, 14)
         .padding(.top, 10)
-        .padding(.bottom, 8)
+        .padding(.bottom, 6)
         .background(topBackground)
     }
 
-    private var quickPresetStrip: some View {
-        HStack(spacing: 8) {
-            presetScroller
+    /// Prominent on-page Headset / Audio Output selector (defaults to AirPods, works completely without glasses!)
+    private var headsetSelectorStrip: some View {
+        HStack(spacing: 6) {
+            ForEach(InterpreterHeadsetMode.allCases) { mode in
+                let isSelected = vm.interpreterHeadsetMode == mode
+                Button {
+                    selectHeadsetMode(mode)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: mode.symbol)
+                            .font(.system(size: 11, weight: .semibold))
+                        Text(mode.shortLabel)
+                            .font(.caption2.weight(.bold))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .foregroundStyle(isSelected ? Color.white : primaryInk)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 6)
+                    .background(
+                        isSelected ? accentColor : chipBackground,
+                        in: Capsule()
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+
+            Spacer(minLength: 4)
+
             AudioOutputRouteButton(
                 monitor: routeMonitor,
                 tint: accentColor,
                 background: chipBackground,
-                maxNameWidth: 96
+                maxNameWidth: 104
             )
-            .padding(.trailing, 14)
-            .padding(.bottom, 10)
         }
+        .padding(.horizontal, 14)
+        .padding(.bottom, 7)
         .background(topBackground)
     }
 
-    private var presetScroller: some View {
+    private func selectHeadsetMode(_ mode: InterpreterHeadsetMode) {
+        vm.setInterpreterHeadsetMode(mode)
+        routeMonitor.refresh()
+        switch mode {
+        case .airPods:
+            if !routeMonitor.isAirPods {
+                headsetRoutePickerTrigger += 1
+            }
+        case .glasses:
+            let lower = routeMonitor.outputName.lowercased()
+            let onGlasses = lower.contains("bw") || lower.contains("glass") || routeMonitor.outputName.contains("眼鏡")
+            if !onGlasses {
+                headsetRoutePickerTrigger += 1
+            }
+        case .speaker:
+            break
+        }
+    }
+
+    private var quickPresetStrip: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(quickPresets, id: \.label) { preset in
-                    let isSelected = vm.interpreterSource == preset.source && vm.interpreterTarget == preset.target
-                    Button {
-                        vm.applyInterpreterPair(source: preset.source, target: preset.target)
+            HStack(spacing: 7) {
+                if isLiveMode {
+                    ForEach(liveTargetPresets, id: \.label) { preset in
+                        let isSelected = vm.interpreterTarget == preset.target
+                        Button {
+                            vm.setInterpreterTarget(preset.target)
+                        } label: {
+                            Text(preset.label)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(isSelected ? Color.white : secondaryInk)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 5)
+                                .background(
+                                    isSelected ? accentColor : chipBackground,
+                                    in: Capsule()
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    Menu {
+                        ForEach(InterpreterVoiceStyle.allCases) { style in
+                            Button {
+                                vm.setInterpreterVoiceStyle(style)
+                            } label: {
+                                if vm.interpreterVoiceStyle == style {
+                                    Label(style.label, systemImage: "checkmark")
+                                } else {
+                                    Text(style.label)
+                                }
+                            }
+                        }
                     } label: {
-                        Text(preset.label)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(isSelected ? Color.white : secondaryInk)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .background(
-                                isSelected ? accentColor : chipBackground,
-                                in: Capsule()
-                            )
+                        HStack(spacing: 3) {
+                            Image(systemName: "person.wave.2.fill")
+                                .font(.system(size: 10))
+                            Text(vm.interpreterVoiceStyle.shortLabel)
+                                .font(.caption.weight(.semibold))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        .foregroundStyle(accentColor)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(accentColor.opacity(0.14), in: Capsule())
+                    }
+                } else {
+                    ForEach(quickPresets, id: \.label) { preset in
+                        let isSelected = vm.interpreterSource == preset.source && vm.interpreterTarget == preset.target
+                        Button {
+                            vm.applyInterpreterPair(source: preset.source, target: preset.target)
+                        } label: {
+                            Text(preset.label)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(isSelected ? Color.white : secondaryInk)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 5)
+                                .background(
+                                    isSelected ? accentColor : chipBackground,
+                                    in: Capsule()
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    Button {
+                        vm.setInterpreterEngineMode(.geminiLiveTranslate)
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "bolt.fill")
+                                .font(.system(size: 10))
+                            Text("切回 Live 直譯")
+                                .font(.caption.weight(.semibold))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        .foregroundStyle(accentColor)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(accentColor.opacity(0.14), in: Capsule())
                     }
                     .buttonStyle(.plain)
                 }
             }
-            .padding(.leading, 16)
-            .padding(.trailing, 4)
-            .padding(.bottom, 10)
+            .padding(.horizontal, 14)
+            .padding(.bottom, 8)
         }
+        .background(topBackground)
     }
 
     private var sourcePane: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 6) {
                 Circle()
-                    .fill(interpreter.isStarting ? Color.orange : (interpreter.isRunning ? Color.green : Color.gray.opacity(0.45)))
+                    .fill(isStarting ? Color.orange : (isRunning ? Color.green : Color.gray.opacity(0.45)))
                     .frame(width: 8, height: 8)
-                Text(interpreter.statusText)
+                Text(activeStatusText)
                     .font(.caption2.weight(.medium))
                     .foregroundStyle(secondaryInk)
                     .lineLimit(1)
                 Spacer()
-                Text(interpreter.usePhoneMicWithGlassesA2DP ? "遠距電視收音" : "眼鏡收音")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(accentColor)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 4)
-                    .background(accentColor.opacity(0.14), in: Capsule())
+                Text(vm.interpreterEngineMode.shortLabel)
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(isLiveMode ? Color.green : accentColor)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background((isLiveMode ? Color.green : accentColor).opacity(0.14), in: Capsule())
             }
             .padding(.horizontal, 18)
             .padding(.top, 6)
@@ -1873,35 +2114,39 @@ private struct SimultaneousInterpreterContent: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
-                        if vm.interpreterSegments.isEmpty && interpreter.livePartialText.isEmpty {
+                        if vm.interpreterSegments.isEmpty && activeLiveInput.isEmpty {
                             VStack(alignment: .leading, spacing: 8) {
-                                Text("原文（\(vm.interpreterSource.displayName)）")
+                                Text(isLiveMode ? "原文（自動偵測英／日／韓等 70+ 語言）" : "原文（\(vm.interpreterSource.displayName)）")
                                     .font(.headline)
                                     .foregroundStyle(secondaryInk)
-                                Text("點下方 ▶ 開始同聲傳譯。預設為遠距電視收音（手機朝向電視或說話者），翻譯從右上角選定的耳機播放（AirPods／眼鏡皆可）。")
-                                    .font(.subheadline)
-                                    .foregroundStyle(mutedInk)
-                                    .lineSpacing(4)
+                                Text(
+                                    isLiveMode
+                                        ? "免連眼鏡也能用！點下方 ▶ 開始，手機朝向電視或說話者，Gemini Live 會即時直譯並透過上方選定的耳機（預設 AirPods）自然唸出中文。"
+                                        : "點下方 ▶ 開始備援同聲傳譯。預設為手機遠距收音，翻譯從上方選定的耳機播放。"
+                                )
+                                .font(.subheadline)
+                                .foregroundStyle(mutedInk)
+                                .lineSpacing(4)
                             }
                             .padding(.top, 10)
                         } else {
                             ForEach(vm.interpreterSegments) { seg in
                                 Text(seg.sourceText)
-                                    .font(.system(size: 19, weight: .regular))
+                                    .font(.system(size: 18, weight: .regular))
                                     .foregroundStyle(primaryInk)
                                     .lineSpacing(4)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .textSelection(.enabled)
                             }
 
-                            if !interpreter.livePartialText.isEmpty {
+                            if !activeLiveInput.isEmpty {
                                 HStack(alignment: .top, spacing: 6) {
                                     Image(systemName: "waveform")
                                         .font(.caption)
                                         .foregroundStyle(accentColor)
                                         .padding(.top, 5)
-                                    Text(interpreter.livePartialText)
-                                        .font(.system(size: 19, weight: .regular))
+                                    Text(activeLiveInput)
+                                        .font(.system(size: 18, weight: .regular))
                                         .italic()
                                         .foregroundStyle(accentColor)
                                         .lineSpacing(4)
@@ -1922,7 +2167,7 @@ private struct SimultaneousInterpreterContent: View {
                         proxy.scrollTo("source-bottom", anchor: .bottom)
                     }
                 }
-                .onChange(of: interpreter.livePartialText) { _, _ in
+                .onChange(of: activeLiveInput) { _, _ in
                     proxy.scrollTo("source-bottom", anchor: .bottom)
                 }
             }
@@ -1936,21 +2181,35 @@ private struct SimultaneousInterpreterContent: View {
                     .font(.caption.weight(.bold))
                     .foregroundStyle(accentColor)
 
-                Button {
-                    vm.cycleInterpreterSpeechRate()
-                } label: {
-                    HStack(spacing: 3) {
-                        Image(systemName: "speedometer")
-                            .font(.system(size: 10))
-                        Text(vm.interpreterSpeechRate.label)
-                            .font(.system(size: 11, weight: .semibold))
+                if !isLiveMode {
+                    Button {
+                        vm.cycleInterpreterSpeechRate()
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "speedometer")
+                                .font(.system(size: 10))
+                            Text(vm.interpreterSpeechRate.label)
+                                .font(.system(size: 11, weight: .semibold))
+                        }
+                        .foregroundStyle(primaryInk.opacity(0.85))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(chipBackground, in: Capsule())
                     }
-                    .foregroundStyle(primaryInk.opacity(0.85))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(chipBackground, in: Capsule())
+                    .buttonStyle(.plain)
+                } else {
+                    HStack(spacing: 4) {
+                        Image(systemName: vm.interpreterMuted ? "speaker.slash.fill" : vm.interpreterHeadsetMode.symbol)
+                            .font(.caption2)
+                        Text(
+                            vm.interpreterMuted
+                                ? "已靜音（僅字幕）"
+                                : (isSpeaking ? "自然人聲直譯中..." : "\(vm.interpreterHeadsetMode.label) 待命")
+                        )
+                        .font(.caption2.weight(.medium))
+                    }
+                    .foregroundStyle(vm.interpreterMuted ? mutedInk : accentColor)
                 }
-                .buttonStyle(.plain)
 
                 Spacer()
 
@@ -1977,14 +2236,14 @@ private struct SimultaneousInterpreterContent: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(vm.isSummarizingInterpreter)
-                } else {
+                } else if !isLiveMode {
                     HStack(spacing: 4) {
                         Image(systemName: vm.interpreterMuted ? "speaker.slash.fill" : "headphones")
                             .font(.caption2)
                         Text(
                             vm.interpreterMuted
                                 ? "已靜音"
-                                : (interpreter.isSpeaking ? "播報中..." : "耳機待命")
+                                : (isSpeaking ? "播報中..." : "耳機待命")
                         )
                         .font(.caption2.weight(.medium))
                     }
@@ -1992,18 +2251,32 @@ private struct SimultaneousInterpreterContent: View {
                 }
             }
             .padding(.horizontal, 18)
-            .padding(.top, 12)
+            .padding(.top, 10)
             .padding(.bottom, 8)
 
             if let err = vm.interpreterError {
-                HStack(alignment: .top, spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.red)
-                        .font(.caption)
-                    Text(err)
-                        .font(.caption)
-                        .foregroundStyle(primaryInk)
-                    Spacer(minLength: 0)
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.red)
+                            .font(.caption)
+                        Text(err)
+                            .font(.caption)
+                            .foregroundStyle(primaryInk)
+                        Spacer(minLength: 0)
+                    }
+                    if vm.suggestLegacyInterpreterFallback && isLiveMode {
+                        Button {
+                            vm.setInterpreterEngineMode(.legacySpeech)
+                            Task { await vm.startInterpreter() }
+                        } label: {
+                            Label("立即改用系統備援模式", systemImage: "arrow.triangle.2.circlepath")
+                                .font(.caption.weight(.bold))
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .tint(accentColor)
+                    }
                 }
                 .padding(10)
                 .background(Color.red.opacity(0.14), in: RoundedRectangle(cornerRadius: 12))
@@ -2076,8 +2349,8 @@ private struct SimultaneousInterpreterContent: View {
                             )
                         }
 
-                        if vm.interpreterSegments.isEmpty {
-                            Text("譯文（\(vm.interpreterTarget.displayName)）會即時顯示在這裡並從耳機播報，點選任一句可單獨重播。")
+                        if vm.interpreterSegments.isEmpty && activeLiveOutput.isEmpty {
+                            Text("譯文（\(vm.interpreterTarget.displayName)）會即時顯示在這裡並直接以自然語音播報；點任一句可單獨重播。")
                                 .font(.subheadline)
                                 .foregroundStyle(mutedInk)
                                 .lineSpacing(4)
@@ -2108,6 +2381,20 @@ private struct SimultaneousInterpreterContent: View {
                                     .buttonStyle(.plain)
                                 }
                             }
+
+                            if !activeLiveOutput.isEmpty {
+                                HStack(alignment: .top, spacing: 6) {
+                                    Image(systemName: "waveform.and.mic")
+                                        .font(.caption)
+                                        .foregroundStyle(accentColor)
+                                        .padding(.top, 6)
+                                    Text(activeLiveOutput)
+                                        .font(.system(size: 20, weight: .semibold))
+                                        .foregroundStyle(accentColor)
+                                        .lineSpacing(5)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                            }
                         }
 
                         Color.clear
@@ -2125,6 +2412,9 @@ private struct SimultaneousInterpreterContent: View {
                     withAnimation(.easeOut(duration: 0.2)) {
                         proxy.scrollTo("target-bottom", anchor: .bottom)
                     }
+                }
+                .onChange(of: activeLiveOutput) { _, _ in
+                    proxy.scrollTo("target-bottom", anchor: .bottom)
                 }
             }
         }
@@ -2148,24 +2438,33 @@ private struct SimultaneousInterpreterContent: View {
                 Task { await vm.toggleInterpreter() }
             } label: {
                 ZStack {
+                    if isRunning && isLiveMode {
+                        Circle()
+                            .stroke(accentColor.opacity(0.35), lineWidth: 4)
+                            .frame(
+                                width: 78 + CGFloat(min(1, liveTranslate.micLevel)) * 18,
+                                height: 78 + CGFloat(min(1, liveTranslate.micLevel)) * 18
+                            )
+                            .animation(.easeOut(duration: 0.12), value: liveTranslate.micLevel)
+                    }
                     Circle()
-                        .fill(interpreter.isStarting ? accentColor.opacity(0.6) : accentColor)
+                        .fill(isStarting ? accentColor.opacity(0.6) : accentColor)
                         .frame(width: 74, height: 74)
                         .shadow(color: accentColor.opacity(0.35), radius: 10, x: 0, y: 4)
-                    if interpreter.isStarting {
+                    if isStarting {
                         ProgressView()
                             .tint(.white)
                             .scaleEffect(1.2)
                     } else {
-                        Image(systemName: interpreter.isRunning ? "pause.fill" : "play.fill")
+                        Image(systemName: isRunning ? "pause.fill" : "play.fill")
                             .font(.system(size: 28, weight: .bold))
                             .foregroundStyle(.white)
-                            .offset(x: interpreter.isRunning ? 0 : 2)
+                            .offset(x: isRunning ? 0 : 2)
                     }
                 }
             }
             .buttonStyle(.plain)
-            .disabled(interpreter.isStarting)
+            .disabled(isStarting)
 
             Button {
                 vm.saveInterpreterToVoiceHistory()
