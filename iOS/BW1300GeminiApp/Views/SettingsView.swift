@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import BW1300SharedCore
 
 struct SettingsView: View {
@@ -117,7 +118,7 @@ private struct SettingsContent: View {
                     Toggle("照片自動存入 iPhone 相簿", isOn: $vm.autoSaveToPhotosLibrary)
                     Toggle("連上眼鏡 Wi-Fi 自動下載", isOn: $vm.autoDownloadOnWiFiDetected)
                     Toggle("提問時附帶本機 OCR 文字", isOn: $vm.attachOCRToGemini)
-                    Toggle("Google 即時搜尋（需 AI Studio 綁卡）", isOn: $vm.enableGoogleSearch)
+                    Toggle("Google 即時搜尋（查詢最新新聞／展覽／天氣）", isOn: $vm.enableGoogleSearch)
                 } header: {
                     Text("眼鏡與語音")
                 } footer: {
@@ -155,7 +156,7 @@ private struct SettingsContent: View {
                     NavigationLink {
                         DeveloperDiagnosticsView(vm: vm, ble: ble)
                     } label: {
-                        Label("進階連線與開發者診斷", systemImage: "wrench.and.screwdriver")
+                        Label("進階設定與連線參數", systemImage: "slider.horizontal.3")
                     }
                 }
 
@@ -251,40 +252,19 @@ private struct DeveloperDiagnosticsView: View {
                 )
             }
 
-            Section("協定診斷") {
-                Button {
-                    Task { await vm.testLiveViewSnapshotAndRTSP() }
+            Section {
+                Button(role: .destructive) {
+                    vm.stopAllGlassesWiFi()
+                    feedbackMessage = "已送出關閉眼鏡 Wi-Fi 熱點指令（BLE 0x67 00 + 0x39 00）。"
                 } label: {
-                    HStack {
-                        Label("測試眼鏡即時截圖（2015+2017/2018 + RTSP）", systemImage: "bolt.circle")
-                        Spacer()
-                        if vm.isLiveLooking {
-                            ProgressView()
-                                .controlSize(.small)
-                        }
-                    }
+                    Label("關閉眼鏡 Wi-Fi 熱點（停止搜尋與降溫）", systemImage: "wifi.slash")
                 }
-                .disabled(vm.isLiveLooking)
 
                 Button {
-                    Task { await vm.runLiveCameraProbe() }
+                    vm.disconnectGlassesCleanly()
+                    feedbackMessage = "已關閉熱點並中斷藍牙控制；若要完全靜音，請長按右鏡腳電源鍵 5 秒關機。"
                 } label: {
-                    HStack {
-                        Label("偵測眼鏡即時鏡頭能力", systemImage: "eye")
-                        Spacer()
-                        if vm.isLiveLooking {
-                            ProgressView()
-                                .controlSize(.small)
-                        }
-                    }
-                }
-                .disabled(vm.isLiveLooking)
-
-                if let report = vm.liveCameraProbeReport {
-                    Text(report)
-                        .font(.caption.monospaced())
-                        .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
+                    Label("中斷藍牙控制（準備關機或換手機）", systemImage: "bolt.horizontal.circle")
                 }
 
                 DisclosureGroup("BLE 即時封包紀錄（\(ble.eventLog.count)）", isExpanded: $showBLELog) {
@@ -312,6 +292,10 @@ private struct DeveloperDiagnosticsView: View {
                         }
                     }
                 }
+            } header: {
+                Text("眼鏡待機與除錯")
+            } footer: {
+                Text("BW1300 韌體在 App 藍牙控制通道被強制中斷時會進入藍燈閃爍並發出搜尋提示音。建議平時讓本 App 留在背景（勿上滑滑掉），且不要同時開啟原廠 App 避免互搶藍牙；不使用時長按眼鏡右側電源鍵 5 秒即可關機。")
             }
 
             if !feedbackMessage.isEmpty {
@@ -322,7 +306,7 @@ private struct DeveloperDiagnosticsView: View {
                 }
             }
         }
-        .navigationTitle("進階與開發者診斷")
+        .navigationTitle("進階設定")
         .navigationBarTitleDisplayMode(.inline)
     }
 }

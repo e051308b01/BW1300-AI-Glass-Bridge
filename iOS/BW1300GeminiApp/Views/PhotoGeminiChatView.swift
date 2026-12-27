@@ -2,6 +2,10 @@ import SwiftUI
 import UIKit
 import SceneKit
 import CoreMotion
+import CoreLocation
+import MapKit
+import AVFoundation
+import AVKit
 import BW1300SharedCore
 
 // MARK: - 1. Photo Gemini Chat View (Apple Native Style)
@@ -33,12 +37,9 @@ private struct PhotoGeminiChatContent: View {
         mediaStore.records.first(where: { $0.id == recordID })
     }
 
-    private let quickPrompts = [
-        "這張照片重點是什麼？",
-        "請翻譯畫面中的文字",
-        "這是什麼東西？",
-        "整理畫面中的文字與數字"
-    ]
+    private var quickPrompts: [String] {
+        vm.selectedVisionMode.quickPrompts
+    }
 
     var body: some View {
         Group {
@@ -48,6 +49,7 @@ private struct PhotoGeminiChatContent: View {
                         ScrollView {
                             VStack(alignment: .leading, spacing: 14) {
                                 photoPreviewCard(rec)
+                                visionModePickerRow
                                 quickActionRow(rec)
 
                                 if let err = vm.lastErrorMessage {
@@ -199,6 +201,50 @@ private struct PhotoGeminiChatContent: View {
                     }
                 }
                 .padding(10)
+            }
+        }
+    }
+
+    private var visionModePickerRow: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(BWGeminiVisionMode.allCases) { mode in
+                        let selected = vm.selectedVisionMode == mode
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.18)) {
+                                vm.selectedVisionMode = mode
+                            }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: mode.systemImage)
+                                    .font(.footnote.weight(.semibold))
+                                Text(mode.shortTitle)
+                                    .font(.footnote.weight(.semibold))
+                            }
+                            .foregroundStyle(selected ? Color.white : Color.primary)
+                            .padding(.horizontal, 13)
+                            .padding(.vertical, 9)
+                            .background(
+                                selected ? Color.accentColor : Color(.secondarySystemGroupedBackground),
+                                in: Capsule()
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            if vm.selectedVisionMode != .standard {
+                HStack(spacing: 5) {
+                    Image(systemName: vm.selectedVisionMode.systemImage)
+                        .font(.caption2)
+                        .foregroundStyle(Color.accentColor)
+                    Text("\(vm.selectedVisionMode.shortTitle)：\(vm.selectedVisionMode.subtitle)")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 4)
             }
         }
     }
@@ -484,17 +530,27 @@ struct VoiceGeminiSheetView: View {
     @EnvironmentObject private var vm: BridgeViewModel
 
     var body: some View {
-        VoiceGeminiSheetContent(vm: vm, voice: vm.voice)
+        VoiceGeminiSheetContent(
+            vm: vm,
+            voice: vm.voice,
+            liveVoice: vm.liveVoice,
+            phoneCamera: vm.phoneCamera
+        )
     }
 }
 
 private struct VoiceGeminiSheetContent: View {
     @ObservedObject var vm: BridgeViewModel
     @ObservedObject var voice: VoiceAssistantService
+    @ObservedObject var liveVoice: GeminiLiveVoiceEngine
+    @ObservedObject var phoneCamera: PhoneLiveCameraEngine
     @Environment(\.dismiss) private var dismiss
 
+    @AppStorage("bw1300.ios.voiceUseLiveMode") private var useLiveMode = true
     @State private var inputText = ""
     @State private var continuousPocketMode = false
+    @State private var isLiveCameraOn = false
+    @StateObject private var routeMonitor = AudioOutputRouteMonitor()
 
     private let starterPrompts = [
         "今天台灣天氣或穿搭建議？",
@@ -506,12 +562,30 @@ private struct VoiceGeminiSheetContent: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
+                modeSwitchStrip
+
+                if useLiveMode && isLiveCameraOn {
+                    liveCameraCard
+                        .padding(.horizontal, 14)
+                        .padding(.top, 8)
+                        .padding(.bottom, 4)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
+
                 ScrollViewReader { proxy in
                     ScrollView {
                         VStack(spacing: 14) {
-                            if vm.voiceChatHistory.isEmpty {
-                                emptyStateHeader
+                            if vm.voiceChatHistory.isEmpty && liveVoice.liveUserTranscript.isEmpty && liveVoice.liveModelTranscript.isEmpty {
+                                if useLiveMode {
+                                    liveEmptyStateHeader
+                                } else {
+                                    emptyStateHeader
+                                }
                             } else {
+                                if useLiveMode && (liveVoice.isConnected || liveVoice.isConnecting) {
+                                    liveStatusOrbStrip
+                                }
+
                                 ForEach(vm.voiceChatHistory) { turn in
                                     HStack {
                                         if turn.role == .user { Spacer(minLength: 40) }
@@ -521,7 +595,7 @@ private struct VoiceGeminiSheetContent: View {
                                                 .foregroundStyle(turn.role == .user ? Color.white : Color.primary)
                                                 .lineSpacing(3)
                                                 .textSelection(.enabled)
-                                            if turn.role == .model {
+                                            if turn.role == .model && !liveVoice.isConnected {
                                                 Button {
                                                     voice.speak(turn.text)
                                                 } label: {
@@ -542,9 +616,52 @@ private struct VoiceGeminiSheetContent: View {
                                         if turn.role == .model { Spacer(minLength: 40) }
                                     }
                                 }
+
+                                // Real-time streaming transcripts during Gemini Live call
+                                if useLiveMode && !liveVoice.liveUserTranscript.isEmpty {
+                                    HStack {
+                                        Spacer(minLength: 40)
+                                        Text(liveVoice.liveUserTranscript)
+                                            .font(.subheadline)
+                                            .foregroundStyle(.white.opacity(0.92))
+                                            .lineSpacing(3)
+                                            .padding(.horizontal, 14)
+                                            .padding(.vertical, 10)
+                                            .background(
+                                                Color.accentColor.opacity(0.72),
+                                                in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                            )
+                                    }
+                                }
+
+                                if useLiveMode && !liveVoice.liveModelTranscript.isEmpty {
+                                    HStack {
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            HStack(spacing: 5) {
+                                                Circle()
+                                                    .fill(Color.green)
+                                                    .frame(width: 6, height: 6)
+                                                Text("Gemini 即時回覆中...")
+                                                    .font(.caption2.weight(.semibold))
+                                                    .foregroundStyle(.secondary)
+                                            }
+                                            Text(liveVoice.liveModelTranscript)
+                                                .font(.subheadline)
+                                                .foregroundStyle(.primary)
+                                                .lineSpacing(3)
+                                        }
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, 10)
+                                        .background(
+                                            Color(.secondarySystemGroupedBackground),
+                                            in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                        )
+                                        Spacer(minLength: 40)
+                                    }
+                                }
                             }
 
-                            if vm.isVoiceAsking {
+                            if !useLiveMode && vm.isVoiceAsking {
                                 HStack(spacing: 8) {
                                     ProgressView()
                                         .controlSize(.small)
@@ -555,13 +672,26 @@ private struct VoiceGeminiSheetContent: View {
                                 .padding(.vertical, 6)
                             }
 
-                            if let err = vm.lastErrorMessage {
-                                Text(err)
-                                    .font(.caption)
-                                    .foregroundStyle(.red)
-                                    .padding(10)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+                            if let err = activeErrorMessage {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    Text(err)
+                                        .font(.caption)
+                                        .foregroundStyle(.red)
+                                    if useLiveMode {
+                                        Button {
+                                            liveVoice.lastErrorMessage = nil
+                                            useLiveMode = false
+                                        } label: {
+                                            Label("改用「傳統問答」模式", systemImage: "arrow.triangle.2.circlepath")
+                                                .font(.caption.weight(.semibold))
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.small)
+                                    }
+                                }
+                                .padding(12)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
                             }
 
                             Color.clear
@@ -575,9 +705,19 @@ private struct VoiceGeminiSheetContent: View {
                             proxy.scrollTo("voice-bottom", anchor: .bottom)
                         }
                     }
+                    .onChange(of: liveVoice.liveModelTranscript) { _, _ in
+                        proxy.scrollTo("voice-bottom", anchor: .bottom)
+                    }
+                    .onChange(of: liveVoice.liveUserTranscript) { _, _ in
+                        proxy.scrollTo("voice-bottom", anchor: .bottom)
+                    }
                 }
 
-                voiceControlDeck
+                if useLiveMode {
+                    liveControlDeck
+                } else {
+                    voiceControlDeck
+                }
             }
             .background(Color(.systemGroupedBackground))
             .navigationTitle("語音聊")
@@ -585,11 +725,33 @@ private struct VoiceGeminiSheetContent: View {
             .onAppear {
                 wireVoiceCallbacks()
             }
+            .onChange(of: useLiveMode) { _, isLive in
+                if isLive {
+                    continuousPocketMode = false
+                    voice.onAutoCommitTranscript = nil
+                    voice.onFinishSpeaking = nil
+                    voice.resetAudioRoute()
+                } else {
+                    turnOffLiveCamera()
+                    vm.stopGeminiLiveVoice()
+                    wireVoiceCallbacks()
+                }
+            }
+            .onChange(of: liveVoice.isConnected) { _, connected in
+                if !connected && isLiveCameraOn {
+                    // Keep preview visible if user turned it on pre-call, or stop frame handler cleanly
+                    phoneCamera.setLiveFrameHandler(nil)
+                } else if connected && isLiveCameraOn {
+                    attachLiveCameraVideoFeed()
+                }
+            }
             .onDisappear {
                 continuousPocketMode = false
                 voice.onAutoCommitTranscript = nil
                 voice.onFinishSpeaking = nil
                 voice.resetAudioRoute()
+                turnOffLiveCamera()
+                vm.stopGeminiLiveVoice()
             }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -599,15 +761,401 @@ private struct VoiceGeminiSheetContent: View {
                         }
                     }
                 }
+                ToolbarItem(placement: .principal) {
+                    AudioOutputRouteButton(monitor: routeMonitor, maxNameWidth: 110)
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("完成") {
                         continuousPocketMode = false
                         voice.resetAudioRoute()
+                        turnOffLiveCamera()
+                        vm.stopGeminiLiveVoice()
                         dismiss()
                     }
                 }
             }
         }
+    }
+
+    private func toggleLiveCamera() {
+        withAnimation(.spring(duration: 0.24)) {
+            isLiveCameraOn.toggle()
+        }
+        if isLiveCameraOn {
+            phoneCamera.start()
+            if liveVoice.isConnected {
+                attachLiveCameraVideoFeed()
+            }
+        } else {
+            phoneCamera.stop()
+        }
+    }
+
+    private func turnOffLiveCamera() {
+        isLiveCameraOn = false
+        phoneCamera.stop()
+    }
+
+    private func attachLiveCameraVideoFeed() {
+        let engine = liveVoice
+        phoneCamera.setLiveFrameHandler { jpeg in
+            Task { @MainActor in
+                engine.sendVideoFrameJPEG(jpeg)
+            }
+        }
+    }
+
+    private var liveCameraCard: some View {
+        ZStack {
+            PhoneCameraPreviewLayerView(session: phoneCamera.session, fillScreen: true)
+                .frame(height: 215)
+                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+
+            VStack {
+                HStack(spacing: 8) {
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(liveVoice.isConnected ? Color.red : Color.orange)
+                            .frame(width: 7, height: 7)
+                        Text(liveVoice.isConnected ? "LIVE 視訊中・1 FPS" : "鏡頭已預覽（連線後自動傳送畫面）")
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(.white)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Color.black.opacity(0.60), in: Capsule())
+
+                    Spacer()
+
+                    Button {
+                        phoneCamera.flipCamera()
+                    } label: {
+                        Image(systemName: "camera.rotate.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 36, height: 36)
+                            .background(Color.black.opacity(0.58), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        toggleLiveCamera()
+                    } label: {
+                        Image(systemName: "video.slash.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 36, height: 36)
+                            .background(Color.red.opacity(0.75), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(10)
+                Spacer()
+            }
+
+            if let camErr = phoneCamera.errorMessage {
+                Text(camErr)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(10)
+                    .background(Color.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 12))
+                    .padding(12)
+            }
+        }
+        .frame(height: 215)
+        .shadow(color: Color.black.opacity(0.14), radius: 10, x: 0, y: 4)
+    }
+
+    private var activeErrorMessage: String? {
+        useLiveMode ? (liveVoice.lastErrorMessage ?? vm.lastErrorMessage) : vm.lastErrorMessage
+    }
+
+    private var modeSwitchStrip: some View {
+        Picker("語音模式", selection: $useLiveMode) {
+            Text("⚡ 即時通話 (Live)").tag(true)
+            Text("💬 傳統問答").tag(false)
+        }
+        .pickerStyle(.segmented)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .background(Color(.secondarySystemGroupedBackground).opacity(0.6))
+    }
+
+    private var liveEmptyStateHeader: some View {
+        VStack(spacing: 16) {
+            liveOrbView(diameter: isLiveCameraOn ? 72 : 108)
+                .padding(.top, isLiveCameraOn ? 8 : 20)
+
+            Text(liveVoice.isConnected ? "正在與 Gemini 即時通話" : "Gemini Live 即時語音／視訊對話")
+                .font(.headline)
+
+            Text("免費方案可用 \(GeminiLiveVoiceEngine.defaultModel)。免按按鈕、隨時插話打斷，點下方「📷 鏡頭」還可邊拍邊聊。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 20)
+                .lineSpacing(3)
+
+            if !liveVoice.isConnected && !liveVoice.isConnecting {
+                HStack(spacing: 8) {
+                    Label("自然語音", systemImage: "waveform")
+                    Text("·")
+                    Label("即時看畫面", systemImage: "video")
+                    Text("·")
+                    Label("Google 搜尋", systemImage: "globe")
+                }
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+                .background(Color(.secondarySystemGroupedBackground), in: Capsule())
+            }
+        }
+    }
+
+    private var liveStatusOrbStrip: some View {
+        HStack(spacing: 12) {
+            liveOrbView(diameter: 44)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(liveVoice.isModelSpeaking ? "Gemini 回覆中（開口即可打斷）" : (liveVoice.isMicMuted ? "麥克風已靜音" : "聆聽中・直接說話即可"))
+                    .font(.subheadline.weight(.semibold))
+                Text("模型 \(GeminiLiveVoiceEngine.defaultModel) · 聲音 \(liveVoice.selectedVoice.shortName)\(isLiveCameraOn ? " · 視訊中" : "")")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+        }
+        .padding(12)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private func liveOrbView(diameter: CGFloat) -> some View {
+        let pulseScale: CGFloat = {
+            if liveVoice.isModelSpeaking { return 1.16 }
+            if liveVoice.isConnected && !liveVoice.isMicMuted {
+                return 1.0 + CGFloat(min(0.28, liveVoice.micLevel * 0.35))
+            }
+            return 1.0
+        }()
+        let orbColors: [Color] = {
+            if liveVoice.isConnecting { return [.orange, .yellow] }
+            if liveVoice.isModelSpeaking { return [.teal, .blue] }
+            if liveVoice.isConnected { return [.indigo, .cyan] }
+            return [.indigo.opacity(0.65), .purple.opacity(0.55)]
+        }()
+
+        return ZStack {
+            Circle()
+                .fill(
+                    RadialGradient(
+                        colors: [orbColors[0].opacity(0.28), orbColors[1].opacity(0.05)],
+                        center: .center,
+                        startRadius: diameter * 0.2,
+                        endRadius: diameter * 0.72
+                    )
+                )
+                .frame(width: diameter * 1.25, height: diameter * 1.25)
+                .scaleEffect(pulseScale)
+                .animation(.easeOut(duration: 0.14), value: pulseScale)
+
+            Circle()
+                .fill(LinearGradient(colors: orbColors, startPoint: .topLeading, endPoint: .bottomTrailing))
+                .frame(width: diameter * 0.78, height: diameter * 0.78)
+                .shadow(color: orbColors[0].opacity(0.35), radius: 10, x: 0, y: 4)
+
+            if liveVoice.isConnecting {
+                ProgressView()
+                    .tint(.white)
+            } else {
+                Image(systemName: liveVoice.isModelSpeaking ? "speaker.wave.3.fill" : (liveVoice.isMicMuted ? "mic.slash.fill" : "waveform"))
+                    .font(.system(size: diameter * 0.30, weight: .semibold))
+                    .foregroundStyle(.white)
+            }
+        }
+    }
+
+    private var liveControlDeck: some View {
+        VStack(spacing: 10) {
+            // Row 1: Full-width status line (never truncates under Large Dynamic Type)
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(liveVoice.isConnecting ? Color.orange : (liveVoice.isConnected ? Color.green : Color.gray.opacity(0.5)))
+                    .frame(width: 8, height: 8)
+                Text(liveVoice.statusText)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 10)
+
+            // Row 2: 3 spacious single-line option pills (Camera, Search, Voice)
+            HStack(spacing: 8) {
+                Button {
+                    toggleLiveCamera()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: isLiveCameraOn ? "video.fill" : "video")
+                            .font(.caption2.weight(.semibold))
+                        Text("鏡頭")
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .foregroundStyle(isLiveCameraOn ? Color.white : Color.primary)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 6)
+                    .background(
+                        isLiveCameraOn ? Color.green : Color(.tertiarySystemFill),
+                        in: Capsule()
+                    )
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    liveVoice.liveGoogleSearchEnabled.toggle()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: liveVoice.liveGoogleSearchEnabled ? "globe.asia.australia.fill" : "globe")
+                            .font(.caption2.weight(.semibold))
+                        Text("搜尋")
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .foregroundStyle(
+                        liveVoice.liveGoogleSearchEnabled
+                            ? (liveVoice.isConnected ? Color.secondary : Color.blue)
+                            : Color.secondary
+                    )
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 6)
+                    .background(
+                        liveVoice.liveGoogleSearchEnabled ? Color.blue.opacity(0.14) : Color(.tertiarySystemFill),
+                        in: Capsule()
+                    )
+                }
+                .buttonStyle(.plain)
+                .disabled(liveVoice.isConnected || liveVoice.isConnecting)
+
+                Menu {
+                    ForEach(GeminiLiveVoicePreset.allCases) { preset in
+                        Button {
+                            liveVoice.selectedVoice = preset
+                        } label: {
+                            if liveVoice.selectedVoice == preset {
+                                Label(preset.displayName, systemImage: "checkmark")
+                            } else {
+                                Text(preset.displayName)
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "person.wave.2")
+                            .font(.caption2.weight(.semibold))
+                        Text(liveVoice.selectedVoice.shortName)
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 9, weight: .bold))
+                    }
+                    .foregroundStyle(liveVoice.isConnected ? Color.secondary : Color.accentColor)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 6)
+                    .background(Color(.tertiarySystemFill), in: Capsule())
+                }
+                .disabled(liveVoice.isConnected || liveVoice.isConnecting)
+
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 16)
+
+            HStack(spacing: 28) {
+                Button {
+                    liveVoice.toggleMute()
+                } label: {
+                    Image(systemName: liveVoice.isMicMuted ? "mic.slash.fill" : "mic.fill")
+                        .font(.system(size: 21, weight: .semibold))
+                        .foregroundStyle(liveVoice.isMicMuted ? Color.red : (liveVoice.isConnected ? Color.primary : Color.secondary))
+                        .frame(width: 56, height: 56)
+                        .background(Color(.secondarySystemGroupedBackground), in: Circle())
+                        .shadow(color: Color.black.opacity(0.08), radius: 6, x: 0, y: 2)
+                }
+                .buttonStyle(.plain)
+                .disabled(!liveVoice.isConnected)
+                .opacity(liveVoice.isConnected ? 1 : 0.45)
+
+                Button {
+                    Task { await vm.toggleGeminiLiveVoice() }
+                } label: {
+                    ZStack {
+                        Circle()
+                            .fill(
+                                liveVoice.isConnected
+                                    ? Color.red
+                                    : (liveVoice.isConnecting ? Color.orange : Color.indigo)
+                            )
+                            .frame(width: 74, height: 74)
+                            .shadow(
+                                color: (liveVoice.isConnected ? Color.red : Color.indigo).opacity(0.35),
+                                radius: 10,
+                                x: 0,
+                                y: 4
+                            )
+                        if liveVoice.isConnecting {
+                            ProgressView()
+                                .tint(.white)
+                                .scaleEffect(1.2)
+                        } else {
+                            Image(systemName: liveVoice.isConnected ? "phone.down.fill" : "waveform")
+                                .font(.system(size: 28, weight: .bold))
+                                .foregroundStyle(.white)
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    liveVoice.interruptModelPlayback()
+                } label: {
+                    Image(systemName: "hand.raised.fill")
+                        .font(.system(size: 21, weight: .semibold))
+                        .foregroundStyle(liveVoice.isModelSpeaking ? Color.orange : Color.secondary)
+                        .frame(width: 56, height: 56)
+                        .background(Color(.secondarySystemGroupedBackground), in: Circle())
+                        .shadow(color: Color.black.opacity(0.08), radius: 6, x: 0, y: 2)
+                }
+                .buttonStyle(.plain)
+                .disabled(!liveVoice.isModelSpeaking)
+                .opacity(liveVoice.isModelSpeaking ? 1 : 0.45)
+            }
+
+            if liveVoice.isConnected {
+                HStack(spacing: 8) {
+                    TextField("通話中也可以打字插話...", text: $inputText)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 9)
+                        .background(Color(.tertiarySystemGroupedBackground), in: Capsule())
+                        .submitLabel(.send)
+                        .onSubmit { sendLiveText() }
+
+                    Button {
+                        sendLiveText()
+                    } label: {
+                        Image(systemName: "arrow.up.circle.fill")
+                            .font(.system(size: 30))
+                    }
+                    .disabled(inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                .padding(.horizontal, 16)
+            }
+        }
+        .padding(.bottom, 14)
+        .background(.ultraThinMaterial)
     }
 
     private var emptyStateHeader: some View {
@@ -625,7 +1173,7 @@ private struct VoiceGeminiSheetContent: View {
             Text("免拍照，直接用語音問 Gemini")
                 .font(.headline)
 
-            Text("開啟「口袋連聊」後，說完停頓 2 秒會自動送出並透過眼鏡耳機回覆。")
+            Text("開啟「口袋連聊」後，說完停頓 2 秒會自動送出並從耳機回覆（上方可切換 AirPods／眼鏡）。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -797,6 +1345,13 @@ private struct VoiceGeminiSheetContent: View {
         inputText = ""
         Task { await vm.askGeminiVoiceOnly(q) }
     }
+
+    private func sendLiveText() {
+        let q = inputText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return }
+        inputText = ""
+        liveVoice.sendText(q)
+    }
 }
 
 // MARK: - 3. Native iPhone Camera Capture Sheet
@@ -842,20 +1397,219 @@ struct QuickCameraPicker: UIViewControllerRepresentable {
     }
 }
 
+// MARK: - Audio Output Route (AirPods / BW1300 glasses / iPhone) Picker
+
+/// Observes the current iOS audio output route so the UI can show "AirPods Pro" / "BW1300" / "iPhone 喇叭".
+@MainActor
+final class AudioOutputRouteMonitor: ObservableObject {
+    @Published private(set) var outputName: String = "iPhone"
+    @Published private(set) var symbol: String = "iphone"
+    @Published private(set) var isAirPods = false
+    @Published private(set) var isBuiltInSpeaker = false
+
+    private var observer: NSObjectProtocol?
+
+    init() {
+        refresh()
+        observer = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.refresh() }
+        }
+    }
+
+    deinit {
+        if let observer {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
+
+    func refresh() {
+        guard let port = AVAudioSession.sharedInstance().currentRoute.outputs.first else {
+            outputName = "iPhone"
+            symbol = "iphone"
+            isAirPods = false
+            isBuiltInSpeaker = true
+            return
+        }
+        let name = port.portName
+        let lower = name.lowercased()
+        switch port.portType {
+        case .bluetoothA2DP, .bluetoothHFP, .bluetoothLE:
+            isBuiltInSpeaker = false
+            if lower.contains("airpods") {
+                outputName = name
+                symbol = lower.contains("max") ? "airpodsmax" : (lower.contains("pro") ? "airpodspro" : "airpods")
+                isAirPods = true
+            } else if lower.contains("bw") || lower.contains("glass") || name.contains("眼鏡") {
+                outputName = name
+                symbol = "sunglasses.fill"
+                isAirPods = false
+            } else {
+                outputName = name
+                symbol = "headphones"
+                isAirPods = false
+            }
+        case .builtInSpeaker:
+            outputName = "iPhone 喇叭"
+            symbol = "speaker.wave.2.fill"
+            isAirPods = false
+            isBuiltInSpeaker = true
+        case .builtInReceiver:
+            outputName = "iPhone 聽筒"
+            symbol = "iphone"
+            isAirPods = false
+            isBuiltInSpeaker = true
+        case .headphones, .usbAudio:
+            outputName = name
+            symbol = "headphones"
+            isAirPods = false
+            isBuiltInSpeaker = false
+        case .airPlay:
+            outputName = name
+            symbol = "airplayaudio"
+            isAirPods = false
+            isBuiltInSpeaker = false
+        default:
+            outputName = name
+            symbol = "speaker.wave.2.fill"
+            isAirPods = false
+            isBuiltInSpeaker = false
+        }
+    }
+}
+
+/// Hidden system `AVRoutePickerView`; bumping `trigger` programmatically opens the iOS output chooser sheet.
+private struct AudioRoutePickerHost: UIViewRepresentable {
+    let trigger: Int
+
+    final class Coordinator {
+        var lastTrigger = 0
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let picker = AVRoutePickerView(frame: CGRect(x: 0, y: 0, width: 30, height: 30))
+        picker.prioritizesVideoDevices = false
+        picker.tintColor = .clear
+        picker.activeTintColor = .clear
+        picker.backgroundColor = .clear
+        picker.isUserInteractionEnabled = false
+        return picker
+    }
+
+    func updateUIView(_ picker: AVRoutePickerView, context: Context) {
+        guard trigger != context.coordinator.lastTrigger else { return }
+        context.coordinator.lastTrigger = trigger
+        DispatchQueue.main.async {
+            Self.findButton(in: picker)?.sendActions(for: .touchUpInside)
+        }
+    }
+
+    private static func findButton(in view: UIView) -> UIButton? {
+        for sub in view.subviews {
+            if let button = sub as? UIButton { return button }
+            if let nested = findButton(in: sub) { return nested }
+        }
+        return nil
+    }
+}
+
+/// Tappable capsule "🎧 AirPods Pro ▾" that opens the iOS audio output chooser (AirPods / glasses / iPhone).
+struct AudioOutputRouteButton: View {
+    @ObservedObject var monitor: AudioOutputRouteMonitor
+    var tint: Color = .accentColor
+    var background: Color = Color(.secondarySystemFill)
+    var maxNameWidth: CGFloat = 120
+
+    @State private var pickerTrigger = 0
+
+    var body: some View {
+        Button {
+            monitor.refresh()
+            pickerTrigger += 1
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: monitor.symbol)
+                    .font(.system(size: 14, weight: .semibold))
+                Text(monitor.outputName)
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(maxWidth: maxNameWidth)
+                    .layoutPriority(1)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 9, weight: .bold))
+                    .opacity(0.7)
+            }
+            .foregroundStyle(tint)
+            .padding(.horizontal, 11)
+            .frame(minHeight: 36)
+            .background(background, in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .background(
+            AudioRoutePickerHost(trigger: pickerTrigger)
+                .frame(width: 1, height: 1)
+                .allowsHitTesting(false)
+        )
+        .accessibilityLabel("聲音輸出：\(monitor.outputName)，點兩下切換")
+        .onAppear { monitor.refresh() }
+    }
+}
+
 // MARK: - 4. Split-Screen Simultaneous Interpretation View (Light Default + 1-Tap Cinema Dark Mode)
 
 struct SimultaneousInterpreterSheetView: View {
     @EnvironmentObject private var vm: BridgeViewModel
 
     var body: some View {
-        SimultaneousInterpreterContent(vm: vm, interpreter: vm.interpreter)
+        SimultaneousInterpreterContent(
+            vm: vm,
+            interpreter: vm.interpreter,
+            liveTranslate: vm.liveTranslate
+        )
     }
 }
 
 private struct SimultaneousInterpreterContent: View {
     @ObservedObject var vm: BridgeViewModel
     @ObservedObject var interpreter: LiveInterpreterEngine
+    @ObservedObject var liveTranslate: GeminiLiveTranslateEngine
     @AppStorage("bw1300.ios.interpreterDarkMode") private var darkMode = false
+    @StateObject private var routeMonitor = AudioOutputRouteMonitor()
+
+    private var isLiveMode: Bool {
+        vm.interpreterEngineMode == .geminiLiveTranslate
+    }
+
+    private var isRunning: Bool {
+        isLiveMode ? liveTranslate.isRunning : interpreter.isRunning
+    }
+
+    private var isStarting: Bool {
+        isLiveMode ? liveTranslate.isConnecting : interpreter.isStarting
+    }
+
+    private var isSpeaking: Bool {
+        isLiveMode ? liveTranslate.isModelSpeaking : interpreter.isSpeaking
+    }
+
+    private var activeStatusText: String {
+        isLiveMode ? liveTranslate.statusText : interpreter.statusText
+    }
+
+    private var activeLiveInput: String {
+        isLiveMode ? liveTranslate.liveInputTranscript : interpreter.livePartialText
+    }
+
+    private var activeLiveOutput: String {
+        isLiveMode ? liveTranslate.liveOutputTranscript : ""
+    }
 
     private var topBackground: Color {
         darkMode ? Color(red: 0.075, green: 0.08, blue: 0.095) : Color(.systemBackground)
@@ -895,7 +1649,10 @@ private struct SimultaneousInterpreterContent: View {
     var body: some View {
         VStack(spacing: 0) {
             topHeaderBar
-            quickPresetStrip
+            audioControlStrip
+            if !isLiveMode {
+                quickPresetStrip
+            }
 
             sourcePane
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -915,14 +1672,41 @@ private struct SimultaneousInterpreterContent: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(topBackground.ignoresSafeArea())
         .preferredColorScheme(darkMode ? .dark : .light)
-        .onChange(of: interpreter.isRunning) { _, running in
+        .onAppear {
+            routeMonitor.refresh()
+            syncHeadsetModeFromRoute(restartIfChanged: false)
+        }
+        .onChange(of: isRunning) { _, running in
             UIApplication.shared.isIdleTimerDisabled = running
+        }
+        .onChange(of: routeMonitor.outputName) { _, _ in
+            syncHeadsetModeFromRoute(restartIfChanged: true)
+            vm.restartInterpreterAfterOutputRouteChange()
         }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
+            liveTranslate.stop(deactivateAudioSession: true, userInitiated: true)
             interpreter.stop(deactivateAudioSession: true)
+        }
+    }
+
+    private func syncHeadsetModeFromRoute(restartIfChanged: Bool) {
+        let inferred: InterpreterHeadsetMode
+        if routeMonitor.isBuiltInSpeaker {
+            inferred = .speaker
+        } else if routeMonitor.isAirPods {
+            inferred = .airPods
+        } else {
+            inferred = .glasses
+        }
+        guard inferred != vm.interpreterHeadsetMode else { return }
+        if restartIfChanged {
+            vm.setInterpreterHeadsetMode(inferred)
+        } else {
+            vm.interpreterHeadsetMode = inferred
         }
     }
 
@@ -932,85 +1716,131 @@ private struct SimultaneousInterpreterContent: View {
                 vm.closeInterpreter()
             } label: {
                 Image(systemName: "chevron.left")
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(primaryInk)
                     .frame(width: 34, height: 34)
                     .background(chipBackground, in: Circle())
             }
             .buttonStyle(.plain)
 
-            Spacer(minLength: 2)
+            Spacer(minLength: 4)
 
-            HStack(spacing: 6) {
-                Menu {
-                    ForEach(InterpreterLanguage.allCases) { lang in
-                        Button {
-                            vm.setInterpreterSource(lang)
-                        } label: {
-                            if vm.interpreterSource == lang {
-                                Label(lang.displayName, systemImage: "checkmark")
-                            } else {
-                                Text(lang.displayName)
-                            }
-                        }
-                    }
-                } label: {
+            if isLiveMode {
+                HStack(spacing: 6) {
                     HStack(spacing: 4) {
-                        Text(vm.interpreterSource.displayName)
+                        Image(systemName: "waveform")
+                            .font(.caption2.bold())
+                            .foregroundStyle(accentColor)
+                        Text("自動")
                             .font(.subheadline.weight(.semibold))
                             .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                        Image(systemName: "chevron.down")
-                            .font(.caption2.bold())
-                            .foregroundStyle(secondaryInk)
                     }
                     .foregroundStyle(primaryInk)
                     .padding(.horizontal, 11)
-                    .padding(.vertical, 7)
+                    .padding(.vertical, 6)
                     .background(chipBackground, in: Capsule())
-                }
 
-                Button {
-                    vm.swapInterpreterLanguages()
-                } label: {
-                    Image(systemName: "arrow.left.arrow.right")
-                        .font(.footnote.weight(.bold))
+                    Image(systemName: "arrow.right")
+                        .font(.caption2.weight(.bold))
                         .foregroundStyle(accentColor)
-                        .frame(width: 32, height: 32)
-                        .background(accentColor.opacity(0.14), in: Circle())
-                }
-                .buttonStyle(.plain)
 
-                Menu {
-                    ForEach(InterpreterLanguage.allCases) { lang in
-                        Button {
-                            vm.setInterpreterTarget(lang)
-                        } label: {
-                            if vm.interpreterTarget == lang {
-                                Label(lang.displayName, systemImage: "checkmark")
-                            } else {
-                                Text(lang.displayName)
+                    Menu {
+                        ForEach(InterpreterLanguage.allCases) { lang in
+                            Button {
+                                vm.setInterpreterTarget(lang)
+                            } label: {
+                                if vm.interpreterTarget == lang {
+                                    Label(lang.displayName, systemImage: "checkmark")
+                                } else {
+                                    Text(lang.displayName)
+                                }
                             }
                         }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(vm.interpreterTarget.shortName)
+                                .font(.subheadline.weight(.semibold))
+                                .lineLimit(1)
+                            Image(systemName: "chevron.down")
+                                .font(.caption2.bold())
+                                .foregroundStyle(secondaryInk)
+                        }
+                        .foregroundStyle(primaryInk)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 6)
+                        .background(chipBackground, in: Capsule())
                     }
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(vm.interpreterTarget.displayName)
-                            .font(.subheadline.weight(.semibold))
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                        Image(systemName: "chevron.down")
-                            .font(.caption2.bold())
-                            .foregroundStyle(secondaryInk)
+                }
+            } else {
+                HStack(spacing: 5) {
+                    Menu {
+                        ForEach(InterpreterLanguage.allCases) { lang in
+                            Button {
+                                vm.setInterpreterSource(lang)
+                            } label: {
+                                if vm.interpreterSource == lang {
+                                    Label(lang.displayName, systemImage: "checkmark")
+                                } else {
+                                    Text(lang.displayName)
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text(vm.interpreterSource.shortName)
+                                .font(.subheadline.weight(.semibold))
+                                .lineLimit(1)
+                            Image(systemName: "chevron.down")
+                                .font(.caption2.bold())
+                                .foregroundStyle(secondaryInk)
+                        }
+                        .foregroundStyle(primaryInk)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(chipBackground, in: Capsule())
                     }
-                    .foregroundStyle(primaryInk)
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 7)
-                    .background(chipBackground, in: Capsule())
+
+                    Button {
+                        vm.swapInterpreterLanguages()
+                    } label: {
+                        Image(systemName: "arrow.left.arrow.right")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(accentColor)
+                            .frame(width: 30, height: 30)
+                            .background(accentColor.opacity(0.14), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+
+                    Menu {
+                        ForEach(InterpreterLanguage.allCases) { lang in
+                            Button {
+                                vm.setInterpreterTarget(lang)
+                            } label: {
+                                if vm.interpreterTarget == lang {
+                                    Label(lang.displayName, systemImage: "checkmark")
+                                } else {
+                                    Text(lang.displayName)
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text(vm.interpreterTarget.shortName)
+                                .font(.subheadline.weight(.semibold))
+                                .lineLimit(1)
+                            Image(systemName: "chevron.down")
+                                .font(.caption2.bold())
+                                .foregroundStyle(secondaryInk)
+                        }
+                        .foregroundStyle(primaryInk)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(chipBackground, in: Capsule())
+                    }
                 }
             }
 
-            Spacer(minLength: 2)
+            Spacer(minLength: 4)
 
             Button {
                 withAnimation(.easeInOut(duration: 0.2)) {
@@ -1026,31 +1856,47 @@ private struct SimultaneousInterpreterContent: View {
             .buttonStyle(.plain)
 
             Menu {
-                Menu {
-                    ForEach(InterpreterSpeechRate.allCases) { rate in
+                Section("翻譯引擎") {
+                    ForEach(InterpreterEngineMode.allCases) { mode in
                         Button {
-                            vm.interpreterSpeechRate = rate
+                            vm.setInterpreterEngineMode(mode)
                         } label: {
-                            if vm.interpreterSpeechRate == rate {
-                                Label("語速：\(rate.label)", systemImage: "checkmark")
+                            if vm.interpreterEngineMode == mode {
+                                Label(mode.label, systemImage: "checkmark")
                             } else {
-                                Text(rate.label)
+                                Text(mode.label)
                             }
                         }
                     }
-                } label: {
-                    Label("耳機語速（\(vm.interpreterSpeechRate.label)）", systemImage: "speedometer")
                 }
 
-                Button {
-                    vm.toggleInterpreterMicMode()
-                } label: {
-                    Label(
-                        interpreter.usePhoneMicWithGlassesA2DP
-                            ? "改用眼鏡麥克風收音"
-                            : "改用手機收音＋眼鏡耳機聽（推薦）",
-                        systemImage: interpreter.usePhoneMicWithGlassesA2DP ? "eyeglasses" : "iphone.gen3"
-                    )
+                if !isLiveMode {
+                    Menu {
+                        ForEach(InterpreterSpeechRate.allCases) { rate in
+                            Button {
+                                vm.interpreterSpeechRate = rate
+                            } label: {
+                                if vm.interpreterSpeechRate == rate {
+                                    Label("語速：\(rate.label)", systemImage: "checkmark")
+                                } else {
+                                    Text(rate.label)
+                                }
+                            }
+                        }
+                    } label: {
+                        Label("耳機語速（\(vm.interpreterSpeechRate.label)）", systemImage: "speedometer")
+                    }
+
+                    Button {
+                        vm.toggleInterpreterMicMode()
+                    } label: {
+                        Label(
+                            interpreter.usePhoneMicWithGlassesA2DP
+                                ? "改用藍牙麥克風收音"
+                                : "改用手機遠距收音＋耳機聽（推薦）",
+                            systemImage: interpreter.usePhoneMicWithGlassesA2DP ? "mic" : "iphone.gen3"
+                        )
+                    }
                 }
 
                 Divider()
@@ -1083,8 +1929,58 @@ private struct SimultaneousInterpreterContent: View {
                     .background(chipBackground, in: Circle())
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.top, 10)
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .padding(.bottom, 8)
+        .background(topBackground)
+    }
+
+    /// Clean, non-redundant single-row bar: Playback Output Picker (AirPods / Glasses / iPhone) + Single Voice Picker.
+    private var audioControlStrip: some View {
+        HStack(spacing: 10) {
+            AudioOutputRouteButton(
+                monitor: routeMonitor,
+                tint: accentColor,
+                background: chipBackground,
+                maxNameWidth: 150
+            )
+
+            Spacer(minLength: 6)
+
+            if isLiveMode {
+                Menu {
+                    ForEach(InterpreterVoiceStyle.allCases) { style in
+                        Button {
+                            vm.setInterpreterVoiceStyle(style)
+                        } label: {
+                            if vm.interpreterVoiceStyle == style {
+                                Label(style.label, systemImage: "checkmark")
+                            } else {
+                                Text(style.label)
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "person.wave.2.fill")
+                            .font(.system(size: 12, weight: .semibold))
+                        Text(vm.interpreterVoiceStyle.shortLabel)
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 9, weight: .bold))
+                            .opacity(0.7)
+                    }
+                    .foregroundStyle(accentColor)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 36)
+                    .background(accentColor.opacity(0.14), in: Capsule())
+                }
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 16)
         .padding(.bottom, 8)
         .background(topBackground)
     }
@@ -1100,8 +1996,9 @@ private struct SimultaneousInterpreterContent: View {
                         Text(preset.label)
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(isSelected ? Color.white : secondaryInk)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
+                            .lineLimit(1)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 5)
                             .background(
                                 isSelected ? accentColor : chipBackground,
                                 in: Capsule()
@@ -1109,10 +2006,28 @@ private struct SimultaneousInterpreterContent: View {
                     }
                     .buttonStyle(.plain)
                 }
+
+                Button {
+                    vm.setInterpreterEngineMode(.geminiLiveTranslate)
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "bolt.fill")
+                            .font(.system(size: 10))
+                        Text("切回 Live 直譯")
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(accentColor)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(accentColor.opacity(0.14), in: Capsule())
+                }
+                .buttonStyle(.plain)
             }
             .padding(.horizontal, 16)
-            .padding(.bottom, 10)
+            .padding(.bottom, 8)
         }
+        .frame(maxWidth: .infinity)
         .background(topBackground)
     }
 
@@ -1120,61 +2035,75 @@ private struct SimultaneousInterpreterContent: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 6) {
                 Circle()
-                    .fill(interpreter.isRunning ? Color.green : Color.gray.opacity(0.45))
+                    .fill(isStarting ? Color.orange : (isRunning ? Color.green : Color.gray.opacity(0.45)))
                     .frame(width: 8, height: 8)
-                Text(interpreter.statusText)
-                    .font(.caption2.weight(.medium))
+                Text(activeStatusText)
+                    .font(.caption.weight(.medium))
                     .foregroundStyle(secondaryInk)
                     .lineLimit(1)
-                Spacer()
-                Text(interpreter.usePhoneMicWithGlassesA2DP ? "手機收音" : "眼鏡收音")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(accentColor)
+                    .minimumScaleFactor(0.85)
+                Spacer(minLength: 6)
+                Text(vm.interpreterEngineMode.shortLabel)
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(isLiveMode ? Color.green : accentColor)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
-                    .background(accentColor.opacity(0.14), in: Capsule())
+                    .background((isLiveMode ? Color.green : accentColor).opacity(0.14), in: Capsule())
             }
-            .padding(.horizontal, 18)
+            .padding(.horizontal, 16)
             .padding(.top, 6)
             .padding(.bottom, 8)
 
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
-                        if vm.interpreterSegments.isEmpty && interpreter.livePartialText.isEmpty {
+                        if vm.interpreterSegments.isEmpty && activeLiveInput.isEmpty {
                             VStack(alignment: .leading, spacing: 8) {
-                                Text("原文（\(vm.interpreterSource.displayName)）")
+                                Text(isLiveMode ? "原文（自動偵測英／日／韓等 70+ 語言）" : "原文（\(vm.interpreterSource.displayName)）")
                                     .font(.headline)
                                     .foregroundStyle(secondaryInk)
-                                Text("點下方 ▶ 開始同聲傳譯。預設由手機收音、翻譯直接從 BW1300 眼鏡耳機播放。")
-                                    .font(.subheadline)
-                                    .foregroundStyle(mutedInk)
-                                    .lineSpacing(4)
+                                Text(
+                                    isLiveMode
+                                        ? "免連眼鏡也能用！點下方 ▶ 開始，手機朝向電視或說話者，Gemini Live 會即時直譯並透過上方選定的耳機（預設 AirPods）自然唸出中文。"
+                                        : "點下方 ▶ 開始備援同聲傳譯。預設為手機遠距收音，翻譯從上方選定的耳機播放。"
+                                )
+                                .font(.subheadline)
+                                .foregroundStyle(mutedInk)
+                                .lineSpacing(4)
                             }
                             .padding(.top, 10)
                         } else {
-                            ForEach(vm.interpreterSegments) { seg in
-                                Text(seg.sourceText)
-                                    .font(.system(size: 19, weight: .regular))
-                                    .foregroundStyle(primaryInk)
-                                    .lineSpacing(4)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .textSelection(.enabled)
+                            ForEach(Array(vm.interpreterSegments.enumerated()), id: \.element.id) { idx, seg in
+                                VStack(alignment: .leading, spacing: 8) {
+                                    if idx > 0 {
+                                        Divider().opacity(0.45)
+                                    }
+                                    Text(seg.sourceText)
+                                        .font(.system(size: 16.5, weight: .regular))
+                                        .foregroundStyle(primaryInk.opacity(0.85))
+                                        .lineSpacing(4)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .textSelection(.enabled)
+                                }
                             }
 
-                            if !interpreter.livePartialText.isEmpty {
-                                HStack(alignment: .top, spacing: 6) {
-                                    Image(systemName: "waveform")
-                                        .font(.caption)
-                                        .foregroundStyle(accentColor)
-                                        .padding(.top, 5)
-                                    Text(interpreter.livePartialText)
-                                        .font(.system(size: 19, weight: .regular))
-                                        .italic()
+                            if !activeLiveInput.isEmpty {
+                                HStack(alignment: .top, spacing: 10) {
+                                    RoundedRectangle(cornerRadius: 2)
+                                        .fill(accentColor)
+                                        .frame(width: 3)
+                                    Text(activeLiveInput)
+                                        .font(.system(size: 17, weight: .medium))
                                         .foregroundStyle(accentColor)
                                         .lineSpacing(4)
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                 }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 10)
+                                .background(
+                                    accentColor.opacity(darkMode ? 0.14 : 0.08),
+                                    in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                )
                             }
                         }
 
@@ -1182,7 +2111,7 @@ private struct SimultaneousInterpreterContent: View {
                             .frame(height: 8)
                             .id("source-bottom")
                     }
-                    .padding(.horizontal, 18)
+                    .padding(.horizontal, 16)
                     .padding(.bottom, 12)
                 }
                 .onChange(of: vm.interpreterSegments.count) { _, _ in
@@ -1190,7 +2119,7 @@ private struct SimultaneousInterpreterContent: View {
                         proxy.scrollTo("source-bottom", anchor: .bottom)
                     }
                 }
-                .onChange(of: interpreter.livePartialText) { _, _ in
+                .onChange(of: activeLiveInput) { _, _ in
                     proxy.scrollTo("source-bottom", anchor: .bottom)
                 }
             }
@@ -1203,24 +2132,42 @@ private struct SimultaneousInterpreterContent: View {
                 Text(vm.interpreterTarget.displayName)
                     .font(.caption.weight(.bold))
                     .foregroundStyle(accentColor)
+                    .lineLimit(1)
 
-                Button {
-                    vm.cycleInterpreterSpeechRate()
-                } label: {
-                    HStack(spacing: 3) {
-                        Image(systemName: "speedometer")
-                            .font(.system(size: 10))
-                        Text(vm.interpreterSpeechRate.label)
-                            .font(.system(size: 11, weight: .semibold))
+                if !isLiveMode {
+                    Button {
+                        vm.cycleInterpreterSpeechRate()
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "speedometer")
+                                .font(.system(size: 10))
+                            Text(vm.interpreterSpeechRate.label)
+                                .font(.system(size: 11, weight: .semibold))
+                        }
+                        .foregroundStyle(primaryInk.opacity(0.85))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(chipBackground, in: Capsule())
                     }
-                    .foregroundStyle(primaryInk.opacity(0.85))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(chipBackground, in: Capsule())
+                    .buttonStyle(.plain)
+                } else {
+                    HStack(spacing: 4) {
+                        Image(systemName: vm.interpreterMuted ? "speaker.slash.fill" : routeMonitor.symbol)
+                            .font(.caption2)
+                        Text(
+                            vm.interpreterMuted
+                                ? "已靜音"
+                                : (isSpeaking ? "自然人聲播報中" : "\(routeMonitor.outputName) 待命")
+                        )
+                        .font(.caption2.weight(.medium))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .minimumScaleFactor(0.85)
+                    }
+                    .foregroundStyle(vm.interpreterMuted ? mutedInk : accentColor)
                 }
-                .buttonStyle(.plain)
 
-                Spacer()
+                Spacer(minLength: 6)
 
                 if vm.interpreterSegments.contains(where: { !($0.translatedText?.isEmpty ?? true) }) {
                     Button {
@@ -1237,41 +2184,57 @@ private struct SimultaneousInterpreterContent: View {
                             }
                             Text(vm.isSummarizingInterpreter ? "整理中..." : "AI 重點")
                                 .font(.system(size: 11, weight: .bold))
+                                .lineLimit(1)
                         }
                         .foregroundStyle(.white)
                         .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
+                        .padding(.vertical, 5)
                         .background(accentColor, in: Capsule())
                     }
                     .buttonStyle(.plain)
                     .disabled(vm.isSummarizingInterpreter)
-                } else {
+                } else if !isLiveMode {
                     HStack(spacing: 4) {
                         Image(systemName: vm.interpreterMuted ? "speaker.slash.fill" : "headphones")
                             .font(.caption2)
                         Text(
                             vm.interpreterMuted
                                 ? "已靜音"
-                                : (interpreter.isSpeaking ? "播報中..." : "耳機待命")
+                                : (isSpeaking ? "播報中..." : "耳機待命")
                         )
                         .font(.caption2.weight(.medium))
+                        .lineLimit(1)
                     }
                     .foregroundStyle(vm.interpreterMuted ? mutedInk : accentColor)
                 }
             }
-            .padding(.horizontal, 18)
-            .padding(.top, 12)
+            .padding(.horizontal, 16)
+            .padding(.top, 10)
             .padding(.bottom, 8)
 
             if let err = vm.interpreterError {
-                HStack(alignment: .top, spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.red)
-                        .font(.caption)
-                    Text(err)
-                        .font(.caption)
-                        .foregroundStyle(primaryInk)
-                    Spacer(minLength: 0)
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.red)
+                            .font(.caption)
+                        Text(err)
+                            .font(.caption)
+                            .foregroundStyle(primaryInk)
+                        Spacer(minLength: 0)
+                    }
+                    if vm.suggestLegacyInterpreterFallback && isLiveMode {
+                        Button {
+                            vm.setInterpreterEngineMode(.legacySpeech)
+                            Task { await vm.startInterpreter() }
+                        } label: {
+                            Label("立即改用系統備援模式", systemImage: "arrow.triangle.2.circlepath")
+                                .font(.caption.weight(.bold))
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .tint(accentColor)
+                    }
                 }
                 .padding(10)
                 .background(Color.red.opacity(0.14), in: RoundedRectangle(cornerRadius: 12))
@@ -1344,37 +2307,65 @@ private struct SimultaneousInterpreterContent: View {
                             )
                         }
 
-                        if vm.interpreterSegments.isEmpty {
-                            Text("譯文（\(vm.interpreterTarget.displayName)）會即時顯示在這裡並從耳機播報，點選任一句可單獨重播。")
+                        if vm.interpreterSegments.isEmpty && activeLiveOutput.isEmpty {
+                            Text("譯文（\(vm.interpreterTarget.displayName)）會即時顯示在這裡並直接以自然語音播報；點任一句可單獨重播。")
                                 .font(.subheadline)
                                 .foregroundStyle(mutedInk)
                                 .lineSpacing(4)
                                 .padding(.top, 10)
                         } else {
-                            ForEach(vm.interpreterSegments) { seg in
-                                if seg.isTranslating {
-                                    HStack(spacing: 8) {
-                                        ProgressView()
-                                            .tint(accentColor)
-                                            .controlSize(.small)
-                                        Text("翻譯中...")
-                                            .font(.subheadline)
-                                            .foregroundStyle(accentColor)
+                            ForEach(Array(vm.interpreterSegments.enumerated()), id: \.element.id) { idx, seg in
+                                VStack(alignment: .leading, spacing: 10) {
+                                    if idx > 0 {
+                                        Divider().opacity(0.45)
                                     }
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                } else if let translated = seg.translatedText {
-                                    Button {
-                                        vm.replayInterpreterSegment(seg)
-                                    } label: {
-                                        Text(translated)
-                                            .font(.system(size: 20, weight: .medium))
-                                            .foregroundStyle(primaryInk)
-                                            .lineSpacing(5)
-                                            .multilineTextAlignment(.leading)
-                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                    if seg.isTranslating {
+                                        HStack(spacing: 8) {
+                                            ProgressView()
+                                                .tint(accentColor)
+                                                .controlSize(.small)
+                                            Text("翻譯中...")
+                                                .font(.subheadline)
+                                                .foregroundStyle(accentColor)
+                                        }
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                    } else if let translated = seg.translatedText {
+                                        Button {
+                                            vm.replayInterpreterSegment(seg)
+                                        } label: {
+                                            Text(translated)
+                                                .font(.system(size: 19, weight: .medium))
+                                                .foregroundStyle(primaryInk)
+                                                .lineSpacing(5)
+                                                .multilineTextAlignment(.leading)
+                                                .frame(maxWidth: .infinity, alignment: .leading)
+                                        }
+                                        .buttonStyle(.plain)
                                     }
-                                    .buttonStyle(.plain)
                                 }
+                            }
+
+                            if !activeLiveOutput.isEmpty {
+                                HStack(alignment: .top, spacing: 10) {
+                                    RoundedRectangle(cornerRadius: 2)
+                                        .fill(accentColor)
+                                        .frame(width: 3)
+                                    Text(activeLiveOutput)
+                                        .font(.system(size: 19.5, weight: .semibold))
+                                        .foregroundStyle(darkMode ? accentColor : Color(red: 0.78, green: 0.36, blue: 0.02))
+                                        .lineSpacing(5)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 10)
+                                .background(
+                                    darkMode ? Color.black.opacity(0.28) : Color.white.opacity(0.85),
+                                    in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                        .stroke(accentColor.opacity(0.28), lineWidth: 1)
+                                )
                             }
                         }
 
@@ -1382,7 +2373,7 @@ private struct SimultaneousInterpreterContent: View {
                             .frame(height: 104)
                             .id("target-bottom")
                     }
-                    .padding(.horizontal, 18)
+                    .padding(.horizontal, 16)
                 }
                 .onChange(of: vm.interpreterSegments.count) { _, _ in
                     withAnimation(.easeOut(duration: 0.2)) {
@@ -1393,6 +2384,9 @@ private struct SimultaneousInterpreterContent: View {
                     withAnimation(.easeOut(duration: 0.2)) {
                         proxy.scrollTo("target-bottom", anchor: .bottom)
                     }
+                }
+                .onChange(of: activeLiveOutput) { _, _ in
+                    proxy.scrollTo("target-bottom", anchor: .bottom)
                 }
             }
         }
@@ -1416,17 +2410,33 @@ private struct SimultaneousInterpreterContent: View {
                 Task { await vm.toggleInterpreter() }
             } label: {
                 ZStack {
+                    if isRunning && isLiveMode {
+                        Circle()
+                            .stroke(accentColor.opacity(0.35), lineWidth: 4)
+                            .frame(
+                                width: 78 + CGFloat(min(1, liveTranslate.micLevel)) * 18,
+                                height: 78 + CGFloat(min(1, liveTranslate.micLevel)) * 18
+                            )
+                            .animation(.easeOut(duration: 0.12), value: liveTranslate.micLevel)
+                    }
                     Circle()
-                        .fill(accentColor)
-                        .frame(width: 70, height: 70)
+                        .fill(isStarting ? accentColor.opacity(0.6) : accentColor)
+                        .frame(width: 74, height: 74)
                         .shadow(color: accentColor.opacity(0.35), radius: 10, x: 0, y: 4)
-                    Image(systemName: interpreter.isRunning ? "pause.fill" : "play.fill")
-                        .font(.system(size: 26, weight: .bold))
-                        .foregroundStyle(.white)
-                        .offset(x: interpreter.isRunning ? 0 : 2)
+                    if isStarting {
+                        ProgressView()
+                            .tint(.white)
+                            .scaleEffect(1.2)
+                    } else {
+                        Image(systemName: isRunning ? "pause.fill" : "play.fill")
+                            .font(.system(size: 28, weight: .bold))
+                            .foregroundStyle(.white)
+                            .offset(x: isRunning ? 0 : 2)
+                    }
                 }
             }
             .buttonStyle(.plain)
+            .disabled(isStarting)
 
             Button {
                 vm.saveInterpreterToVoiceHistory()
@@ -1455,7 +2465,7 @@ struct VIVEEPetTabView: View {
     @EnvironmentObject private var vm: BridgeViewModel
 
     var body: some View {
-        VIVEEPetTabContent(vm: vm, voice: vm.voice, ble: vm.ble)
+        VIVEEPetTabContent(vm: vm, voice: vm.voice, ble: vm.ble, explorer: vm.explorer)
     }
 }
 
@@ -1463,10 +2473,12 @@ private struct VIVEEPetTabContent: View {
     @ObservedObject var vm: BridgeViewModel
     @ObservedObject var voice: VoiceAssistantService
     @ObservedObject var ble: GlassesBLEManager
+    @ObservedObject var explorer: ExplorerLocationManager
 
     @State private var inputText = ""
     @State private var continuousCallLoop = false
     @State private var showMemorySheet = false
+    @State private var showVIVEEPhoneCamera = false
     @State private var heartFloatActive = false
     @State private var interactionToken = 0
     @State private var showStageHint = true
@@ -1499,44 +2511,55 @@ private struct VIVEEPetTabContent: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                ScrollView(showsIndicators: false) {
-                    VStack(spacing: 14) {
-                        personaHeaderRow
-                        pet3DStageCard
-                        speechBubbleCard
-                        visionLinkageStrip
-
-                        if let err = vm.viveeError {
-                            HStack(alignment: .top, spacing: 8) {
-                                Image(systemName: "exclamationmark.circle.fill")
-                                    .foregroundStyle(.red)
-                                    .font(.caption)
-                                Text(err)
-                                    .font(.caption)
-                                    .foregroundStyle(.red)
-                                Spacer(minLength: 0)
-                            }
-                            .padding(11)
-                            .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        }
-
-                        if !vm.viveeChatHistory.isEmpty {
-                            recentVIVEEHistoryStrip
-                        }
-                    }
+                companionModeBar
                     .padding(.horizontal, 16)
-                    .padding(.top, 6)
-                    .padding(.bottom, 14)
-                }
+                    .padding(.top, 2)
+                    .padding(.bottom, 6)
 
-                viveeControlDock
+                if vm.petSubMode == .explorer {
+                    ExplorerMapContent(vm: vm, explorer: explorer, voice: voice, isEmbedded: true)
+                } else {
+                    ScrollView(showsIndicators: false) {
+                        VStack(spacing: 10) {
+                            personaHeaderRow
+                            pet3DStageCard
+                            speechBubbleCard
+
+                            if let err = vm.viveeError {
+                                HStack(alignment: .top, spacing: 8) {
+                                    Image(systemName: "exclamationmark.circle.fill")
+                                        .foregroundStyle(.red)
+                                        .font(.caption)
+                                    Text(err)
+                                        .font(.caption)
+                                        .foregroundStyle(.red)
+                                    Spacer(minLength: 0)
+                                }
+                                .padding(10)
+                                .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            }
+
+                            visionLinkageStrip
+                                .padding(.top, 4)
+
+                            if !vm.viveeChatHistory.isEmpty {
+                                recentVIVEEHistoryStrip
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.top, 2)
+                        .padding(.bottom, 12)
+                    }
+
+                    viveeControlDock
+                }
             }
             .background(Color(.systemGroupedBackground))
             .navigationTitle(vm.viveeState.displayName)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    HStack(spacing: 12) {
+                    HStack(spacing: 10) {
                         Button {
                             vm.cycleVIVEEShellTheme()
                         } label: {
@@ -1557,6 +2580,7 @@ private struct VIVEEPetTabContent: View {
                                 if !vm.viveeState.memories.isEmpty {
                                     Text("\(vm.viveeState.memories.count)")
                                         .font(.caption2.weight(.bold))
+                                        .fixedSize(horizontal: true, vertical: false)
                                 }
                             }
                         }
@@ -1565,6 +2589,12 @@ private struct VIVEEPetTabContent: View {
             }
             .sheet(isPresented: $showMemorySheet) {
                 VIVEEMemorySheet(vm: vm, auraColor: auraColor)
+            }
+            .fullScreenCover(isPresented: $showVIVEEPhoneCamera) {
+                QuickCameraPicker { jpegData in
+                    Task { await vm.lookThroughPhoneCameraWithVIVEE(jpegData) }
+                }
+                .ignoresSafeArea()
             }
             .onAppear {
                 wireVIVEEVoiceCallbacks()
@@ -1592,6 +2622,7 @@ private struct VIVEEPetTabContent: View {
                 try? await Task.sleep(nanoseconds: 28_000_000_000)
                 guard !Task.isCancelled,
                       vm.selectedTab == .pet,
+                      vm.petSubMode == .companion,
                       !vm.isVIVEETalking,
                       !voice.isListening,
                       !voice.isSpeaking else { return }
@@ -1600,9 +2631,71 @@ private struct VIVEEPetTabContent: View {
         }
     }
 
-    // Full-width breathable persona selector (never truncates at large Dynamic Type)
+    // Top Dual-Mode Pill Switcher: Companion ⇄ Explorer Map
+    private var companionModeBar: some View {
+        HStack(spacing: 4) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    vm.petSubMode = .companion
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "face.smiling.inverse")
+                        .font(.caption.weight(.semibold))
+                    Text("陪伴")
+                        .font(.subheadline.weight(.bold))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                .foregroundStyle(vm.petSubMode == .companion ? Color.primary : Color.secondary)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 6)
+                .background(
+                    vm.petSubMode == .companion ? Color(.secondarySystemGroupedBackground) : Color.clear,
+                    in: Capsule()
+                )
+                .shadow(color: vm.petSubMode == .companion ? Color.black.opacity(0.06) : .clear, radius: 4, y: 1)
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    vm.petSubMode = .explorer
+                }
+                explorer.requestLocationAccess()
+            } label: {
+                HStack(spacing: 5) {
+                    if explorer.trackingState == .recording {
+                        Circle()
+                            .fill(Color.orange)
+                            .frame(width: 7, height: 7)
+                    } else {
+                        Image(systemName: "map.fill")
+                            .font(.caption.weight(.semibold))
+                    }
+                    Text("探索地圖")
+                        .font(.subheadline.weight(.bold))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                .foregroundStyle(vm.petSubMode == .explorer ? Color.teal : Color.secondary)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 6)
+                .background(
+                    vm.petSubMode == .explorer ? Color(.secondarySystemGroupedBackground) : Color.clear,
+                    in: Capsule()
+                )
+                .shadow(color: vm.petSubMode == .explorer ? Color.black.opacity(0.06) : .clear, radius: 4, y: 1)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(3)
+        .background(Color(.tertiarySystemFill), in: Capsule())
+    }
+
+    // Compact single-row persona + blind box + continuous call toggle (zero wrapping at Large Dynamic Type)
     private var personaHeaderRow: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             Menu {
                 ForEach(VIVEEPersona.allCases) { persona in
                     Button {
@@ -1617,37 +2710,85 @@ private struct VIVEEPetTabContent: View {
                     }
                 }
             } label: {
-                HStack(spacing: 6) {
+                HStack(spacing: 5) {
                     Image(systemName: vm.viveeState.persona.badgeIcon)
-                        .font(.subheadline.bold())
+                        .font(.caption.bold())
                         .foregroundStyle(auraColor)
                     Text(vm.viveeState.persona.name)
-                        .font(.subheadline.weight(.semibold))
+                        .font(.footnote.weight(.semibold))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
+                        .minimumScaleFactor(0.85)
                     Image(systemName: "chevron.down")
                         .font(.caption2.bold())
                         .foregroundStyle(.secondary)
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 9)
+                .padding(.horizontal, 11)
+                .padding(.vertical, 6)
                 .background(Color(.secondarySystemGroupedBackground), in: Capsule())
             }
 
-            Spacer(minLength: 6)
+            Spacer(minLength: 4)
 
             Button {
                 interactionToken += 1
                 vm.rollVIVEEBlindBox()
             } label: {
-                Label("開盲盒", systemImage: "dice.fill")
-                    .font(.footnote.weight(.semibold))
-                    .fixedSize(horizontal: true, vertical: false)
+                HStack(spacing: 4) {
+                    Image(systemName: "dice.fill")
+                        .font(.caption2.weight(.bold))
+                    Text("盲盒")
+                        .font(.caption.weight(.semibold))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Color(.secondarySystemGroupedBackground), in: Capsule())
             }
-            .buttonStyle(.borderedProminent)
-            .tint(auraColor)
-            .controlSize(.small)
+            .buttonStyle(.plain)
+
+            Button {
+                toggleContinuousCallLoop()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "infinity")
+                        .font(.caption2.weight(.bold))
+                    Text("連聊")
+                        .font(.caption.weight(.semibold))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                .foregroundStyle(continuousCallLoop ? Color.white : Color.primary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(
+                    continuousCallLoop ? Color.green : Color(.secondarySystemGroupedBackground),
+                    in: Capsule()
+                )
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private func toggleContinuousCallLoop() {
+        interactionToken += 1
+        continuousCallLoop.toggle()
+        if continuousCallLoop {
+            wireVIVEEVoiceCallbacks()
+            if !voice.isListening && !voice.isSpeaking && !vm.isVIVEETalking {
+                Task {
+                    do {
+                        try await voice.startListening(autoSendOnSilence: true)
+                    } catch {
+                        continuousCallLoop = false
+                        vm.viveeError = error.localizedDescription
+                    }
+                }
+            }
+        } else {
+            voice.stopListening()
         }
     }
 
@@ -1698,7 +2839,7 @@ private struct VIVEEPetTabContent: View {
                 }
             )
             .frame(maxWidth: .infinity)
-            .frame(height: 288)
+            .frame(height: 232)
 
             // Top overlay: Affinity pill (left) + Season & 3D Headwear Wardrobe menu (right)
             VStack {
@@ -1707,6 +2848,7 @@ private struct VIVEEPetTabContent: View {
                         Text("Lv.\(vm.viveeState.level)")
                             .font(.caption2.weight(.bold))
                             .foregroundStyle(.white)
+                            .fixedSize(horizontal: true, vertical: false)
                         GeometryReader { geo in
                             ZStack(alignment: .leading) {
                                 Capsule().fill(Color.white.opacity(0.24))
@@ -1715,13 +2857,14 @@ private struct VIVEEPetTabContent: View {
                                     .frame(width: max(5, geo.size.width * CGFloat(vm.viveeState.levelProgress)))
                             }
                         }
-                        .frame(width: 44, height: 5)
+                        .frame(width: 40, height: 5)
                         Text("\(vm.viveeState.affinity)")
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(.white.opacity(0.85))
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                     .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
+                    .padding(.vertical, 5)
                     .background(Color.black.opacity(0.32), in: Capsule())
 
                     Spacer()
@@ -1757,49 +2900,84 @@ private struct VIVEEPetTabContent: View {
                         HStack(spacing: 4) {
                             Image(systemName: vm.viveeState.activeSeason.systemImage)
                                 .font(.caption2.bold())
-                            Text("\(vm.viveeState.activeSeason.label) · 裝扮")
+                            Text("裝扮")
                                 .font(.caption2.weight(.semibold))
                                 .lineLimit(1)
                                 .fixedSize(horizontal: true, vertical: false)
                         }
                         .foregroundStyle(.white)
                         .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
+                        .padding(.vertical, 5)
                         .background(Color.black.opacity(0.34), in: Capsule())
                     }
                 }
                 .padding(.horizontal, 12)
-                .padding(.top, 12)
+                .padding(.top, 10)
 
                 Spacer()
 
-                if showStageHint {
-                    Text("拖曳可 360° 旋轉 · 輕點互動")
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(.white.opacity(0.84))
-                        .padding(.horizontal, 12)
+                HStack {
+                    if showStageHint {
+                        Text("拖曳旋轉 · 輕點互動")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.white.opacity(0.84))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(Color.black.opacity(0.28), in: Capsule())
+                            .transition(.opacity)
+                            .allowsHitTesting(false)
+                    }
+
+                    Spacer()
+
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            vm.petSubMode = .explorer
+                        }
+                        explorer.requestLocationAccess()
+                    } label: {
+                        HStack(spacing: 5) {
+                            if explorer.trackingState == .recording {
+                                Circle().fill(Color.orange).frame(width: 7, height: 7)
+                                Text(String(format: "探索中 %.2f km", explorer.activeDistanceMeters / 1000.0))
+                                    .font(.caption2.weight(.bold))
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                            } else {
+                                Image(systemName: "map.fill")
+                                    .font(.caption2.weight(.bold))
+                                Text("帶我探索")
+                                    .font(.caption2.weight(.bold))
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                                Image(systemName: "arrow.right")
+                                    .font(.system(size: 9, weight: .bold))
+                            }
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 10)
                         .padding(.vertical, 5)
-                        .background(Color.black.opacity(0.28), in: Capsule())
-                        .padding(.bottom, 10)
-                        .transition(.opacity)
-                        .allowsHitTesting(false)
+                        .background(
+                            explorer.trackingState == .recording ? Color.orange.opacity(0.85) : Color.black.opacity(0.38),
+                            in: Capsule()
+                        )
+                    }
+                    .buttonStyle(.plain)
                 }
+                .padding(.horizontal, 12)
+                .padding(.bottom, 10)
             }
 
             if heartFloatActive {
-                HStack(spacing: 14) {
+                HStack(spacing: 18) {
                     Image(systemName: "heart.fill")
                         .font(.system(size: 16))
                         .foregroundStyle(.pink)
-                        .offset(y: -86)
-                    Text("+2")
-                        .font(.caption.weight(.heavy))
-                        .foregroundStyle(.white)
-                        .offset(y: -98)
+                        .offset(y: -70)
                     Image(systemName: "heart.fill")
                         .font(.system(size: 14))
                         .foregroundStyle(auraColor)
-                        .offset(y: -82)
+                        .offset(y: -66)
                 }
                 .transition(.asymmetric(
                     insertion: .scale(scale: 0.6).combined(with: .opacity),
@@ -1809,18 +2987,18 @@ private struct VIVEEPetTabContent: View {
             }
         }
         .frame(maxWidth: .infinity)
-        .frame(height: 288)
+        .frame(height: 232)
         .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .shadow(color: Color.black.opacity(0.12), radius: 12, x: 0, y: 6)
+        .shadow(color: Color.black.opacity(0.10), radius: 10, x: 0, y: 5)
     }
 
     private var speechBubbleCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .top, spacing: 10) {
                 Text(vm.viveeBubble)
                     .font(.subheadline)
                     .foregroundStyle(.primary)
-                    .lineSpacing(4)
+                    .lineSpacing(2.5)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .textSelection(.enabled)
 
@@ -1834,7 +3012,7 @@ private struct VIVEEPetTabContent: View {
                     Image(systemName: voice.isSpeaking ? "stop.fill" : "speaker.wave.2.fill")
                         .font(.caption.bold())
                         .foregroundStyle(voice.isSpeaking ? Color.red : auraColor)
-                        .frame(width: 32, height: 32)
+                        .frame(width: 30, height: 30)
                         .background(auraColor.opacity(0.12), in: Circle())
                 }
                 .buttonStyle(.plain)
@@ -1848,9 +3026,9 @@ private struct VIVEEPetTabContent: View {
                         .foregroundStyle(auraColor)
                         .lineLimit(1)
                 } else {
-                    Text("主動陪聊中")
+                    Text(continuousCallLoop ? "口袋連聊進行中" : "主動陪聊中")
                         .font(.caption2)
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(continuousCallLoop ? Color.green : Color(.tertiaryLabel))
                 }
 
                 Spacer()
@@ -1869,17 +3047,19 @@ private struct VIVEEPetTabContent: View {
                         }
                         Text("想個話題")
                             .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                     .foregroundStyle(auraColor)
                     .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
+                    .padding(.vertical, 4)
                     .background(auraColor.opacity(0.12), in: Capsule())
                 }
                 .buttonStyle(.plain)
                 .disabled(vm.isVIVEETalking || voice.isListening)
             }
         }
-        .padding(14)
+        .padding(12)
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
@@ -1931,103 +3111,92 @@ private struct VIVEEPetTabContent: View {
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
+    // Airy single-row composer dock (Glasses cam + Phone cam + TextField + Voice/Send — frees ~60pt!)
     private var viveeControlDock: some View {
-        VStack(spacing: 9) {
-            Toggle(isOn: $continuousCallLoop) {
-                HStack(spacing: 6) {
-                    Image(systemName: "infinity")
-                        .font(.caption)
-                        .foregroundStyle(continuousCallLoop ? Color.green : Color.secondary)
-                    Text("口袋連聊（說完自動回覆）")
-                        .font(.footnote.weight(.medium))
-                }
-            }
-            .tint(.green)
-            .padding(.horizontal, 16)
-            .padding(.top, 9)
-            .onChange(of: continuousCallLoop) { _, enabled in
+        let hasTypedText = !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+
+        return HStack(spacing: 8) {
+            Button {
                 interactionToken += 1
-                if enabled {
-                    wireVIVEEVoiceCallbacks()
-                    if !voice.isListening && !voice.isSpeaking && !vm.isVIVEETalking {
-                        Task {
-                            do {
-                                try await voice.startListening(autoSendOnSilence: true)
-                            } catch {
-                                continuousCallLoop = false
-                                vm.viveeError = error.localizedDescription
-                            }
-                        }
+                Task { await vm.lookThroughGlassesWithVIVEE() }
+            } label: {
+                Group {
+                    if vm.isCapturingBLEPhoto {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else {
+                        Image(systemName: "eyeglasses")
+                            .font(.subheadline.weight(.semibold))
                     }
-                } else {
-                    voice.stopListening()
                 }
+                .foregroundStyle(.primary)
+                .frame(width: 38, height: 38)
+                .background(Color(.tertiarySystemGroupedBackground), in: Circle())
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel("眼鏡拍照")
+            .disabled(vm.isVIVEETalking || vm.isCapturingBLEPhoto)
 
-            HStack(spacing: 10) {
-                Button {
-                    interactionToken += 1
-                    Task { await vm.lookThroughGlassesWithVIVEE() }
-                } label: {
-                    HStack(spacing: 6) {
-                        if vm.isCapturingBLEPhoto {
-                            ProgressView()
-                                .controlSize(.small)
-                        } else {
-                            Image(systemName: "eye.fill")
-                                .font(.subheadline)
-                        }
-                        Text(vm.isCapturingBLEPhoto ? "看眼前中..." : "看眼前")
-                            .font(.subheadline.weight(.semibold))
-                            .lineLimit(1)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 6)
-                }
-                .buttonStyle(.bordered)
-                .disabled(vm.isVIVEETalking || vm.isCapturingBLEPhoto)
+            Button {
+                interactionToken += 1
+                showVIVEEPhoneCamera = true
+            } label: {
+                Image(systemName: "camera.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .frame(width: 38, height: 38)
+                    .background(Color(.tertiarySystemGroupedBackground), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("手機拍照")
+            .disabled(vm.isVIVEETalking || vm.isCapturingBLEPhoto)
 
-                Button {
-                    interactionToken += 1
-                    toggleVIVEEVoice()
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: voice.isListening ? "stop.fill" : "mic.fill")
-                            .font(.subheadline)
-                        Text(voice.isListening ? "說完了" : "說話")
-                            .font(.subheadline.weight(.semibold))
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 6)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(voice.isListening ? .red : auraColor)
+            TextField("跟\(vm.viveeState.displayName)聊聊...", text: $inputText)
+                .font(.subheadline)
+                .padding(.horizontal, 13)
+                .padding(.vertical, 9)
+                .background(Color(.tertiarySystemGroupedBackground), in: Capsule())
+                .submitLabel(.send)
+                .onSubmit { sendTypedToVIVEE() }
                 .disabled(vm.isVIVEETalking)
-            }
-            .padding(.horizontal, 16)
 
-            HStack(spacing: 8) {
-                TextField("打字跟\(vm.viveeState.displayName)聊聊...", text: $inputText)
-                    .font(.subheadline)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 9)
-                    .background(Color(.tertiarySystemGroupedBackground), in: Capsule())
-                    .submitLabel(.send)
-                    .onSubmit { sendTypedToVIVEE() }
-                    .disabled(vm.isVIVEETalking)
-
+            if hasTypedText {
                 Button {
                     sendTypedToVIVEE()
                 } label: {
                     Image(systemName: "arrow.up.circle.fill")
-                        .font(.system(size: 30))
+                        .font(.system(size: 34))
+                        .foregroundStyle(auraColor)
                 }
-                .tint(auraColor)
-                .disabled(vm.isVIVEETalking || inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .buttonStyle(.plain)
+                .disabled(vm.isVIVEETalking)
+            } else {
+                Button {
+                    interactionToken += 1
+                    toggleVIVEEVoice()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: voice.isListening ? "stop.fill" : "mic.fill")
+                            .font(.subheadline.weight(.bold))
+                        if voice.isListening {
+                            Text("說完")
+                                .font(.caption.weight(.bold))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, voice.isListening ? 12 : 0)
+                    .frame(minWidth: 40, minHeight: 38)
+                    .background(voice.isListening ? Color.red : auraColor, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(voice.isListening ? "結束語音" : "語音對話")
+                .disabled(vm.isVIVEETalking)
             }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 10)
         }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
         .background(.ultraThinMaterial)
     }
 
@@ -2310,6 +3479,7 @@ private struct VIVEESceneKit3DView: UIViewRepresentable {
     let isBusy: Bool
     let motionEnabled: Bool
     let airPodsMotionEnabled: Bool
+    var compactCompanionMode: Bool = false
     let onTapPet: () -> Void
     let onGentlePet: () -> Void
     let onSpinDizzy: () -> Void
@@ -2329,13 +3499,20 @@ private struct VIVEESceneKit3DView: UIViewRepresentable {
     func makeUIView(context: Context) -> SCNView {
         let scnView = SCNView(frame: .zero)
         scnView.backgroundColor = .clear
+        scnView.isOpaque = false
         scnView.antialiasingMode = .multisampling4X
         scnView.autoenablesDefaultLighting = false
         scnView.isPlaying = true
         scnView.rendersContinuously = true
 
         let coordinator = context.coordinator
-        coordinator.setupScene(in: scnView, accentColor: accentUIColor, accessory: accessory)
+        coordinator.isCompactCompanion = compactCompanionMode
+        coordinator.setupScene(
+            in: scnView,
+            accentColor: accentUIColor,
+            accessory: accessory,
+            compactMode: compactCompanionMode
+        )
         coordinator.mood = mood
         coordinator.accentColor = accentUIColor
         coordinator.isBusy = isBusy
@@ -2355,6 +3532,7 @@ private struct VIVEESceneKit3DView: UIViewRepresentable {
         let c = context.coordinator
         c.mood = mood
         c.isBusy = isBusy
+        c.isCompactCompanion = compactCompanionMode
         c.updateAccentColor(accentUIColor)
         c.updateAccessory(accessory)
         c.updateMotionSettings(phoneMotion: motionEnabled, airPodsMotion: airPodsMotionEnabled)
@@ -2363,7 +3541,7 @@ private struct VIVEESceneKit3DView: UIViewRepresentable {
         c.onSpinDizzy = onSpinDizzy
         c.onShakeDevice = onShakeDevice
         c.onPeekOut = onPeekOut
-        if isBusy {
+        if isBusy || compactCompanionMode {
             c.recallToCenter()
         }
     }
@@ -2383,6 +3561,7 @@ private struct VIVEESceneKit3DView: UIViewRepresentable {
         var mood: VIVEEMood = .normal
         var accentColor: UIColor = UIColor(red: 0.22, green: 0.74, blue: 0.97, alpha: 1.0)
         var isBusy: Bool = false
+        var isCompactCompanion: Bool = false
         var onTapPet: () -> Void
         var onGentlePet: () -> Void
         var onSpinDizzy: () -> Void
@@ -2477,7 +3656,7 @@ private struct VIVEESceneKit3DView: UIViewRepresentable {
             displayLink?.invalidate()
         }
 
-        func setupScene(in scnView: SCNView, accentColor: UIColor, accessory: VIVEEAccessory) {
+        func setupScene(in scnView: SCNView, accentColor: UIColor, accessory: VIVEEAccessory, compactMode: Bool = false) {
             let scene = SCNScene()
             scnView.scene = scene
 
@@ -2488,7 +3667,9 @@ private struct VIVEESceneKit3DView: UIViewRepresentable {
             camera.zNear = 0.1
             camera.zFar = 50
             cameraNode.camera = camera
-            cameraNode.position = SCNVector3(Float(0), Float(0.24), Float(5.15))
+            cameraNode.position = compactMode
+                ? SCNVector3(Float(0), Float(0.20), Float(4.45))
+                : SCNVector3(Float(0), Float(0.24), Float(5.15))
             scene.rootNode.addChildNode(cameraNode)
 
             // Studio 3-point + warm fill lighting for rich 3D ceramic gloss against seasonal skies
@@ -2592,6 +3773,7 @@ private struct VIVEESceneKit3DView: UIViewRepresentable {
             shadowNode.geometry = shadowPlane
             shadowNode.eulerAngles = SCNVector3(Float(-Double.pi / 2.0), Float(0), Float(0))
             shadowNode.position = SCNVector3(Float(0), Float(-1.18), Float(0))
+            shadowNode.isHidden = compactMode
             scene.rootNode.addChildNode(shadowNode)
 
             faceMaterial.diffuse.contents = renderFaceImage(t: 0, now: CACurrentMediaTime())
@@ -3013,9 +4195,9 @@ private struct VIVEESceneKit3DView: UIViewRepresentable {
             let now = CACurrentMediaTime()
             let t = now
 
-            // 1. Edge-Hide & Peek-Out Idle State Machine
+            // 1. Edge-Hide & Peek-Out Idle State Machine (disabled in compact floating map companion mode)
             let idleDuration = now - lastInteractTime
-            if isDragging || isBusy || mood == .listen || mood == .think || mood == .speak || mood == .dizzy {
+            if isCompactCompanion || isDragging || isBusy || mood == .listen || mood == .think || mood == .speak || mood == .dizzy {
                 if idlePeekPhase != .center {
                     idlePeekPhase = .center
                     targetPosX = 0
@@ -3067,8 +4249,10 @@ private struct VIVEESceneKit3DView: UIViewRepresentable {
                 } else if idleDuration > 2.0 {
                     let twoPi = Float.pi * 2.0
                     let nearestZero = round(targetRotY / twoPi) * twoPi
-                    targetRotY += (nearestZero - targetRotY) * 0.055
-                    targetRotX += (0 - targetRotX) * 0.055
+                    let curiousYaw: Float = isCompactCompanion ? Float(sin(t * 0.85) * 0.24) : 0
+                    let curiousPitch: Float = isCompactCompanion ? Float(sin(t * 0.55) * 0.05) : 0
+                    targetRotY += ((nearestZero + curiousYaw) - targetRotY) * 0.055
+                    targetRotX += (curiousPitch - targetRotX) * 0.055
                 }
             }
 
@@ -3380,3 +4564,1771 @@ private struct VIVEEMemorySheet: View {
         }
     }
 }
+
+// MARK: - 7. BW1300 Hardware-Accelerated RTSP Live Preview Viewfinder
+
+struct GlassesRTSPLivePreviewView: View {
+    @EnvironmentObject private var vm: BridgeViewModel
+
+    var body: some View {
+        GlassesRTSPLivePreviewContent(
+            vm: vm,
+            engine: vm.rtspEngine,
+            phoneCamera: vm.phoneCamera,
+            ble: vm.ble,
+            voice: vm.voice
+        )
+    }
+}
+
+private struct GlassesRTSPLivePreviewContent: View {
+    @ObservedObject var vm: BridgeViewModel
+    @ObservedObject var engine: GlassesRTSPLiveEngine
+    @ObservedObject var phoneCamera: PhoneLiveCameraEngine
+    @ObservedObject var ble: GlassesBLEManager
+    @ObservedObject var voice: VoiceAssistantService
+    @Environment(\.scenePhase) private var scenePhase
+
+    @State private var fillScreen = true
+    @AppStorage("bw1300.ios.rtspRotationDegrees") private var rotationDegrees: Int = 270
+    @State private var localWiFiIP: String? = BWNovatekClient.localWiFiIPv4Address()
+    @State private var isWakingHotspot = false
+    @State private var wakeFeedback: String?
+    @State private var showTopicDrawer = false
+    @State private var customLiveTopicText = ""
+
+    private var isPhoneMode: Bool {
+        vm.livePreviewUsePhoneCamera
+    }
+
+    private var hasLiveFrame: Bool {
+        isPhoneMode ? phoneCamera.hasReceivedFrame : engine.hasReceivedFrame
+    }
+
+    private var isOnGlassesSubnet: Bool {
+        localWiFiIP?.hasPrefix("192.168.1.") == true
+    }
+
+    private var elapsedFormatted: String {
+        let mins = engine.elapsedSeconds / 60
+        let secs = engine.elapsedSeconds % 60
+        return String(format: "%02d:%02d", mins, secs)
+    }
+
+    private var showLiveAICard: Bool {
+        voice.isListening || vm.isLiveRTSPAsking || vm.liveRTSPLastReply != nil || vm.liveRTSPLastError != nil
+    }
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+
+            // Dual-source hardware-accelerated live viewport (iPhone Camera OR BW1300 RTSP)
+            Group {
+                if isPhoneMode {
+                    PhoneCameraPreviewLayerView(session: phoneCamera.session, fillScreen: fillScreen)
+                        .ignoresSafeArea()
+                } else {
+                    GeometryReader { geo in
+                        let isQuarterTurn = (rotationDegrees % 180) != 0
+                        let targetW = isQuarterTurn ? geo.size.height : geo.size.width
+                        let targetH = isQuarterTurn ? geo.size.width : geo.size.height
+                        RTSPVideoDisplayView(engine: engine, fillScreen: fillScreen)
+                            .frame(width: targetW, height: targetH)
+                            .rotationEffect(.degrees(Double(rotationDegrees)))
+                            .position(x: geo.size.width * 0.5, y: geo.size.height * 0.5)
+                    }
+                    .ignoresSafeArea()
+                }
+            }
+            .onTapGesture {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    if showTopicDrawer {
+                        showTopicDrawer = false
+                    } else {
+                        fillScreen.toggle()
+                    }
+                }
+            }
+
+            // Guided connection card (glasses mode) or camera error card (iPhone mode)
+            if !isPhoneMode && !engine.hasReceivedFrame {
+                connectionOverlayCard
+                    .padding(.horizontal, 24)
+            } else if isPhoneMode, let camErr = phoneCamera.errorMessage {
+                phoneCameraErrorCard(camErr)
+                    .padding(.horizontal, 24)
+            }
+
+            // Minimal Pure Viewfinder HUD (Topic drawer stays hidden until tapped!)
+            VStack(spacing: 0) {
+                topHUDBar
+                if hasLiveFrame {
+                    liveVisionModeBar
+                        .padding(.top, 10)
+                }
+                if !isPhoneMode && engine.elapsedSeconds >= 120 {
+                    thermalWarningBanner
+                        .padding(.top, 8)
+                }
+                if let toast = vm.rtspSnapshotFeedback {
+                    Text(toast)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .background(Color.black.opacity(0.72), in: Capsule())
+                        .padding(.top, 10)
+                        .transition(.opacity)
+                }
+                Spacer()
+                if showLiveAICard {
+                    liveAIAnswerCard
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, 10)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+                if hasLiveFrame && showTopicDrawer {
+                    liveTopicDrawer
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, 10)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+                bottomControlDeck
+            }
+        }
+        .preferredColorScheme(.dark)
+        .onAppear {
+            if isPhoneMode {
+                phoneCamera.start()
+            } else {
+                refreshNetworkAndAutoConnect()
+            }
+        }
+        .onChange(of: scenePhase) { _, newPhase in
+            if newPhase == .active {
+                if isPhoneMode {
+                    if !phoneCamera.isRunning {
+                        phoneCamera.start()
+                    }
+                } else {
+                    refreshNetworkAndAutoConnect()
+                }
+            }
+        }
+        .onDisappear {
+            phoneCamera.stop()
+            vm.stopRTSPLiveStream(alsoStopHotspot: false)
+        }
+    }
+
+    private func switchCameraSource(toPhone: Bool) {
+        guard vm.livePreviewUsePhoneCamera != toPhone else { return }
+        vm.stopLiveRTSPProactiveChat()
+        withAnimation(.easeInOut(duration: 0.2)) {
+            vm.livePreviewUsePhoneCamera = toPhone
+        }
+        if toPhone {
+            vm.stopRTSPLiveStream(alsoStopHotspot: false)
+            phoneCamera.start()
+        } else {
+            phoneCamera.stop()
+            refreshNetworkAndAutoConnect()
+        }
+    }
+
+    private func phoneCameraErrorCard(_ message: String) -> some View {
+        VStack(spacing: 14) {
+            Image(systemName: "camera.fill")
+                .font(.system(size: 38))
+                .foregroundStyle(.orange)
+            Text("無法開啟 iPhone 相機")
+                .font(.title3.weight(.bold))
+                .foregroundStyle(.white)
+            Text(message)
+                .font(.subheadline)
+                .foregroundStyle(.white.opacity(0.82))
+                .multilineTextAlignment(.center)
+            Button {
+                if let url = URL(string: UIApplication.openSettingsURLString) {
+                    UIApplication.shared.open(url)
+                }
+            } label: {
+                Label("前往 iOS 設定開啟權限", systemImage: "gear")
+                    .font(.body.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.blue)
+        }
+        .padding(22)
+        .background(Color.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+    }
+
+    private var liveVisionModeBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 9) {
+                // 1. Collapsible Topic Drawer Toggle (keeps viewfinder pure & minimal until needed!)
+                Button {
+                    withAnimation(.spring(duration: 0.24)) {
+                        showTopicDrawer.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: showTopicDrawer ? "chevron.down" : "text.bubble.fill")
+                            .font(.footnote.weight(.bold))
+                        Text("話題")
+                            .font(.footnote.weight(.bold))
+                    }
+                    .foregroundStyle(showTopicDrawer ? .black : .white)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .background(
+                        showTopicDrawer ? Color.white : Color.blue.opacity(0.72),
+                        in: Capsule()
+                    )
+                }
+                .buttonStyle(.plain)
+
+                // 2. Proactive Auto-Chat Toggle
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        vm.toggleLiveRTSPProactiveChat(rotationDegrees: rotationDegrees)
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(vm.isLiveRTSPProactiveEnabled ? Color.green : Color.yellow)
+                            .frame(width: 7, height: 7)
+                        Text(vm.isLiveRTSPProactiveEnabled ? "主動開聊中" : "主動開聊")
+                            .font(.footnote.weight(.bold))
+                    }
+                    .foregroundStyle(vm.isLiveRTSPProactiveEnabled ? .black : .white)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .background(
+                        vm.isLiveRTSPProactiveEnabled ? Color.yellow : Color.black.opacity(0.58),
+                        in: Capsule()
+                    )
+                    .overlay(
+                        Capsule()
+                            .stroke(Color.yellow.opacity(vm.isLiveRTSPProactiveEnabled ? 0 : 0.45), lineWidth: 1)
+                    )
+                }
+                .buttonStyle(.plain)
+
+                // 3. Five Vision Modes with large comfortable touch targets
+                ForEach(BWGeminiVisionMode.allCases) { mode in
+                    let selected = vm.selectedVisionMode == mode
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            vm.selectedVisionMode = mode
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: mode.systemImage)
+                                .font(.footnote.weight(.bold))
+                            Text(mode.shortTitle)
+                                .font(.footnote.weight(.semibold))
+                        }
+                        .foregroundStyle(selected ? .black : .white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 9)
+                        .background(
+                            selected ? Color.white : Color.black.opacity(0.56),
+                            in: Capsule()
+                        )
+                        .overlay(
+                            Capsule()
+                                .stroke(Color.white.opacity(selected ? 0 : 0.24), lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 16)
+        }
+    }
+
+    private var liveTopicDrawer: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("主動提話題（\(vm.selectedVisionMode.shortTitle)）", systemImage: "text.bubble.fill")
+                    .font(.footnote.weight(.bold))
+                    .foregroundStyle(.white)
+                Spacer()
+                Button {
+                    withAnimation(.spring(duration: 0.22)) {
+                        showTopicDrawer = false
+                    }
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.footnote.weight(.bold))
+                        .foregroundStyle(.white.opacity(0.85))
+                        .frame(width: 32, height: 32)
+                        .background(Color.white.opacity(0.14), in: Circle())
+                }
+                .buttonStyle(.plain)
+            }
+
+            // Enlarged 1-tap mode topic chips
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 9) {
+                    ForEach(vm.selectedVisionMode.liveTopicChips) { chip in
+                        Button {
+                            withAnimation(.easeOut(duration: 0.18)) {
+                                showTopicDrawer = false
+                            }
+                            Task {
+                                await vm.askLiveRTSPWithGemini(
+                                    question: chip.prompt,
+                                    rotationDegrees: rotationDegrees
+                                )
+                            }
+                        } label: {
+                            Text(chip.label)
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 10)
+                                .background(Color.white.opacity(0.16), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(vm.isLiveRTSPAsking)
+                    }
+                }
+            }
+
+            // Comfortable custom topic input field + large send button
+            HStack(spacing: 10) {
+                TextField("輸入想聊的話題或問題...", text: $customLiveTopicText)
+                    .font(.subheadline)
+                    .foregroundStyle(.white)
+                    .submitLabel(.send)
+                    .onSubmit {
+                        sendCustomLiveTopic()
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 11)
+                    .background(Color.white.opacity(0.14), in: Capsule())
+
+                Button {
+                    sendCustomLiveTopic()
+                } label: {
+                    Image(systemName: "arrow.up.circle.fill")
+                        .font(.system(size: 38))
+                        .foregroundStyle(
+                            customLiveTopicText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || vm.isLiveRTSPAsking
+                                ? Color.white.opacity(0.35)
+                                : Color.green
+                        )
+                }
+                .buttonStyle(.plain)
+                .disabled(customLiveTopicText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || vm.isLiveRTSPAsking)
+            }
+        }
+        .padding(14)
+        .background(Color.black.opacity(0.82), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .stroke(Color.white.opacity(0.20), lineWidth: 1)
+        )
+    }
+
+    private func sendCustomLiveTopic() {
+        let text = customLiveTopicText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, !vm.isLiveRTSPAsking else { return }
+        customLiveTopicText = ""
+        showTopicDrawer = false
+        Task {
+            await vm.askLiveRTSPWithGemini(question: text, rotationDegrees: rotationDegrees)
+        }
+    }
+
+    private var liveAIAnswerCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                if voice.isListening {
+                    Circle()
+                        .fill(Color.red)
+                        .frame(width: 9, height: 9)
+                    Text("聆聽中（停頓即送出）")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(.white)
+                } else if vm.isLiveRTSPAsking {
+                    ProgressView()
+                        .tint(.white)
+                        .controlSize(.small)
+                    Text(isPhoneMode ? "iPhone 相機分析中・\(vm.selectedVisionMode.shortTitle)..." : "4G/5G 同步詢問・\(vm.selectedVisionMode.shortTitle)...")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(.white)
+                } else {
+                    Image(systemName: vm.selectedVisionMode.systemImage)
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(.yellow)
+                    Text(vm.selectedVisionMode.shortTitle)
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(.white)
+                    if let badge = vm.liveRTSPTransportBadge {
+                        Text(badge)
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(.green)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Color.green.opacity(0.22), in: Capsule())
+                    }
+                }
+
+                Spacer()
+
+                if let reply = vm.liveRTSPLastReply, !vm.isLiveRTSPAsking && !voice.isListening {
+                    Button {
+                        if voice.isSpeaking {
+                            voice.stopSpeaking()
+                        } else {
+                            let pitch: Float = (vm.selectedVisionMode == .playfulDebate) ? vm.viveeState.persona.pitch : 1.0
+                            voice.speak(reply, pitchMultiplier: pitch)
+                        }
+                    } label: {
+                        Image(systemName: voice.isSpeaking ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(voice.isSpeaking ? .orange : .white)
+                            .frame(width: 38, height: 38)
+                            .background(Color.white.opacity(0.16), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Button {
+                    withAnimation(.easeOut(duration: 0.18)) {
+                        if voice.isListening {
+                            _ = voice.stopListening()
+                            voice.onAutoCommitTranscript = nil
+                        }
+                        vm.clearLiveRTSPConversation()
+                    }
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.footnote.weight(.bold))
+                        .foregroundStyle(.white.opacity(0.85))
+                        .frame(width: 38, height: 38)
+                        .background(Color.white.opacity(0.14), in: Circle())
+                }
+                .buttonStyle(.plain)
+            }
+
+            if voice.isListening {
+                Text(voice.liveTranscript.isEmpty ? "請直接說出你的問題（例如：這是什麼？用英文形容它）..." : voice.liveTranscript)
+                    .font(.body)
+                    .foregroundStyle(.white.opacity(0.95))
+                    .lineLimit(3)
+            } else if let err = vm.liveRTSPLastError {
+                Text(err)
+                    .font(.footnote)
+                    .foregroundStyle(.orange)
+                Button {
+                    Task { await vm.captureRTSPFrame(saveToPhotos: true, openInGemini: true, rotationDegrees: rotationDegrees) }
+                } label: {
+                    Label("改為截圖進入完整對話", systemImage: "arrow.triangle.2.circlepath")
+                        .font(.footnote.weight(.semibold))
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.orange)
+                .controlSize(.regular)
+            } else if let reply = vm.liveRTSPLastReply {
+                ScrollView {
+                    Text(reply)
+                        .font(.body)
+                        .foregroundStyle(.white)
+                        .lineSpacing(4)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 148)
+
+                HStack {
+                    Spacer()
+                    Button {
+                        Task { await vm.captureRTSPFrame(saveToPhotos: true, openInGemini: true, rotationDegrees: rotationDegrees) }
+                    } label: {
+                        Label("存這張圖進完整對話", systemImage: "arrow.up.right.square")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.88))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Color.white.opacity(0.12), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(14)
+        .background(Color.black.opacity(0.78), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .stroke(Color.white.opacity(0.18), lineWidth: 1)
+        )
+    }
+
+    private var topHUDBar: some View {
+        VStack(spacing: 6) {
+            HStack(spacing: 8) {
+                Button {
+                    phoneCamera.stop()
+                    vm.stopRTSPLiveStream(alsoStopHotspot: false)
+                    vm.showRTSPLivePreview = false
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 40, height: 40)
+                        .background(Color.black.opacity(0.52), in: Circle())
+                }
+                .buttonStyle(.plain)
+
+                Spacer(minLength: 4)
+
+                // 1-Tap Dual Lens Switcher: BW1300 Glasses ⇄ iPhone Camera
+                HStack(spacing: 3) {
+                    Button {
+                        switchCameraSource(toPhone: false)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "eyeglasses")
+                                .font(.caption.weight(.bold))
+                            Text("眼鏡")
+                                .font(.footnote.weight(.bold))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        .foregroundStyle(!isPhoneMode ? .black : .white.opacity(0.88))
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 6)
+                        .background(!isPhoneMode ? Color.white : Color.clear, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        switchCameraSource(toPhone: true)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "iphone")
+                                .font(.caption.weight(.bold))
+                            Text("手機")
+                                .font(.footnote.weight(.bold))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        .foregroundStyle(isPhoneMode ? .black : .white.opacity(0.88))
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 6)
+                        .background(isPhoneMode ? Color.white : Color.clear, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(3)
+                .background(Color.black.opacity(0.62), in: Capsule())
+                .overlay(
+                    Capsule().stroke(Color.white.opacity(0.20), lineWidth: 1)
+                )
+
+                Spacer(minLength: 4)
+
+                HStack(spacing: 6) {
+                    if !isPhoneMode {
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                rotationDegrees = (rotationDegrees + 90) % 360
+                            }
+                        } label: {
+                            Image(systemName: "rotate.right")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .frame(width: 38, height: 38)
+                                .background(Color.black.opacity(0.52), in: Circle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            fillScreen.toggle()
+                        }
+                    } label: {
+                        Image(systemName: fillScreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: isPhoneMode ? 40 : 38, height: isPhoneMode ? 40 : 38)
+                            .background(Color.black.opacity(0.52), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 10)
+
+            if isPhoneMode {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(phoneCamera.isRunning ? Color.green : Color.orange)
+                        .frame(width: 7, height: 7)
+                    Text(phoneCamera.isFrontCamera ? "iPhone 前鏡頭" : "iPhone 主鏡頭")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.92))
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 4)
+                .background(Color.black.opacity(0.48), in: Capsule())
+            } else if engine.state == .streaming {
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(Color.red)
+                        .frame(width: 7, height: 7)
+                    Text("LIVE · \(engine.currentFPS) fps · \(engine.transportModeLabel)")
+                    if !engine.videoDimensionsText.isEmpty {
+                        Text(engine.videoDimensionsText)
+                    }
+                    Text(elapsedFormatted)
+                }
+                .font(.caption.monospacedDigit().weight(.semibold))
+                .foregroundStyle(.white.opacity(0.88))
+                .lineLimit(1)
+                .minimumScaleFactor(0.82)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 4)
+                .background(Color.black.opacity(0.45), in: Capsule())
+            }
+        }
+    }
+
+    private var thermalWarningBanner: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "thermometer.high")
+                .foregroundStyle(.orange)
+            Text("連續直播已超過 2 分鐘，請留意眼鏡鏡腳溫度")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.white)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 7)
+        .background(Color.orange.opacity(0.35), in: Capsule())
+    }
+
+    private var connectionOverlayCard: some View {
+        VStack(spacing: 16) {
+            if engine.state == .connecting || (engine.state == .streaming && !engine.hasReceivedFrame) {
+                ProgressView()
+                    .tint(.white)
+                    .scaleEffect(1.3)
+                Text(engine.state == .streaming ? "已連線，等待眼鏡傳送首張影像..." : engine.statusText)
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                if !engine.diagnosticText.isEmpty {
+                    Text(engine.diagnosticText)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.white.opacity(0.72))
+                        .multilineTextAlignment(.center)
+                }
+                Button {
+                    localWiFiIP = BWNovatekClient.localWiFiIPv4Address()
+                    Task { await vm.startRTSPLiveStream(forceResetLiveView: true) }
+                } label: {
+                    Label("強制重設並重連", systemImage: "arrow.clockwise")
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 10)
+                }
+                .buttonStyle(.bordered)
+                .tint(.white)
+                .padding(.top, 4)
+            } else {
+                Image(systemName: "eyeglasses")
+                    .font(.system(size: 40))
+                    .foregroundStyle(.white)
+
+                Text("BW1300 即時觀景窗")
+                    .font(.title3.weight(.bold))
+                    .foregroundStyle(.white)
+
+                Text(
+                    isOnGlassesSubnet
+                        ? "已偵測到眼鏡 Wi-Fi（\(localWiFiIP ?? "")），點下方立即開始串流。"
+                        : "請先喚醒眼鏡直播熱點，並將 iPhone Wi-Fi 連上 \(ble.discoveredSSID ?? vm.fallbackSSID)（目前：\(localWiFiIP ?? "未連上眼鏡 Wi-Fi")）。"
+                )
+                .font(.subheadline)
+                .foregroundStyle(.white.opacity(0.80))
+                .multilineTextAlignment(.center)
+
+                if case .failed(let msg) = engine.state {
+                    Text(msg)
+                        .font(.footnote)
+                        .foregroundStyle(.orange)
+                        .multilineTextAlignment(.center)
+                }
+
+                if !engine.diagnosticText.isEmpty {
+                    Text(engine.diagnosticText)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.white.opacity(0.62))
+                        .multilineTextAlignment(.center)
+                }
+
+                if let wakeFeedback {
+                    Text(wakeFeedback)
+                        .font(.footnote)
+                        .foregroundStyle(.green)
+                        .multilineTextAlignment(.center)
+                }
+
+                VStack(spacing: 12) {
+                    if !isOnGlassesSubnet {
+                        Button {
+                            Task {
+                                isWakingHotspot = true
+                                defer { isWakingHotspot = false }
+                                do {
+                                    let ssid = try await ble.wakeLivePreviewWiFi(
+                                        devicePrefix: vm.bleDevicePrefix,
+                                        fallbackSSID: vm.fallbackSSID
+                                    )
+                                    wakeFeedback = "已喚醒直播熱點：\(ssid)，請點下方連上 Wi-Fi"
+                                } catch {
+                                    wakeFeedback = error.localizedDescription
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 8) {
+                                if isWakingHotspot {
+                                    ProgressView().tint(.white).controlSize(.small)
+                                } else {
+                                    Image(systemName: "dot.radiowaves.left.and.right")
+                                }
+                                Text("1. 喚醒眼鏡直播熱點")
+                                    .font(.body.weight(.semibold))
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.blue)
+                        .disabled(isWakingHotspot)
+
+                        Button {
+                            if let url = URL(string: UIApplication.openSettingsURLString) {
+                                UIApplication.shared.open(url)
+                            }
+                        } label: {
+                            Label("2. 開啟 iPhone Wi-Fi 設定", systemImage: "wifi")
+                                .font(.body.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(.white)
+                    }
+
+                    Button {
+                        localWiFiIP = BWNovatekClient.localWiFiIPv4Address()
+                        let shouldReset: Bool
+                        if case .failed = engine.state {
+                            shouldReset = true
+                        } else {
+                            shouldReset = false
+                        }
+                        Task { await vm.startRTSPLiveStream(forceResetLiveView: shouldReset) }
+                    } label: {
+                        Label(isOnGlassesSubnet ? "立即開始觀看" : "已連上，立即開始觀看", systemImage: "play.fill")
+                            .font(.body.weight(.bold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 13)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.green)
+
+                    Button {
+                        switchCameraSource(toPhone: true)
+                    } label: {
+                        Label("免連眼鏡，改用 iPhone 相機", systemImage: "camera.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.cyan)
+                }
+            }
+        }
+        .padding(22)
+        .background(Color.white.opacity(0.11), in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 26, style: .continuous)
+                .stroke(Color.white.opacity(0.18), lineWidth: 1)
+        )
+    }
+
+    private var bottomControlDeck: some View {
+        HStack(spacing: 0) {
+            // 1. Save crisp HD live snapshot to iPhone Photos (56pt large tap target)
+            Button {
+                Task { await vm.captureRTSPFrame(saveToPhotos: true, openInGemini: false, rotationDegrees: rotationDegrees) }
+            } label: {
+                VStack(spacing: 6) {
+                    Image(systemName: "square.and.arrow.down")
+                        .font(.system(size: 21, weight: .semibold))
+                        .foregroundStyle(hasLiveFrame ? .white : .white.opacity(0.35))
+                        .frame(width: 56, height: 56)
+                        .background(Color.white.opacity(0.16), in: Circle())
+                    Text("存相簿")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.9))
+                }
+            }
+            .buttonStyle(.plain)
+            .disabled(!hasLiveFrame)
+
+            Spacer(minLength: 8)
+
+            // 2. Main Hero Shutter: Instant 1-tap Live Look & Speak (76pt large thumb target!)
+            Button {
+                Task { await vm.askLiveRTSPWithGemini(question: nil, rotationDegrees: rotationDegrees) }
+            } label: {
+                VStack(spacing: 6) {
+                    ZStack {
+                        Circle()
+                            .stroke(Color.white, lineWidth: 3.5)
+                            .frame(width: 76, height: 76)
+                        Circle()
+                            .fill(hasLiveFrame ? Color.white : Color.white.opacity(0.3))
+                            .frame(width: 62, height: 62)
+                        if vm.isLiveRTSPAsking {
+                            ProgressView()
+                                .tint(.black)
+                        } else {
+                            Image(systemName: vm.selectedVisionMode.systemImage)
+                                .font(.system(size: 25, weight: .bold))
+                                .foregroundStyle(.black)
+                        }
+                    }
+                    Text("看眼前問")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.white)
+                }
+            }
+            .buttonStyle(.plain)
+            .disabled(!hasLiveFrame || vm.isLiveRTSPAsking)
+
+            Spacer(minLength: 8)
+
+            // 3. Live Voice Question (60pt large prominent mic button!)
+            Button {
+                Task { await vm.toggleLiveRTSPVoiceQuestion(rotationDegrees: rotationDegrees) }
+            } label: {
+                VStack(spacing: 6) {
+                    Image(systemName: voice.isListening ? "waveform" : "mic.fill")
+                        .font(.system(size: 23, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 60, height: 60)
+                        .background(
+                            voice.isListening ? Color.red : Color.blue.opacity(hasLiveFrame ? 0.85 : 0.28),
+                            in: Circle()
+                        )
+                    Text(voice.isListening ? "送出" : "語音問")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
+                }
+            }
+            .buttonStyle(.plain)
+            .disabled(!hasLiveFrame || vm.isLiveRTSPAsking)
+
+            Spacer(minLength: 8)
+
+            // 4. Phone mode: Flip Camera; Glasses mode: Stop Hotspot / Reconnect (56pt large tap target)
+            if isPhoneMode {
+                Button {
+                    phoneCamera.flipCamera()
+                } label: {
+                    VStack(spacing: 6) {
+                        Image(systemName: "camera.rotate.fill")
+                            .font(.system(size: 21, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 56, height: 56)
+                            .background(Color.white.opacity(0.16), in: Circle())
+                        Text(phoneCamera.isFrontCamera ? "切主鏡" : "切前鏡")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.9))
+                    }
+                }
+                .buttonStyle(.plain)
+            } else {
+                Button {
+                    if engine.state == .streaming {
+                        vm.stopRTSPLiveStream(alsoStopHotspot: true)
+                        vm.showRTSPLivePreview = false
+                    } else {
+                        localWiFiIP = BWNovatekClient.localWiFiIPv4Address()
+                        Task { await vm.startRTSPLiveStream(forceResetLiveView: true) }
+                    }
+                } label: {
+                    VStack(spacing: 6) {
+                        Image(systemName: engine.state == .streaming ? "stop.fill" : "arrow.clockwise")
+                            .font(.system(size: 21, weight: .semibold))
+                            .foregroundStyle(engine.state == .streaming ? .red : .white)
+                            .frame(width: 56, height: 56)
+                            .background(Color.white.opacity(0.16), in: Circle())
+                        Text(engine.state == .streaming ? "關熱點" : "重連")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.9))
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 16)
+        .padding(.bottom, 24)
+        .frame(maxWidth: .infinity)
+        .background(
+            LinearGradient(
+                colors: [Color.black.opacity(0.0), Color.black.opacity(0.84)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .ignoresSafeArea(edges: .bottom)
+        )
+    }
+
+    private func refreshNetworkAndAutoConnect() {
+        localWiFiIP = BWNovatekClient.localWiFiIPv4Address()
+        guard isOnGlassesSubnet else { return }
+        switch engine.state {
+        case .idle, .failed:
+            Task { await vm.startRTSPLiveStream() }
+        case .connecting, .streaming:
+            break
+        }
+    }
+}
+
+private struct RTSPVideoDisplayView: UIViewRepresentable {
+    let engine: GlassesRTSPLiveEngine
+    let fillScreen: Bool
+
+    func makeUIView(context: Context) -> SampleBufferHostView {
+        let view = SampleBufferHostView()
+        view.backgroundColor = .black
+        view.displayLayer.videoGravity = fillScreen ? .resizeAspectFill : .resizeAspect
+        engine.displayLayer = view.displayLayer
+        return view
+    }
+
+    func updateUIView(_ uiView: SampleBufferHostView, context: Context) {
+        uiView.displayLayer.videoGravity = fillScreen ? .resizeAspectFill : .resizeAspect
+        if engine.displayLayer !== uiView.displayLayer {
+            engine.displayLayer = uiView.displayLayer
+        }
+    }
+
+    final class SampleBufferHostView: UIView {
+        override class var layerClass: AnyClass {
+            AVSampleBufferDisplayLayer.self
+        }
+
+        var displayLayer: AVSampleBufferDisplayLayer {
+            layer as! AVSampleBufferDisplayLayer
+        }
+    }
+}
+
+private struct PhoneCameraPreviewLayerView: UIViewRepresentable {
+    let session: AVCaptureSession
+    var fillScreen: Bool = true
+
+    func makeUIView(context: Context) -> PreviewHostView {
+        let view = PreviewHostView()
+        view.backgroundColor = .black
+        view.previewLayer.session = session
+        view.previewLayer.videoGravity = fillScreen ? .resizeAspectFill : .resizeAspect
+        return view
+    }
+
+    func updateUIView(_ uiView: PreviewHostView, context: Context) {
+        if uiView.previewLayer.session !== session {
+            uiView.previewLayer.session = session
+        }
+        uiView.previewLayer.videoGravity = fillScreen ? .resizeAspectFill : .resizeAspect
+    }
+
+    final class PreviewHostView: UIView {
+        override class var layerClass: AnyClass {
+            AVCaptureVideoPreviewLayer.self
+        }
+
+        var previewLayer: AVCaptureVideoPreviewLayer {
+            layer as! AVCaptureVideoPreviewLayer
+        }
+    }
+}
+
+// MARK: - 7. R9 MapKit Explorer View (Native iOS 17 MapKit + Local Footprint & AI Missions)
+
+struct ExplorerMapSheetView: View {
+    @EnvironmentObject private var vm: BridgeViewModel
+
+    var body: some View {
+        ExplorerMapContent(vm: vm, explorer: vm.explorer, voice: vm.voice, isEmbedded: false)
+    }
+}
+
+private struct ExplorerMapContent: View {
+    @ObservedObject var vm: BridgeViewModel
+    @ObservedObject var explorer: ExplorerLocationManager
+    @ObservedObject var voice: VoiceAssistantService
+    var isEmbedded: Bool = false
+
+    @State private var cameraPosition: MapCameraPosition = .userLocation(fallback: .automatic)
+    @State private var showHistorySheet = false
+    @State private var showExplorerCamera = false
+    @State private var showPinPrompt = false
+    @State private var pinDraftTitle = ""
+    @State private var pinDraftNote = ""
+    @State private var selectedPin: ExplorerMemoryPin?
+    @State private var showCompanionBubble = true
+    @State private var preferPetReactionText = false
+    @State private var mapHeartBurst = false
+
+    private var companionAura: Color {
+        switch vm.viveeState.shellTheme {
+        case .champagneGold: return Color(red: 0.95, green: 0.62, blue: 0.14)
+        case .auroraCyan: return Color(red: 0.22, green: 0.74, blue: 0.97)
+        case .nebulaViolet: return Color(red: 0.54, green: 0.42, blue: 0.98)
+        case .sakuraPink: return Color(red: 0.96, green: 0.44, blue: 0.68)
+        }
+    }
+
+    private var companionAuraUIColor: UIColor {
+        switch vm.viveeState.shellTheme {
+        case .champagneGold: return UIColor(red: 0.96, green: 0.64, blue: 0.15, alpha: 1.0)
+        case .auroraCyan: return UIColor(red: 0.22, green: 0.74, blue: 0.97, alpha: 1.0)
+        case .nebulaViolet: return UIColor(red: 0.54, green: 0.42, blue: 0.98, alpha: 1.0)
+        case .sakuraPink: return UIColor(red: 0.96, green: 0.44, blue: 0.68, alpha: 1.0)
+        }
+    }
+
+    private var explorerEVEMood: VIVEEMood {
+        if vm.isExplorerAIThinking || vm.isCapturingBLEPhoto { return .think }
+        if voice.isSpeaking { return .speak }
+        if vm.viveeMood == .dizzy || vm.viveeMood == .happy || vm.viveeMood == .curious {
+            return vm.viveeMood
+        }
+        if explorer.trackingState == .recording { return .happy }
+        return vm.viveeMood
+    }
+
+    private var activeCompanionBubbleText: String {
+        if vm.isExplorerAIThinking {
+            return "正在觀察周圍，幫你想一個有趣的探索任務…"
+        }
+        if preferPetReactionText {
+            return vm.viveeBubble
+        }
+        if let mission = vm.explorerAIMission, !mission.isEmpty {
+            return mission
+        }
+        if explorer.trackingState == .recording {
+            return "正跟著你一起探索！看到有趣的事物隨時拍給我看～"
+        }
+        return "準備好和我一起探索了嗎？點我互動，或按下方「任務」出發！"
+    }
+
+    var body: some View {
+        ZStack {
+            Map(position: $cameraPosition) {
+                UserAnnotation()
+
+                // Unlocked ~100 m geographic cells (local fog-clearing exploration footprint)
+                ForEach(explorer.exploredCells, id: \.self) { cell in
+                    MapCircle(center: cell.centerCoordinate, radius: 55)
+                        .stroke(Color.teal.opacity(0.42), lineWidth: 1)
+                        .foregroundStyle(Color.teal.opacity(0.22))
+                }
+
+                // Saved walking routes
+                ForEach(explorer.savedSessions) { session in
+                    if session.coordinates.count >= 2 {
+                        MapPolyline(coordinates: session.coordinates)
+                            .stroke(Color.blue.opacity(0.55), lineWidth: 3)
+                    }
+                }
+
+                // Active live recording route
+                if explorer.activeCoordinates.count >= 2 {
+                    MapPolyline(coordinates: explorer.activeCoordinates)
+                        .stroke(Color.orange, lineWidth: 5)
+                }
+
+                // Local memory / photo pins
+                ForEach(explorer.pins) { pin in
+                    Annotation(pin.title, coordinate: pin.coordinate) {
+                        Button {
+                            selectedPin = pin
+                        } label: {
+                            Image(systemName: pin.symbolName)
+                                .font(.body.weight(.bold))
+                                .foregroundStyle(.white)
+                                .frame(width: 32, height: 32)
+                                .background(
+                                    pin.photoRecordID != nil ? companionAura : Color.teal,
+                                    in: Circle()
+                                )
+                                .overlay(Circle().stroke(Color.white, lineWidth: 2))
+                                .shadow(color: .black.opacity(0.25), radius: 4, y: 2)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .mapStyle(.standard(elevation: .realistic))
+            .mapControls {
+                MapUserLocationButton()
+                MapCompass()
+                MapScaleView()
+            }
+            .ignoresSafeArea(edges: isEmbedded ? [] : .bottom)
+
+            VStack(spacing: 6) {
+                topExplorerHUD
+
+                Spacer()
+
+                if let pin = selectedPin {
+                    selectedPinCard(pin)
+                        .padding(.horizontal, 14)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+
+                floatingEVECompanionRow
+                    .padding(.horizontal, 12)
+
+                bottomExplorerDeck
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, isEmbedded ? 6 : 10)
+            }
+        }
+        .onAppear {
+            explorer.requestLocationAccess()
+            Task {
+                _ = await explorer.resolveCurrentPlaceName()
+            }
+        }
+        .onChange(of: vm.explorerAIMission) { _, newValue in
+            if newValue != nil {
+                preferPetReactionText = false
+                withAnimation(.spring(duration: 0.3)) {
+                    showCompanionBubble = true
+                }
+            }
+        }
+        .onChange(of: vm.viveeHeartBurstID) { _, _ in
+            triggerMapHeartBurst()
+        }
+        .sheet(isPresented: $showHistorySheet) {
+            ExplorerHistorySheet(vm: vm, explorer: explorer)
+        }
+        .fullScreenCover(isPresented: $showExplorerCamera) {
+            QuickCameraPicker { jpegData in
+                Task { await vm.captureExplorerPhotoPin(jpegData, sourceLabel: "手機") }
+            }
+            .ignoresSafeArea()
+        }
+        .alert("新增探索打卡", isPresented: $showPinPrompt) {
+            TextField("地點或標題（可留空自動帶入）", text: $pinDraftTitle)
+            TextField("隨手記一句心得", text: $pinDraftNote)
+            Button("取消", role: .cancel) {
+                pinDraftTitle = ""
+                pinDraftNote = ""
+            }
+            Button("打卡") {
+                explorer.dropPin(title: pinDraftTitle, note: pinDraftNote)
+                pinDraftTitle = ""
+                pinDraftNote = ""
+            }
+        } message: {
+            Text("標記只儲存在你的 iPhone 本機，不會自動上傳。")
+        }
+    }
+
+    private func triggerMapHeartBurst() {
+        withAnimation(.spring(duration: 0.28)) {
+            mapHeartBurst = true
+        }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 850_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.32)) {
+                mapHeartBurst = false
+            }
+        }
+    }
+
+    private var topExplorerHUD: some View {
+        HStack(spacing: 8) {
+            Button {
+                if isEmbedded {
+                    vm.showExplorerMap = true
+                } else {
+                    vm.showExplorerMap = false
+                }
+            } label: {
+                Image(systemName: isEmbedded ? "arrow.up.left.and.arrow.down.right" : "xmark")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(.primary)
+                    .frame(width: 36, height: 36)
+                    .background(.ultraThinMaterial, in: Circle())
+                    .shadow(color: .black.opacity(0.12), radius: 5, y: 2)
+            }
+            .buttonStyle(.plain)
+
+            Spacer(minLength: 4)
+
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(explorer.trackingState == .recording ? Color.orange : Color.teal)
+                    .frame(width: 8, height: 8)
+                Text("\(explorer.explorerRankTitle) · \(explorer.totalExploredCells) 格 · \(String(format: "%.2f", explorer.combinedDistanceKm)) km")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.76)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(.ultraThinMaterial, in: Capsule())
+            .shadow(color: .black.opacity(0.12), radius: 5, y: 2)
+
+            Spacer(minLength: 4)
+
+            Button {
+                showHistorySheet = true
+            } label: {
+                Image(systemName: "list.bullet")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(.primary)
+                    .frame(width: 36, height: 36)
+                    .background(.ultraThinMaterial, in: Circle())
+                    .shadow(color: .black.opacity(0.12), radius: 5, y: 2)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 6)
+    }
+
+    /// True 3D Transparent Floating EVE Companion perched directly over the Map with a collapsible speech bubble!
+    private var floatingEVECompanionRow: some View {
+        HStack(alignment: .bottom, spacing: 6) {
+            ZStack(alignment: .bottom) {
+                VIVEESceneKit3DView(
+                    mood: explorerEVEMood,
+                    accentUIColor: companionAuraUIColor,
+                    accessory: vm.viveeState.activeAccessory,
+                    isBusy: vm.isExplorerAIThinking || voice.isSpeaking,
+                    motionEnabled: false,
+                    airPodsMotionEnabled: vm.viveeState.isAirPodsMotionEnabled,
+                    compactCompanionMode: true,
+                    onTapPet: {
+                        preferPetReactionText = true
+                        withAnimation(.spring(duration: 0.28)) {
+                            showCompanionBubble = true
+                        }
+                        vm.petVIVEEHead()
+                    },
+                    onGentlePet: {
+                        preferPetReactionText = true
+                        withAnimation(.spring(duration: 0.28)) {
+                            showCompanionBubble = true
+                        }
+                        vm.gentlePetVIVEE()
+                    },
+                    onSpinDizzy: {
+                        preferPetReactionText = true
+                        withAnimation(.spring(duration: 0.28)) {
+                            showCompanionBubble = true
+                        }
+                        vm.makeVIVEEDizzy()
+                    },
+                    onShakeDevice: { _ in },
+                    onPeekOut: {}
+                )
+                .frame(width: 96, height: 96)
+                .shadow(color: .black.opacity(0.24), radius: 7, y: 4)
+
+                Text("Lv.\(vm.viveeState.level)")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .shadow(color: .black.opacity(0.14), radius: 3, y: 1)
+                    .offset(y: 2)
+                    .allowsHitTesting(false)
+
+                if mapHeartBurst {
+                    HStack(spacing: 10) {
+                        Image(systemName: "heart.fill")
+                            .font(.system(size: 13))
+                            .foregroundStyle(.pink)
+                        Image(systemName: "heart.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(companionAura)
+                    }
+                    .offset(y: -82)
+                    .transition(.asymmetric(
+                        insertion: .scale(scale: 0.5).combined(with: .opacity),
+                        removal: .offset(y: -16).combined(with: .opacity)
+                    ))
+                    .allowsHitTesting(false)
+                }
+            }
+            .frame(width: 96, height: 98)
+
+            if showCompanionBubble && selectedPin == nil {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 5) {
+                        Text(vm.viveeState.displayName)
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+
+                        if let place = explorer.currentPlaceSummary {
+                            Text(place)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+
+                        Spacer(minLength: 2)
+
+                        Button {
+                            if voice.isSpeaking {
+                                voice.stopSpeaking()
+                            } else {
+                                voice.speak(activeCompanionBubbleText, pitchMultiplier: vm.viveeState.persona.pitch)
+                            }
+                        } label: {
+                            Image(systemName: voice.isSpeaking ? "stop.fill" : "speaker.wave.2.fill")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(voice.isSpeaking ? Color.red : companionAura)
+                                .frame(width: 22, height: 22)
+                                .background(companionAura.opacity(0.14), in: Circle())
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            withAnimation(.easeOut(duration: 0.2)) {
+                                showCompanionBubble = false
+                            }
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 20, height: 20)
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    Text(activeCompanionBubbleText)
+                        .font(.footnote)
+                        .foregroundStyle(.primary)
+                        .lineSpacing(2)
+                        .lineLimit(3)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, 11)
+                .padding(.vertical, 9)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .stroke(Color.white.opacity(0.35), lineWidth: 0.8)
+                )
+                .shadow(color: .black.opacity(0.14), radius: 8, y: 3)
+                .padding(.bottom, 6)
+                .transition(.scale(scale: 0.9, anchor: .bottomLeading).combined(with: .opacity))
+            } else {
+                Spacer(minLength: 0)
+            }
+        }
+    }
+
+    private func selectedPinCard(_ pin: ExplorerMemoryPin) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label(pin.title, systemImage: pin.symbolName)
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                Spacer()
+                Button {
+                    withAnimation { selectedPin = nil }
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+            }
+
+            if !pin.note.isEmpty {
+                Text(pin.note)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(3)
+            }
+
+            HStack(spacing: 8) {
+                if let recordID = pin.photoRecordID {
+                    Button {
+                        vm.showExplorerMap = false
+                        vm.openRecordInGemini(recordID)
+                    } label: {
+                        Label("看照片", systemImage: "photo")
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .tint(.orange)
+                }
+
+                if let gmapsURL = URL(string: "https://www.google.com/maps/search/?api=1&query=\(pin.latitude),\(pin.longitude)") {
+                    Button {
+                        UIApplication.shared.open(gmapsURL)
+                    } label: {
+                        Label("Google 導航", systemImage: "arrow.triangle.turn.up.right.diamond")
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+
+                Spacer(minLength: 0)
+
+                Button(role: .destructive) {
+                    explorer.deletePin(id: pin.id)
+                    selectedPin = nil
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.caption)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+        }
+        .padding(12)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .shadow(color: .black.opacity(0.14), radius: 10, y: 4)
+    }
+
+    private var bottomExplorerDeck: some View {
+        VStack(spacing: 7) {
+            if let status = explorer.statusMessage {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(explorer.trackingState == .recording ? Color.orange : Color.teal)
+                        .frame(width: 6, height: 6)
+                    Text(status)
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.82)
+                    Spacer(minLength: 0)
+                }
+            }
+
+            // Slim Primary Route Control Row
+            HStack(spacing: 8) {
+                switch explorer.trackingState {
+                case .idle:
+                    Button {
+                        preferPetReactionText = false
+                        vm.startExploringWithCompanion()
+                    } label: {
+                        Label("帶\(vm.viveeState.displayName)出發", systemImage: "figure.walk")
+                            .font(.subheadline.weight(.bold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.82)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 4)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.teal)
+
+                case .recording:
+                    Button {
+                        explorer.pauseExploring()
+                    } label: {
+                        Label("暫停", systemImage: "pause.fill")
+                            .font(.subheadline.weight(.bold))
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 4)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.orange)
+
+                    Button {
+                        explorer.stopAndSaveSession()
+                    } label: {
+                        Label("儲存足跡", systemImage: "stop.fill")
+                            .font(.subheadline.weight(.bold))
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 4)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.red)
+
+                case .paused:
+                    Button {
+                        explorer.resumeExploring()
+                    } label: {
+                        Label("繼續", systemImage: "play.fill")
+                            .font(.subheadline.weight(.bold))
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 4)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.teal)
+
+                    Button {
+                        explorer.stopAndSaveSession()
+                    } label: {
+                        Label("儲存足跡", systemImage: "stop.fill")
+                            .font(.subheadline.weight(.bold))
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 4)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.red)
+                }
+            }
+
+            // Slim 4-action bar (zero wrapping under Bold Large Dynamic Type)
+            HStack(spacing: 6) {
+                Button {
+                    explorer.refreshOneShotLocation()
+                    showPinPrompt = true
+                } label: {
+                    VStack(spacing: 2) {
+                        Image(systemName: "mappin.and.ellipse")
+                            .font(.footnote.weight(.semibold))
+                        Text("打卡")
+                            .font(.caption2.weight(.bold))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(.primary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+                    .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    explorer.refreshOneShotLocation()
+                    preferPetReactionText = false
+                    Task { await vm.captureExplorerGlassesPhotoPin() }
+                } label: {
+                    VStack(spacing: 2) {
+                        if vm.isCapturingBLEPhoto {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else {
+                            Image(systemName: "eyeglasses")
+                                .font(.footnote.weight(.semibold))
+                        }
+                        Text("眼鏡")
+                            .font(.caption2.weight(.bold))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(.primary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+                    .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .disabled(vm.isCapturingBLEPhoto || vm.isExplorerAIThinking)
+
+                Button {
+                    explorer.refreshOneShotLocation()
+                    preferPetReactionText = false
+                    showExplorerCamera = true
+                } label: {
+                    VStack(spacing: 2) {
+                        Image(systemName: "camera.fill")
+                            .font(.footnote.weight(.semibold))
+                        Text("手機")
+                            .font(.caption2.weight(.bold))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(.primary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+                    .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .disabled(vm.isExplorerAIThinking)
+
+                Button {
+                    preferPetReactionText = false
+                    withAnimation(.spring(duration: 0.25)) {
+                        showCompanionBubble = true
+                    }
+                    Task { await vm.askGeminiExplorerMission() }
+                } label: {
+                    VStack(spacing: 2) {
+                        if vm.isExplorerAIThinking {
+                            ProgressView()
+                                .controlSize(.small)
+                        } else {
+                            Image(systemName: "sparkles")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(companionAura)
+                        }
+                        Text("任務")
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(companionAura)
+                            .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+                    .background(companionAura.opacity(0.14), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .disabled(vm.isExplorerAIThinking)
+            }
+        }
+        .padding(10)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .shadow(color: .black.opacity(0.15), radius: 8, y: 3)
+    }
+}
+
+private struct ExplorerHistorySheet: View {
+    @ObservedObject var vm: BridgeViewModel
+    @ObservedObject var explorer: ExplorerLocationManager
+    @Environment(\.dismiss) private var dismiss
+    @State private var confirmClearAll = false
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("探索成就（僅儲存在本機）") {
+                    LabeledContent("探索稱號", value: explorer.explorerRankTitle)
+                    LabeledContent("已解鎖區塊", value: "\(explorer.totalExploredCells) 格")
+                    LabeledContent("約涵蓋面積", value: String(format: "%.2f km²", explorer.exploredAreaKm2))
+                    LabeledContent("累計里程", value: String(format: "%.2f km", explorer.combinedDistanceKm))
+                    LabeledContent("足跡打卡", value: "\(explorer.pins.count) 處")
+                }
+
+                Section("匯出與隱私") {
+                    ShareLink(
+                        item: explorer.buildGPX(),
+                        preview: SharePreview("BW1300_Explorer.gpx")
+                    ) {
+                        Label("匯出全部足跡為 GPX", systemImage: "square.and.arrow.up")
+                    }
+                    .disabled(explorer.savedSessions.isEmpty && explorer.pins.isEmpty)
+
+                    Button(role: .destructive) {
+                        confirmClearAll = true
+                    } label: {
+                        Label("清除所有本機探索資料", systemImage: "trash")
+                    }
+                    .disabled(explorer.savedSessions.isEmpty && explorer.pins.isEmpty && explorer.exploredCells.isEmpty)
+                }
+
+                if !explorer.pins.isEmpty {
+                    Section("足跡打卡（\(explorer.pins.count)）") {
+                        ForEach(explorer.pins) { pin in
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack {
+                                    Text(pin.title)
+                                        .font(.subheadline.weight(.semibold))
+                                    Spacer()
+                                    Text(pin.createdAt.formatted(date: .abbreviated, time: .shortened))
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                                if !pin.note.isEmpty {
+                                    Text(pin.note)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .swipeActions {
+                                Button(role: .destructive) {
+                                    explorer.deletePin(id: pin.id)
+                                } label: {
+                                    Label("刪除", systemImage: "trash")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Section("路線紀錄（\(explorer.savedSessions.count)）") {
+                    if explorer.savedSessions.isEmpty {
+                        Text("尚未有路線紀錄。點「開始探索」走走看就能解鎖區域並留下路線！")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(explorer.savedSessions) { session in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(session.title)
+                                    .font(.subheadline.weight(.semibold))
+                                Text(
+                                    String(
+                                        format: "%.2f km · 新解鎖 %d 格 · %d 個座標點",
+                                        session.distanceMeters / 1000.0,
+                                        session.unlockedCellCount,
+                                        session.points.count
+                                    )
+                                )
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            }
+                            .swipeActions {
+                                Button(role: .destructive) {
+                                    explorer.deleteSession(id: session.id)
+                                } label: {
+                                    Label("刪除", systemImage: "trash")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("探索日誌")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") { dismiss() }
+                }
+            }
+            .alert("清除所有本機探索資料？", isPresented: $confirmClearAll) {
+                Button("取消", role: .cancel) {}
+                Button("全部清除", role: .destructive) {
+                    explorer.clearAllData()
+                }
+            } message: {
+                Text("這會刪除 iPhone 上所有已解鎖區域、路線紀錄與打卡標記，且無法復原。")
+            }
+        }
+    }
+}
+

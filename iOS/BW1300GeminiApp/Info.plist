@@ -31,6 +31,8 @@
 	<string>用於透過 BLE 連線至 BW1300 智慧眼鏡、查詢電量並喚醒眼鏡 Wi-Fi 熱點。</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>用於透過眼鏡本地 Wi-Fi（192.168.1.254）唯讀取得照片清單並下載照片至本機。</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>用於在探索地圖上記錄你的散步路線、解鎖探索區域與建立本地旅遊足跡，所有定位紀錄僅儲存在你的 iPhone 本機。</string>
 	<key>NSCameraUsageDescription</key>
 	<string>用於拍攝眼前畫面並立即交給 Gemini 分析與語音回答。</string>
 	<key>NSMicrophoneUsageDescription</key>

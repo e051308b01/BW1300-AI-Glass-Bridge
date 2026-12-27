@@ -1,8 +1,9 @@
-# BW1300 AI Glass Bridge
+# 視界 AI（BW1300 AI Glass Bridge）
 
-獨立於原廠 App 的 **BW1300（Ergotech Aero Sight）智慧眼鏡 × Gemini AI 隨身橋接專案**，包含正式版 **iOS App（v1.0.0-ios）**、跨平台 **SharedCore Swift Package**，以及既有 **macOS 基線快照（R6-E17F5G）**。
+獨立於原廠 App 的 **BW1300（Ergotech Aero Sight）智慧眼鏡 × iPhone × Gemini AI 隨身橋接專案**，包含最新正式版 **iOS App（`v1.1.0-ios`）**、跨平台 **SharedCore Swift Package**，以及既有 **macOS 基線快照（R6-E17F5G）**。
 
-> 完整 iPhone 安裝與日常使用說明，請見 **[iOS 操作手冊 (`iOS/README.md`)](iOS/README.md)**。
+> - 完整 iPhone 安裝與日常使用說明：請見 **[iOS 操作手冊 (`iOS/README.md`)](iOS/README.md)**  
+> - 後續開發排程與架構守則（R4–R9）：請見 **[開發路線圖 (`DEVELOPMENT_ROADMAP.md`)](DEVELOPMENT_ROADMAP.md)**
 
 ---
 
@@ -10,20 +11,19 @@
 
 | 目錄 | 說明 |
 | --- | --- |
-| `iOS/BW1300GeminiApp/` | **iOS 17+ 原生 SwiftUI App（v1.0.0-ios）**：BW1300 眼鏡自動連線與按鍵觸發問 AI、即時同聲傳譯、3D 互動口袋夥伴、Siri 捷徑整合、Apple 原生 HIG 介面。 |
-| `SharedCore/` | 純 Swift 共用核心套件（`BW1300SharedCore`）：E09 BLE 封包編解碼、Novatek HTTP/RTSP 唯讀媒體客戶端、Gemini 多模態 API 客戶端（支援自動模型備援）。 |
-| `macOS/`、`Helpers/`、`Labs/`、`BuildArchive/` | 已驗證的 macOS 里程碑 **R6-E17F5G** 凍結基線（受 `release_manifest.json` SHA-256 保護）。 |
+| `iOS/BW1300GeminiApp/` | **iOS 17+ 原生 SwiftUI App（視界 AI · `v1.1.0-ios`）**：BW1300 眼鏡＋iPhone 雙鏡頭即時預覽、Gemini Live 即時通話與 Google 搜尋、Gemini 4 Live Translate 端到端同聲傳譯、3D 互動口袋夥伴、MapKit 探索地圖、BLE 靜默待機與 Siri 捷徑整合。 |
+| `SharedCore/` | 純 Swift 共用核心套件（`BW1300SharedCore`）：E09 BLE 封包編解碼（含非破壞性熱點關閉 `0x67 00` / `0x39 00`）、Novatek HTTP/RTSP 唯讀媒體客戶端、Gemini 多模態 API 客戶端。 |
+| `macOS/`、`Helpers/`、`Labs/`、`BuildArchive/` | 已驗證的 macOS 里程碑 **R6-E17F5G** 凍結基線（受 `release_manifest.json` SHA-256 保護，不可異動）。 |
 
 ---
 
-## iOS v1.0.0 亮點總覽
+## iOS `v1.1.0-ios` 核心功能總覽
 
-- **智慧眼鏡免切 Wi-Fi 即問即聽**：開啟 App 自動連上 BW1300 藍牙，按右鏡腳拍照鍵（鎖螢幕也有效）即可透過 Gemini 分析眼前畫面並由眼鏡耳機朗讀；連上眼鏡 Wi-Fi 時自動抓取高清原圖並可存入 iPhone 相簿。
-- **即時同聲傳譯（英／韓／日 ⇄ 繁中）**：預設「iPhone 收音＋眼鏡 A2DP 耳機播報」分離路由，消除 HFP 提示音，支援語速調整、一鍵 AI 整理重點與淺／深雙模式。
-- **3D 互動口袋夥伴**：Metal 加速 SceneKit 3D 造型、季節動態場景（聖誕樹與飄雪、櫻花、夏夜星空、秋楓、冬日極光）、3D 頭飾換裝、360° 拖曳旋轉、輕撫呼嚕震動、iPhone 傾斜／搖晃體感、AirPods Pro 耳機陀螺儀連動、發呆邊緣探頭與主動找話題，名稱可於設定自由修改。
-- **Siri 免開 App 語音提問**：內建 App Intents，設定純中文「捷徑」即可直接喊 Siri 問 Gemini。
-
-詳細設定與操作教學請閱讀 **[`iOS/README.md`](iOS/README.md)**。
+- **雙鏡頭即時預覽（眼鏡 RTSP ＋ iPhone 相機）**：純 Swift UDP/TCP RTSP 串流與 VideoToolbox H.264 硬體解碼，支援 5 大 AI 視覺模式（一般詳解／語言老師／導遊／購物／閱讀），連著眼鏡 Wi-Fi 時自動透過行動網路呼叫 Gemini。
+- **Gemini 4 Live Translate 同聲傳譯（免連眼鏡也能用）**：端到端語音直譯（`gemini-4-live-translate`），自動偵測 70+ 語言直譯為台灣繁中、聽到中文自動靜音、支援原聲複刻或自然中文聲線，頁面上提供單一播放裝置切換（AirPods／眼鏡／手機喇叭防回音），並保留系統語音辨識為備援。
+- **Gemini Live 即時語音與視覺通話**：串流 `gemini-live-1` 雙工語音（含 Google 搜尋與即時鏡頭畫面），搭配低延遲環形音訊緩衝。
+- **3D 互動口袋夥伴 × 探索地圖（R9 核心）**：SceneKit 3D EVE 造型、季節場景與 3D 頭飾換裝、360° 旋轉與體感互動；切換至探索地圖時，透明 3D EVE 直接懸浮在地圖上陪伴探索、記錄本機足跡格與拍照打卡（支援 GPX 匯出與 Google 導航）。
+- **智慧眼鏡靜默待機與藍牙快拍**：按右鏡腳實體鍵（鎖螢幕也有效）即可透過 Gemini 分析眼前畫面並播報；退背景／同步完成／關閉預覽 25 秒後自動關閉閒置眼鏡 Wi-Fi 熱點並靜默維持 BLE 連線，消除搜尋提示音。
 
 ---
 

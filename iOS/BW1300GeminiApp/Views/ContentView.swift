@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Pure Apple first-party semantic design tokens — automatically adapts to Light & Dark mode
 /// while keeping a light, airy, uncluttered iOS native feel.
@@ -33,7 +34,7 @@ struct ContentView: View {
         TabView(selection: $vm.selectedTab) {
             GlassesSyncView()
                 .tabItem {
-                    Label("眼鏡", systemImage: "eyeglasses")
+                    Label("視界", systemImage: "sunglasses.fill")
                 }
                 .tag(AppTab.sync)
 
@@ -56,9 +57,17 @@ struct ContentView: View {
                 .tag(AppTab.settings)
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active {
+            switch phase {
+            case .active:
                 Task { await vm.handleAppBecameActive() }
+            case .background:
+                vm.handleAppEnteredBackground()
+            default:
+                break
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willTerminateNotification)) { _ in
+            vm.handleAppWillTerminate()
         }
         .task {
             await vm.handleAppBecameActive()
@@ -75,6 +84,14 @@ struct ContentView: View {
         }
         .fullScreenCover(isPresented: $vm.showInterpreter) {
             SimultaneousInterpreterSheetView()
+                .environmentObject(vm)
+        }
+        .fullScreenCover(isPresented: $vm.showRTSPLivePreview) {
+            GlassesRTSPLivePreviewView()
+                .environmentObject(vm)
+        }
+        .fullScreenCover(isPresented: $vm.showExplorerMap) {
+            ExplorerMapSheetView()
                 .environmentObject(vm)
         }
     }

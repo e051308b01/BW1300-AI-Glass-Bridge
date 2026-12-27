@@ -11,6 +11,13 @@ enum AppTab: Hashable {
     case settings
 }
 
+enum PetTabMode: String, CaseIterable, Identifiable {
+    case companion
+    case explorer
+
+    var id: String { rawValue }
+}
+
 enum SyncStage: Equatable {
     case idle
     case wakingWiFi
@@ -23,8 +30,13 @@ enum SyncStage: Equatable {
 final class BridgeViewModel: ObservableObject {
     let ble = GlassesBLEManager.shared
     let wifi = GlassesWiFiManager()
+    let rtspEngine = GlassesRTSPLiveEngine()
+    let phoneCamera = PhoneLiveCameraEngine()
     let mediaStore = LocalMediaStore()
+    let explorer = ExplorerLocationManager()
     let voice = VoiceAssistantService()
+    let liveVoice = GeminiLiveVoiceEngine()
+    let liveTranslate = GeminiLiveTranslateEngine()
     let interpreter = LiveInterpreterEngine()
     private let novatek = BWNovatekClient()
 
@@ -44,17 +56,45 @@ final class BridgeViewModel: ObservableObject {
     @Published var photoSaveFeedback: String?
 
     // Pure voice/text Gemini assistant & quick phone camera-to-Gemini
-    @Published var showVoiceAssistant = false
+    @Published var showVoiceAssistant = false {
+        didSet { if !showVoiceAssistant && oldValue { invalidateVoiceRequest() } }
+    }
+    private var voiceRequestGeneration = UUID()
+    private var rtspQuestionGeneration = UUID()
+    private var interpreterGeneration = UUID()
+    private var interpreterPlaybackOrder: [UUID] = []
+    private var interpreterPlaybackReady: [UUID: String] = [:]
+
+    private func invalidateVoiceRequest() {
+        voiceRequestGeneration = UUID()
+        isVoiceAsking = false
+    }
+
+    private func invalidateRTSPQuestion() {
+        rtspQuestionGeneration = UUID()
+        isLiveRTSPAsking = false
+    }
+
+    private func invalidateInterpreterRequests() {
+        interpreterGeneration = UUID()
+        interpreterPlaybackOrder.removeAll()
+        interpreterPlaybackReady.removeAll()
+        for index in interpreterSegments.indices where interpreterSegments[index].isTranslating {
+            interpreterSegments[index].isTranslating = false
+        }
+        interpreter.stopSpeaking()
+    }
     @Published var showQuickCamera = false
     @Published var activeVoiceSessionID: UUID?
     @Published var voiceChatHistory: [BWGeminiChatTurn] = []
     @Published var isVoiceAsking = false
 
-    // Simultaneous Interpretation (英 / 韓 / 日 ⇄ 繁中)
+    // Simultaneous Interpretation (Gemini 4 Live Translate + Legacy Fallback, standalone without glasses)
     @Published var showInterpreter = false
     @Published var interpreterSegments: [InterpreterSegment] = []
     @Published var interpreterMuted = false
     @Published var interpreterError: String?
+    @Published var suggestLegacyInterpreterFallback = false
     @Published var interpreterSaveNotice: String?
     @Published var isSummarizingInterpreter = false
     @Published var interpreterSummary: String?
@@ -76,11 +116,31 @@ final class BridgeViewModel: ObservableObject {
     private var viveeMoodResetTask: Task<Void, Never>?
 
     // Experimental direct glasses live-view / remote shutter / BLE AA15 direct photo
+    @Published var showRTSPLivePreview = false
+    @Published var livePreviewUsePhoneCamera = false
+
+    // R9 MapKit Explorer UI state
+    @Published var petSubMode: PetTabMode = .companion
+    @Published var showExplorerMap = false
+    @Published var explorerAIMission: String?
+    @Published var isExplorerAIThinking = false
+    @Published var rtspSnapshotFeedback: String?
+    @Published var isLiveRTSPAsking = false
+    @Published var liveRTSPLastQuestion: String?
+    @Published var liveRTSPLastReply: String?
+    @Published var liveRTSPLastError: String?
+    @Published var liveRTSPChatHistory: [BWGeminiChatTurn] = []
+    @Published var liveRTSPTransportBadge: String?
+    @Published var isLiveRTSPProactiveEnabled = false
     @Published var isCapturingBLEPhoto = false
     @Published var isLiveLooking = false
     @Published var liveCameraProbeReport: String?
 
     private var wifiPollTask: Task<Void, Never>?
+    private var rtspAutoResetAttempted = false
+    private var rtspConnectTaskID: UUID?
+    private var liveRTSPProactiveTask: Task<Void, Never>?
+    private var liveHotspotIdleShutoffTask: Task<Void, Never>?
 
     // Non-secret persisted preferences
     @Published var bleDevicePrefix: String {
@@ -120,6 +180,9 @@ final class BridgeViewModel: ObservableObject {
     @Published var autoAskOnGlassesButtonPhoto: Bool {
         didSet { UserDefaults.standard.set(autoAskOnGlassesButtonPhoto, forKey: "bw1300.ios.autoAskOnGlassesButton") }
     }
+    @Published var selectedVisionMode: BWGeminiVisionMode {
+        didSet { UserDefaults.standard.set(selectedVisionMode.rawValue, forKey: "bw1300.ios.visionMode") }
+    }
     @Published var interpreterSource: InterpreterLanguage {
         didSet { UserDefaults.standard.set(interpreterSource.rawValue, forKey: "bw1300.ios.interpreterSource") }
     }
@@ -131,6 +194,18 @@ final class BridgeViewModel: ObservableObject {
             UserDefaults.standard.set(interpreterSpeechRate.rawValue, forKey: "bw1300.ios.interpreterSpeechRate")
             interpreter.speechRate = interpreterSpeechRate
         }
+    }
+    @Published var interpreterEngineMode: InterpreterEngineMode {
+        didSet { UserDefaults.standard.set(interpreterEngineMode.rawValue, forKey: "bw1300.ios.interpreterEngineMode") }
+    }
+    @Published var interpreterHeadsetMode: InterpreterHeadsetMode {
+        didSet {
+            UserDefaults.standard.set(interpreterHeadsetMode.rawValue, forKey: "bw1300.ios.interpreterHeadsetMode")
+            interpreter.headsetMode = interpreterHeadsetMode
+        }
+    }
+    @Published var interpreterVoiceStyle: InterpreterVoiceStyle {
+        didSet { UserDefaults.standard.set(interpreterVoiceStyle.rawValue, forKey: "bw1300.ios.interpreterVoiceStyle") }
     }
 
     // Keychain presence indicators
@@ -175,6 +250,8 @@ final class BridgeViewModel: ObservableObject {
         self.attachOCRToGemini = d.object(forKey: "bw1300.ios.attachOCR") as? Bool ?? true
         self.enableGoogleSearch = d.object(forKey: "bw1300.ios.enableGoogleSearch") as? Bool ?? false
         self.autoAskOnGlassesButtonPhoto = d.object(forKey: "bw1300.ios.autoAskOnGlassesButton") as? Bool ?? true
+        self.selectedVisionMode = d.string(forKey: "bw1300.ios.visionMode")
+            .flatMap(BWGeminiVisionMode.init(rawValue:)) ?? .standard
         let initialSource = d.string(forKey: "bw1300.ios.interpreterSource")
             .flatMap(InterpreterLanguage.init(rawValue:)) ?? .english
         let savedTarget = d.string(forKey: "bw1300.ios.interpreterTarget")
@@ -187,6 +264,14 @@ final class BridgeViewModel: ObservableObject {
             .flatMap(InterpreterSpeechRate.init(rawValue:)) ?? .normal
         self.interpreterSpeechRate = savedRate
         interpreter.speechRate = savedRate
+        self.interpreterEngineMode = d.string(forKey: "bw1300.ios.interpreterEngineMode")
+            .flatMap(InterpreterEngineMode.init(rawValue:)) ?? .geminiLiveTranslate
+        let savedHeadset = d.string(forKey: "bw1300.ios.interpreterHeadsetMode")
+            .flatMap(InterpreterHeadsetMode.init(rawValue:)) ?? .airPods
+        self.interpreterHeadsetMode = savedHeadset
+        interpreter.headsetMode = savedHeadset
+        self.interpreterVoiceStyle = d.string(forKey: "bw1300.ios.interpreterVoiceStyle")
+            .flatMap(InterpreterVoiceStyle.init(rawValue:)) ?? .voiceReplication
         if let rawPet = d.data(forKey: "bw1300.ios.viveeStateJSON"),
            let decodedPet = try? JSONDecoder().decode(VIVEEPetState.self, from: rawPet) {
             self.viveeState = decodedPet
@@ -199,6 +284,16 @@ final class BridgeViewModel: ObservableObject {
         ble.onUnsolicitedBLEPhoto = { [weak self] jpegData in
             Task { @MainActor [weak self] in
                 await self?.handleUnsolicitedGlassesBLEPhoto(jpegData)
+            }
+        }
+
+        explorer.onNewCellUnlocked = { [weak self] totalCells in
+            guard let self else { return }
+            self.viveeState.affinity += 1
+            if totalCells == 1 || totalCells % 5 == 0 {
+                self.viveeHeartBurstID += 1
+                self.viveeBubble = "我們一起解鎖了第 \(totalCells) 個新區域！繼續走走看吧。"
+                self.setVIVEETemporaryMood(.happy, durationSeconds: 3.0)
             }
         }
 
@@ -216,6 +311,44 @@ final class BridgeViewModel: ObservableObject {
 
         interpreter.onEngineError = { [weak self] message in
             self?.interpreterError = message
+        }
+
+        liveTranslate.onCommitLivePair = { [weak self] sourceText, translatedText in
+            guard let self else { return }
+            let src = sourceText.trimmingCharacters(in: .whitespacesAndNewlines)
+            let tgt = translatedText.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !src.isEmpty || !tgt.isEmpty else { return }
+            let seg = InterpreterSegment(
+                sourceLanguage: self.interpreterSource,
+                targetLanguage: self.interpreterTarget,
+                sourceText: src.isEmpty ? "（自動偵測語音）" : src,
+                translatedText: tgt.isEmpty ? nil : tgt,
+                isTranslating: false
+            )
+            self.interpreterSegments.append(seg)
+            self.interpreterError = nil
+            self.suggestLegacyInterpreterFallback = false
+        }
+
+        liveTranslate.onEngineError = { [weak self] message, suggestFallback in
+            guard let self else { return }
+            self.interpreterError = message
+            self.suggestLegacyInterpreterFallback = suggestFallback
+        }
+
+        liveVoice.onCompleteTurn = { [weak self] userText, modelText in
+            guard let self else { return }
+            var turns: [BWGeminiChatTurn] = []
+            if !userText.isEmpty {
+                turns.append(BWGeminiChatTurn(role: .user, text: userText))
+            }
+            if !modelText.isEmpty {
+                turns.append(BWGeminiChatTurn(role: .model, text: modelText))
+            }
+            guard !turns.isEmpty else { return }
+            let sid = self.mediaStore.appendVoiceTurns(turns, sessionID: self.activeVoiceSessionID)
+            self.activeVoiceSessionID = sid
+            self.voiceChatHistory.append(contentsOf: turns)
         }
 
         // Automatically connect BLE on launch so user never has to tap "查電量" manually.
@@ -255,10 +388,16 @@ final class BridgeViewModel: ObservableObject {
 
     // MARK: - App Foreground Auto-Detection
 
+    /// Prevents background `cmd=3015` photo auto-sync from hijacking Novatek LiveView mode during/right after RTSP preview.
+    private var suppressAutoSyncUntil: Date = .distantPast
+
     /// Called whenever user switches back from iOS Wi-Fi Settings (or opens the app).
     func handleAppBecameActive() async {
         mediaStore.reloadVoiceSessions()
         ble.startAutoConnect(devicePrefix: bleDevicePrefix)
+        guard !showRTSPLivePreview, Date() >= suppressAutoSyncUntil else {
+            return
+        }
         // Silently probe 192.168.1.254 with short timeout to detect glasses Wi-Fi automatically.
         let quickProbeClient = makeQuickProbeClient()
         if let items = try? await quickProbeClient.fetchMediaList() {
@@ -274,6 +413,46 @@ final class BridgeViewModel: ObservableObject {
         } else {
             isOnGlassesWiFi = false
         }
+    }
+
+    /// Called when the user switches away or locks iPhone (App stays in background):
+    /// stops idle glasses Wi-Fi hotspot & releases unused HFP audio routes, while keeping BLE AA12 alive
+    /// so BW1300 remains quietly connected (blue steady) instead of entering search/beep mode.
+    func handleAppEnteredBackground() {
+        liveHotspotIdleShutoffTask?.cancel()
+        liveHotspotIdleShutoffTask = nil
+        let allowWiFiStayOpen = showRTSPLivePreview || syncStage != .idle
+        ble.prepareForBackground(allowWiFiStayOpen: allowWiFiStayOpen)
+
+        if !liveVoice.isConnected && !liveVoice.isConnecting && !liveTranslate.isRunning && !liveTranslate.isConnecting && !interpreter.isRunning && !voice.isListening && !voice.isSpeaking {
+            voice.resetAudioRoute()
+        }
+    }
+
+    /// Called right before iOS force-terminates the app: shuts down any active glasses Wi-Fi hotspot
+    /// so the Novatek AP doesn't stay stuck broadcasting/beeping after the BLE socket closes.
+    func handleAppWillTerminate() {
+        liveHotspotIdleShutoffTask?.cancel()
+        liveHotspotIdleShutoffTask = nil
+        if showRTSPLivePreview {
+            rtspEngine.stop()
+        }
+        ble.prepareForTermination()
+    }
+
+    func stopAllGlassesWiFi() {
+        liveHotspotIdleShutoffTask?.cancel()
+        liveHotspotIdleShutoffTask = nil
+        ble.stopAllGlassesWiFi(force: true)
+    }
+
+    func disconnectGlassesCleanly() {
+        liveHotspotIdleShutoffTask?.cancel()
+        liveHotspotIdleShutoffTask = nil
+        if showRTSPLivePreview {
+            stopRTSPLiveStream(alsoStopHotspot: true)
+        }
+        ble.disconnect()
     }
 
     // MARK: - Smart Unified Sync Flow
@@ -422,11 +601,14 @@ final class BridgeViewModel: ObservableObject {
         if let ssid = joinedSSIDToLeave, autoLeaveWiFiAfterSync {
             try? await wifi.requestLeaveGlasses(ssid: ssid)
             isOnGlassesWiFi = false
+            ble.stopAllGlassesWiFi()
             try? await Task.sleep(nanoseconds: 1_500_000_000)
             if let id = latestRecord?.id, hasGeminiAPIKey {
                 openRecordInGemini(id)
                 await analyzeRecordWithGemini(id, speakResult: autoSpeakAnswers)
             }
+        } else if autoLeaveWiFiAfterSync {
+            ble.stopAllGlassesWiFi()
         }
     }
 
@@ -552,6 +734,10 @@ final class BridgeViewModel: ObservableObject {
 
     func openVoiceSession(_ id: UUID) {
         guard let session = mediaStore.voiceSessions.first(where: { $0.id == id }) else { return }
+        invalidateVoiceRequest()
+        if liveVoice.isConnected || liveVoice.isConnecting {
+            liveVoice.disconnect(userInitiated: true, clearHistoryHandle: true)
+        }
         activeVoiceSessionID = session.id
         voiceChatHistory = session.turns
         lastErrorMessage = nil
@@ -561,6 +747,10 @@ final class BridgeViewModel: ObservableObject {
     func openVoiceAssistant(startFresh: Bool = false) {
         lastErrorMessage = nil
         if startFresh {
+            invalidateVoiceRequest()
+            if liveVoice.isConnected || liveVoice.isConnecting {
+                liveVoice.disconnect(userInitiated: true, clearHistoryHandle: true)
+            }
             activeVoiceSessionID = nil
             voiceChatHistory = []
         } else if activeVoiceSessionID == nil, let latest = mediaStore.voiceSessions.first {
@@ -575,7 +765,9 @@ final class BridgeViewModel: ObservableObject {
         guard !isVoiceAsking, !trimmed.isEmpty else { return }
         isVoiceAsking = true
         lastErrorMessage = nil
-        defer { isVoiceAsking = false }
+        let generation = voiceRequestGeneration
+        let requestSessionID = activeVoiceSessionID
+        defer { if generation == voiceRequestGeneration { isVoiceAsking = false } }
 
         do {
             let client = try makeGeminiClient()
@@ -584,26 +776,85 @@ final class BridgeViewModel: ObservableObject {
                 question: trimmed,
                 history: voiceChatHistory
             )
+            guard generation == voiceRequestGeneration, !Task.isCancelled else { return }
             let newTurns = [
                 BWGeminiChatTurn(role: .user, text: trimmed),
                 BWGeminiChatTurn(role: .model, text: reply)
             ]
-            let sid = mediaStore.appendVoiceTurns(newTurns, sessionID: activeVoiceSessionID)
+            let sid = mediaStore.appendVoiceTurns(newTurns, sessionID: requestSessionID)
             activeVoiceSessionID = sid
             voiceChatHistory.append(contentsOf: newTurns)
             if autoSpeakAnswers {
                 voice.speak(reply)
             }
         } catch {
+            guard generation == voiceRequestGeneration, !Task.isCancelled else { return }
             lastErrorMessage = friendlyGeminiError(error)
         }
     }
 
     func clearVoiceChat() {
+        invalidateVoiceRequest()
         voice.stopSpeaking()
+        liveVoice.resetSessionMemory()
         activeVoiceSessionID = nil
         voiceChatHistory.removeAll()
         lastErrorMessage = nil
+    }
+
+    func toggleGeminiLiveVoice() async {
+        if liveVoice.isConnected || liveVoice.isConnecting {
+            stopGeminiLiveVoice()
+        } else {
+            await startGeminiLiveVoice()
+        }
+    }
+
+    func startGeminiLiveVoice() async {
+        lastErrorMessage = nil
+        liveVoice.lastErrorMessage = nil
+        guard let apiKey = KeychainStore.read(
+            service: KeychainSecretKey.geminiService,
+            account: KeychainSecretKey.geminiAccount
+        )?.trimmingCharacters(in: .whitespacesAndNewlines), !apiKey.isEmpty else {
+            liveVoice.lastErrorMessage = "尚未設定 Gemini API Key，請先到「設定」頁輸入。"
+            return
+        }
+
+        // Ensure other audio engines release the session cleanly before opening full-duplex voice chat.
+        if liveTranslate.isRunning || liveTranslate.isConnecting {
+            liveTranslate.stop(deactivateAudioSession: false, userInitiated: false)
+        }
+        if interpreter.isRunning {
+            invalidateInterpreterRequests()
+            interpreter.stop(deactivateAudioSession: false)
+        }
+        voice.resetAudioRoute()
+
+        let onGlassesSubnet = isOnGlassesWiFi && (BWNovatekClient.localWiFiIPv4Address()?.hasPrefix("192.168.1.") == true)
+        let useSearch = liveVoice.liveGoogleSearchEnabled
+        let searchRule = useSearch
+            ? "你具備即時 Google 搜尋工具，當使用者詢問最新展覽、新聞、天氣、價格、營業時間或任何即時資訊時，請直接呼叫 Google 搜尋查詢最新結果後自然回答。"
+            : ""
+        let systemPrompt = """
+        你是一位透過智慧眼鏡、耳機或手機與使用者即時對話的 AI 語音與視覺夥伴。
+        請一律使用自然、口語、親切的台灣繁體中文回答（若使用者改講其他語言，則配合該語言回答）。
+        若使用者開啟相機畫面，你會即時看到眼前的影像，請直接針對畫面中的物體、文字或場景自然互動，不用要求對方重新拍照。
+        \(searchRule)
+        回答請簡短流暢、像真人聊天一樣，不要唸出 Markdown 符號、星號或條列編號，重點控制在 2 到 4 句內，方便隨時互動與打斷。
+        """
+
+        await liveVoice.connect(
+            apiKey: apiKey,
+            model: GeminiLiveVoiceEngine.defaultModel,
+            systemPrompt: systemPrompt,
+            preferCellular: onGlassesSubnet,
+            enableGoogleSearch: useSearch
+        )
+    }
+
+    func stopGeminiLiveVoice() {
+        liveVoice.disconnect(userInitiated: true, clearHistoryHandle: false)
     }
 
     // MARK: - Direct Glasses Lens (HD Wi-Fi First + Enhanced BLE AA15 Fallback)
@@ -723,6 +974,374 @@ final class BridgeViewModel: ObservableObject {
     }
 
     // MARK: - Experimental Direct Glasses Lens Over Wi-Fi (Novatek LiveView / RTSP)
+
+    /// Stage 1 Step 1: Send BLE `0x67 30` to wake BW1300 in Live Preview / RTSP Wi-Fi mode.
+    func wakeLivePreviewWiFi0x67() async {
+        guard !isLiveLooking else { return }
+        isLiveLooking = true
+        lastErrorMessage = nil
+        defer { isLiveLooking = false }
+
+        do {
+            let ssid = try await ble.wakeLivePreviewWiFi(
+                devicePrefix: bleDevicePrefix,
+                fallbackSSID: fallbackSSID
+            )
+            let recentBLE = ble.eventLog.prefix(4).map { "[\($0.direction)] \($0.summary) \($0.rawHex)" }.joined(separator: "\n")
+            liveCameraProbeReport = """
+            【步驟 1：直播 Wi-Fi 喚醒完成 (0x67)】
+            目標熱點：\(ssid)
+            請確認 iPhone 右上角已連上眼鏡 Wi-Fi（非 4G/5G），再點「步驟 2：掃描 RTSP SDP」。
+
+            最近 BLE 封包：
+            \(recentBLE)
+            """
+        } catch {
+            let recentBLE = ble.eventLog.prefix(4).map { "[\($0.direction)] \($0.summary) \($0.rawHex)" }.joined(separator: "\n")
+            liveCameraProbeReport = """
+            【步驟 1：0x67 喚醒結果】
+            訊息：\(error.localizedDescription)
+
+            最近 BLE 封包：
+            \(recentBLE)
+            """
+        }
+    }
+
+    /// Stage 1 Step 2: Sweep Novatek CGI (`3012`, `3001=1`, `2015=1`, `2019`), MJPEG `:8192`,
+    /// and RTSP `DESCRIBE` across `:554/xxx.mov`, `:8554/ch0`, `:554/live`, `:8554/live`.
+    func runFullRTSPSDPProbe() async {
+        guard !isLiveLooking else { return }
+        isLiveLooking = true
+        lastErrorMessage = nil
+        defer { isLiveLooking = false }
+
+        let report = await novatek.probeAllLiveStreamEndpoints()
+        let recentBLE = ble.eventLog.prefix(5).map { "[\($0.direction)] \($0.summary) \($0.rawHex)" }.joined(separator: "\n")
+        liveCameraProbeReport = """
+        \(report.formattedReport)
+
+        --- 最近 BLE 紀錄 ---
+        \(recentBLE.isEmpty ? "（無）" : recentBLE)
+        """
+    }
+
+    /// Stage 1 Step 3: Cleanly stop Live Preview Wi-Fi (`0x67 00`) to avoid glasses overheating.
+    func stopLivePreviewWiFi0x67() {
+        ble.stopLivePreviewWiFi()
+    }
+
+    /// Stage 2: Activate Novatek LiveView (fast-path or full `2015=0 -> 3001=1 -> 2015=1` reset)
+    /// and start pure-Swift RTSP H.264 stream with auto-recovery + live diagnostics.
+    func startRTSPLiveStream(forceResetLiveView: Bool = false) async {
+        let attemptID = UUID()
+        rtspConnectTaskID = attemptID
+        rtspSnapshotFeedback = nil
+        suppressAutoSyncUntil = Date().addingTimeInterval(30)
+        if !forceResetLiveView {
+            rtspAutoResetAttempted = false
+        }
+
+        rtspEngine.stop(publishIdle: false)
+        rtspEngine.state = .connecting
+        rtspEngine.statusText = forceResetLiveView
+            ? "正在重設眼鏡直播引擎（2015=0→1）..."
+            : "正在啟動眼鏡 LiveView..."
+        rtspEngine.diagnosticText = forceResetLiveView ? "執行完整 CGI 重設..." : "探測眼鏡 HTTP :80..."
+
+        rtspEngine.onHandshakeTimeout = { [weak self] reason in
+            guard let self, self.showRTSPLivePreview, self.rtspConnectTaskID == attemptID else { return }
+            if !self.rtspAutoResetAttempted {
+                self.rtspAutoResetAttempted = true
+                Task { await self.startRTSPLiveStream(forceResetLiveView: true) }
+            } else {
+                self.rtspEngine.state = .failed(reason)
+                self.rtspEngine.statusText = "連線逾時，請點重連"
+            }
+        }
+
+        rtspEngine.onStreamStalled = { [weak self] in
+            guard let self, self.showRTSPLivePreview, self.rtspConnectTaskID == attemptID else { return }
+            if !self.rtspAutoResetAttempted {
+                self.rtspAutoResetAttempted = true
+                Task { await self.startRTSPLiveStream(forceResetLiveView: true) }
+            }
+        }
+
+        var prep = await novatek.prepareLiveViewRTSP(resetFirst: forceResetLiveView)
+        guard rtspConnectTaskID == attemptID, showRTSPLivePreview else { return }
+        rtspEngine.diagnosticText = prep.diagnostic
+
+        // If HTTP :80 didn't respond at all (e.g. previous 0x67 00 turned off LiveView),
+        // auto-re-wake via BLE 0x67 30 if BLE is connected, then re-probe once!
+        if !prep.httpReachable && ble.isConnected && !forceResetLiveView {
+            rtspEngine.statusText = "眼鏡直播服務已休眠，正在透過藍牙自動喚醒（0x67）..."
+            rtspEngine.diagnosticText = "HTTP :80 無回應 → 藍牙補送 0x67 30"
+            _ = try? await ble.wakeLivePreviewWiFi(
+                devicePrefix: bleDevicePrefix,
+                fallbackSSID: fallbackSSID
+            )
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            guard rtspConnectTaskID == attemptID, showRTSPLivePreview else { return }
+            prep = await novatek.prepareLiveViewRTSP(resetFirst: false)
+            rtspEngine.diagnosticText = prep.diagnostic
+        }
+
+        guard rtspConnectTaskID == attemptID, showRTSPLivePreview else { return }
+        rtspEngine.start(host: prep.host, port: prep.port, path: prep.path)
+    }
+
+    /// Stage 2: Stop RTSP stream cleanly, optionally sending BLE `0x67 00` + `0x39 00` to turn off glasses Wi-Fi and cool down.
+    /// When `alsoStopHotspot` is false (quick close), schedules a 25s idle shutoff so the Wi-Fi AP never stays stuck broadcasting.
+    func stopRTSPLiveStream(alsoStopHotspot: Bool) {
+        invalidateRTSPQuestion()
+        rtspConnectTaskID = nil
+        rtspAutoResetAttempted = false
+        stopLiveRTSPProactiveChat()
+        liveHotspotIdleShutoffTask?.cancel()
+        liveHotspotIdleShutoffTask = nil
+        suppressAutoSyncUntil = Date().addingTimeInterval(20)
+        rtspEngine.onHandshakeTimeout = nil
+        rtspEngine.onStreamStalled = nil
+        if voice.isListening {
+            _ = voice.stopListening()
+            voice.onAutoCommitTranscript = nil
+        }
+        voice.stopSpeaking()
+        rtspEngine.stop()
+        if alsoStopHotspot {
+            ble.stopAllGlassesWiFi(force: true)
+        } else if ble.isGlassesWiFiActive {
+            liveHotspotIdleShutoffTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 25_000_000_000)
+                guard !Task.isCancelled, let self,
+                      !self.showRTSPLivePreview,
+                      self.syncStage == .idle else { return }
+                self.ble.stopAllGlassesWiFi()
+            }
+        }
+    }
+
+    func openLivePreview(usePhoneCamera: Bool) {
+        liveHotspotIdleShutoffTask?.cancel()
+        liveHotspotIdleShutoffTask = nil
+        if liveVoice.isConnected || liveVoice.isConnecting {
+            liveVoice.disconnect(userInitiated: false, clearHistoryHandle: false)
+        }
+        livePreviewUsePhoneCamera = usePhoneCamera
+        showRTSPLivePreview = true
+    }
+
+    private var hasActiveLivePreviewFrame: Bool {
+        livePreviewUsePhoneCamera ? phoneCamera.hasReceivedFrame : rtspEngine.hasReceivedFrame
+    }
+
+    /// Toggles Proactive AI Topic mode during Live Preview (works for BOTH BW1300 glasses & iPhone camera!):
+    /// every ~14s (when idle and not speaking), AI looks at the live scene and proactively sparks a fresh topic!
+    func toggleLiveRTSPProactiveChat(rotationDegrees: Int = 270) {
+        if isLiveRTSPProactiveEnabled {
+            stopLiveRTSPProactiveChat()
+            return
+        }
+        isLiveRTSPProactiveEnabled = true
+        liveRTSPProactiveTask?.cancel()
+        liveRTSPProactiveTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            // Spark an immediate proactive topic when first toggled ON
+            if self.showRTSPLivePreview,
+               self.hasActiveLivePreviewFrame,
+               !self.isLiveRTSPAsking,
+               !self.voice.isListening,
+               !self.voice.isSpeaking {
+                await self.askLiveRTSPWithGemini(
+                    question: self.selectedVisionMode.proactiveTopicPrompt,
+                    rotationDegrees: rotationDegrees
+                )
+            }
+            while !Task.isCancelled && self.isLiveRTSPProactiveEnabled && self.showRTSPLivePreview {
+                try? await Task.sleep(nanoseconds: 14_000_000_000)
+                guard !Task.isCancelled, self.isLiveRTSPProactiveEnabled, self.showRTSPLivePreview else { break }
+                guard self.hasActiveLivePreviewFrame,
+                      !self.isLiveRTSPAsking,
+                      !self.voice.isListening,
+                      !self.voice.isSpeaking else {
+                    continue
+                }
+                await self.askLiveRTSPWithGemini(
+                    question: self.selectedVisionMode.proactiveTopicPrompt,
+                    rotationDegrees: rotationDegrees
+                )
+            }
+        }
+    }
+
+    func stopLiveRTSPProactiveChat() {
+        isLiveRTSPProactiveEnabled = false
+        liveRTSPProactiveTask?.cancel()
+        liveRTSPProactiveTask = nil
+    }
+
+    /// Stage 3 (Dual-Source Live AI): Captures the current upright frame from EITHER BW1300 RTSP or iPhone camera
+    /// OFF the main thread, sends it to Gemini (4G/5G cellular when on glasses Wi-Fi, standard Wi-Fi/5G for iPhone camera),
+    /// and speaks the vivid Vision-Mode reply directly into the active earphones!
+    func askLiveRTSPWithGemini(question: String? = nil, rotationDegrees: Int = 270) async {
+        guard !isLiveRTSPAsking else { return }
+
+        let cleanedQ = question?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let prompt = cleanedQ.isEmpty ? selectedVisionMode.defaultLivePrompt : cleanedQ
+        let usingPhoneCam = livePreviewUsePhoneCamera
+
+        isLiveRTSPAsking = true
+        liveRTSPLastError = nil
+        liveRTSPLastQuestion = prompt
+        let generation = rtspQuestionGeneration
+        defer { if generation == rtspQuestionGeneration { isLiveRTSPAsking = false } }
+
+        let generator = UIImpactFeedbackGenerator(style: .light)
+        generator.impactOccurred()
+
+        let frame: Data?
+        if usingPhoneCam {
+            frame = await phoneCamera.captureCurrentFrameJPEGAsync()
+        } else {
+            frame = await rtspEngine.captureCurrentFrameJPEGAsync(rotationDegrees: rotationDegrees)
+        }
+        guard generation == rtspQuestionGeneration, !Task.isCancelled else { return }
+        guard let jpeg = frame, jpeg.count > 1024 else {
+            liveRTSPLastError = "尚未收到完整即時畫面，請稍候 1 秒再問。"
+            return
+        }
+
+        let needCellular = usingPhoneCam
+            ? (isOnGlassesWiFi && (BWNovatekClient.localWiFiIPv4Address()?.hasPrefix("192.168.1.") == true))
+            : true
+
+        do {
+            let client = try makeGeminiClient(
+                preferCellular: needCellular,
+                visionMode: selectedVisionMode,
+                forceDisableGoogleSearch: !usingPhoneCam
+            )
+            let reply = try await client.ask(
+                imageData: jpeg,
+                question: prompt,
+                history: liveRTSPChatHistory
+            )
+            guard generation == rtspQuestionGeneration, !Task.isCancelled else { return }
+            let newTurns = [
+                BWGeminiChatTurn(role: .user, text: prompt),
+                BWGeminiChatTurn(role: .model, text: reply)
+            ]
+            liveRTSPChatHistory.append(contentsOf: newTurns)
+            if liveRTSPChatHistory.count > 8 {
+                liveRTSPChatHistory = Array(liveRTSPChatHistory.suffix(8))
+            }
+            liveRTSPLastReply = reply
+            liveRTSPTransportBadge = usingPhoneCam ? "iPhone 相機" : "4G/5G 同步"
+
+            if selectedVisionMode == .playfulDebate {
+                viveeState.affinity += 1
+                viveeBubble = reply
+            }
+            if autoSpeakAnswers {
+                let pitch: Float = (selectedVisionMode == .playfulDebate) ? viveeState.persona.pitch : 1.0
+                voice.speak(reply, pitchMultiplier: pitch)
+            }
+        } catch {
+            guard generation == rtspQuestionGeneration, !Task.isCancelled else { return }
+            liveRTSPLastError = error.localizedDescription
+        }
+    }
+
+    /// Toggles on-device offline speech recognition using iPhone mic + active A2DP earphones,
+    /// then automatically sends the spoken question + live frame (glasses or iPhone camera) to Gemini!
+    func toggleLiveRTSPVoiceQuestion(rotationDegrees: Int = 270) async {
+        if voice.isListening {
+            let spoken = voice.stopListening()
+            voice.onAutoCommitTranscript = nil
+            if !spoken.isEmpty {
+                await askLiveRTSPWithGemini(question: spoken, rotationDegrees: rotationDegrees)
+            }
+            return
+        }
+
+        liveRTSPLastError = nil
+        voice.onAutoCommitTranscript = { [weak self] transcript in
+            guard let self, self.showRTSPLivePreview else { return }
+            self.voice.onAutoCommitTranscript = nil
+            Task { @MainActor [weak self] in
+                await self?.askLiveRTSPWithGemini(question: transcript, rotationDegrees: rotationDegrees)
+            }
+        }
+        do {
+            try await voice.startListening(
+                autoSendOnSilence: true,
+                preferOnDevice: true,
+                silenceSeconds: 1.8,
+                avoidBluetoothHFP: true
+            )
+        } catch {
+            voice.onAutoCommitTranscript = nil
+            liveRTSPLastError = error.localizedDescription
+        }
+    }
+
+    func clearLiveRTSPConversation() {
+        invalidateRTSPQuestion()
+        voice.stopSpeaking()
+        liveRTSPChatHistory.removeAll()
+        liveRTSPLastQuestion = nil
+        liveRTSPLastReply = nil
+        liveRTSPLastError = nil
+        liveRTSPTransportBadge = nil
+    }
+
+    /// Instant HD JPEG snapshot from either the BW1300 RTSP stream or the iPhone live camera.
+    func captureRTSPFrame(saveToPhotos: Bool, openInGemini: Bool, rotationDegrees: Int = 270) async {
+        let usingPhoneCam = livePreviewUsePhoneCamera
+        let frame: Data?
+        if usingPhoneCam {
+            frame = await phoneCamera.captureCurrentFrameJPEGAsync()
+        } else {
+            frame = await rtspEngine.captureCurrentFrameJPEGAsync(rotationDegrees: rotationDegrees)
+        }
+        guard let jpeg = frame, jpeg.count > 1024 else {
+            rtspSnapshotFeedback = "尚未收到完整畫面，請稍候 1 秒再截圖。"
+            return
+        }
+
+        let generator = UIImpactFeedbackGenerator(style: .medium)
+        generator.impactOccurred()
+
+        do {
+            let prefix = usingPhoneCam ? "PhoneLive" : "GlassesLive"
+            let name = "\(prefix)_\(Int(Date().timeIntervalSince1970)).jpg"
+            let record = try mediaStore.saveImportedPhoto(name: name, data: jpeg)
+            if saveToPhotos || autoSaveToPhotosLibrary {
+                await saveRecordToPhotosLibrary(record.id)
+            }
+            if openInGemini {
+                if usingPhoneCam {
+                    phoneCamera.stop()
+                    stopLiveRTSPProactiveChat()
+                } else {
+                    stopRTSPLiveStream(alsoStopHotspot: true)
+                }
+                showRTSPLivePreview = false
+                openRecordInGemini(record.id)
+                pipelineStatus = "已擷取眼鏡高清即時畫面！連回網路後即可直接問 Gemini。"
+            } else {
+                rtspSnapshotFeedback = "已擷取高清畫面並存入紀錄與相簿 ✅"
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: 2_600_000_000)
+                    guard !Task.isCancelled else { return }
+                    self?.rtspSnapshotFeedback = nil
+                }
+            }
+        } catch {
+            rtspSnapshotFeedback = "截圖儲存失敗：\(error.localizedDescription)"
+        }
+    }
 
     func runLiveCameraProbe() async {
         guard !isLiveLooking else { return }
@@ -934,8 +1553,16 @@ final class BridgeViewModel: ObservableObject {
         defer { isAsking = false }
 
         do {
-            let useVIVEE = viveeState.usePersonaForGlassesVision
-            let client = try (useVIVEE ? makeVIVEEClient() : makeGeminiClient())
+            let useCustomMode = selectedVisionMode != .standard
+            let useVIVEE = !useCustomMode && viveeState.usePersonaForGlassesVision
+            let client: BWGeminiClient
+            if useCustomMode {
+                client = try makeGeminiClient(visionMode: selectedVisionMode)
+            } else if useVIVEE {
+                client = try makeVIVEEClient()
+            } else {
+                client = try makeGeminiClient()
+            }
             let ocrHints = attachOCRToGemini ? record.ocrLines : []
             let reply = try await client.ask(
                 imageData: data,
@@ -950,34 +1577,55 @@ final class BridgeViewModel: ObservableObject {
                 ],
                 for: recordID
             )
-            if useVIVEE {
+            let isCompanionStyle = useVIVEE || selectedVisionMode == .playfulDebate
+            if isCompanionStyle {
                 viveeState.affinity += 1
                 viveeBubble = reply
             }
             if autoSpeakAnswers {
-                voice.speak(reply, pitchMultiplier: useVIVEE ? viveeState.persona.pitch : 1.0)
+                voice.speak(reply, pitchMultiplier: isCompanionStyle ? viveeState.persona.pitch : 1.0)
             }
         } catch {
             lastErrorMessage = friendlyGeminiError(error)
         }
     }
 
-    // MARK: - Simultaneous Interpretation (英 / 韓 / 日 ⇄ 繁中)
+    // MARK: - Simultaneous Interpretation (Gemini 4 Live Translate + Legacy Fallback, Standalone Without Glasses)
+
+    var isInterpreterRunning: Bool {
+        interpreterEngineMode == .geminiLiveTranslate ? liveTranslate.isRunning : interpreter.isRunning
+    }
+
+    var isInterpreterStarting: Bool {
+        interpreterEngineMode == .geminiLiveTranslate ? liveTranslate.isConnecting : interpreter.isStarting
+    }
+
+    var isInterpreterSpeaking: Bool {
+        interpreterEngineMode == .geminiLiveTranslate ? liveTranslate.isModelSpeaking : interpreter.isSpeaking
+    }
 
     func openInterpreter() {
+        if liveVoice.isConnected || liveVoice.isConnecting {
+            liveVoice.disconnect(userInitiated: false, clearHistoryHandle: false)
+        }
         voice.resetAudioRoute()
         interpreterError = nil
+        suggestLegacyInterpreterFallback = false
         interpreterSaveNotice = nil
         showInterpreter = true
     }
 
     func closeInterpreter() {
+        invalidateInterpreterRequests()
+        liveTranslate.stop(deactivateAudioSession: true, userInitiated: true)
         interpreter.stop(deactivateAudioSession: true)
         showInterpreter = false
     }
 
     func toggleInterpreter() async {
-        if interpreter.isRunning {
+        if isInterpreterRunning || isInterpreterStarting {
+            invalidateInterpreterRequests()
+            liveTranslate.stop(deactivateAudioSession: false, userInitiated: true)
             interpreter.stop(deactivateAudioSession: false)
         } else {
             await startInterpreter()
@@ -985,17 +1633,74 @@ final class BridgeViewModel: ObservableObject {
     }
 
     func startInterpreter() async {
+        invalidateInterpreterRequests()
         interpreterError = nil
+        suggestLegacyInterpreterFallback = false
         interpreterSaveNotice = nil
-        guard hasGeminiAPIKey else {
+
+        guard let apiKey = KeychainStore.read(
+            service: KeychainSecretKey.geminiService,
+            account: KeychainSecretKey.geminiAccount
+        )?.trimmingCharacters(in: .whitespacesAndNewlines), !apiKey.isEmpty else {
             interpreterError = "尚未設定 Gemini API Key，請先到「設定」頁輸入後即可開始同聲傳譯。"
             return
         }
+
+        if liveVoice.isConnected || liveVoice.isConnecting {
+            liveVoice.disconnect(userInitiated: false, clearHistoryHandle: false)
+        }
         voice.resetAudioRoute()
-        do {
-            try await interpreter.start(sourceLanguage: interpreterSource)
-        } catch {
-            interpreterError = error.localizedDescription
+
+        switch interpreterEngineMode {
+        case .geminiLiveTranslate:
+            interpreter.stop(deactivateAudioSession: false)
+            let onGlassesSubnet = isOnGlassesWiFi && (BWNovatekClient.localWiFiIPv4Address()?.hasPrefix("192.168.1.") == true)
+            await liveTranslate.start(
+                apiKey: apiKey,
+                targetLanguage: interpreterTarget,
+                headsetMode: interpreterHeadsetMode,
+                voiceStyle: interpreterVoiceStyle,
+                preferCellular: onGlassesSubnet,
+                outputMuted: interpreterMuted
+            )
+
+        case .legacySpeech:
+            liveTranslate.stop(deactivateAudioSession: false, userInitiated: false)
+            do {
+                try await interpreter.start(sourceLanguage: interpreterSource, headsetMode: interpreterHeadsetMode)
+            } catch {
+                interpreterError = error.localizedDescription
+            }
+        }
+    }
+
+    func setInterpreterEngineMode(_ mode: InterpreterEngineMode) {
+        guard mode != interpreterEngineMode else { return }
+        let wasActive = isInterpreterRunning || isInterpreterStarting
+        invalidateInterpreterRequests()
+        liveTranslate.stop(deactivateAudioSession: false, userInitiated: false)
+        interpreter.stop(deactivateAudioSession: false)
+        interpreterError = nil
+        suggestLegacyInterpreterFallback = false
+        interpreterEngineMode = mode
+        if wasActive {
+            Task { @MainActor [weak self] in
+                await self?.startInterpreter()
+            }
+        }
+    }
+
+    func setInterpreterHeadsetMode(_ mode: InterpreterHeadsetMode) {
+        guard mode != interpreterHeadsetMode else { return }
+        interpreterHeadsetMode = mode
+        restartInterpreterIfRunning()
+    }
+
+    func setInterpreterVoiceStyle(_ style: InterpreterVoiceStyle) {
+        guard style != interpreterVoiceStyle else { return }
+        interpreterVoiceStyle = style
+        if interpreterEngineMode == .geminiLiveTranslate {
+            restartInterpreterIfRunning()
         }
     }
 
@@ -1031,14 +1736,18 @@ final class BridgeViewModel: ObservableObject {
 
     func toggleInterpreterMute() {
         interpreterMuted.toggle()
+        liveTranslate.setOutputMuted(interpreterMuted)
         if interpreterMuted {
+            interpreterPlaybackReady.removeAll()
             interpreter.stopSpeaking()
         }
     }
 
     func toggleInterpreterMicMode() {
         interpreter.usePhoneMicWithGlassesA2DP.toggle()
-        restartInterpreterIfRunning()
+        if interpreterEngineMode == .legacySpeech {
+            restartInterpreterIfRunning()
+        }
     }
 
     func cycleInterpreterSpeechRate() {
@@ -1050,10 +1759,11 @@ final class BridgeViewModel: ObservableObject {
     }
 
     func clearInterpreterSegments() {
-        interpreter.stopSpeaking()
+        invalidateInterpreterRequests()
         interpreterSegments.removeAll()
         interpreterSummary = nil
         interpreterError = nil
+        suggestLegacyInterpreterFallback = false
         interpreterSaveNotice = nil
     }
 
@@ -1082,8 +1792,9 @@ final class BridgeViewModel: ObservableObject {
             return "原文：\(seg.sourceText)\n譯文：\(tgt)"
         }.joined(separator: "\n\n")
 
+        let sourceLabel = interpreterEngineMode == .geminiLiveTranslate ? "自動偵測多語" : interpreterSource.displayName
         let prompt = """
-        以下是一段剛完成的同聲傳譯雙語逐字稿（\(interpreterSource.displayName) → \(interpreterTarget.displayName)）。
+        以下是一段剛完成的同聲傳譯雙語逐字稿（\(sourceLabel) → \(interpreterTarget.displayName)）。
         請用簡潔、口語化的繁體中文（台灣用語）幫我整理成 3 到 5 點核心重點摘要（每點一行、適合眼睛快速掃讀與耳機朗讀，不要廢話）：
 
         \(transcript)
@@ -1105,7 +1816,8 @@ final class BridgeViewModel: ObservableObject {
         guard !completed.isEmpty else { return }
 
         var turns: [BWGeminiChatTurn] = []
-        let header = "同聲傳譯（\(interpreterSource.shortName) → \(interpreterTarget.shortName)）共 \(completed.count) 句"
+        let srcLabel = interpreterEngineMode == .geminiLiveTranslate ? "多語自動" : interpreterSource.shortName
+        let header = "同聲傳譯（\(srcLabel) → \(interpreterTarget.shortName)）共 \(completed.count) 句"
         let sourceBlock = completed.map { "[\($0.sourceLanguage.shortName)] \($0.sourceText)" }.joined(separator: "\n")
         var targetBlock = completed.compactMap { seg -> String? in
             guard let t = seg.translatedText else { return nil }
@@ -1122,8 +1834,25 @@ final class BridgeViewModel: ObservableObject {
         interpreterSaveNotice = "已存入「紀錄 → 語音與傳譯」（\(completed.count) 句）"
     }
 
+    private var lastOutputRouteRestartAt: Date = .distantPast
+
+    /// Called when the user picks a different output (AirPods ⇄ BW1300 ⇄ iPhone) while interpreting.
+    func restartInterpreterAfterOutputRouteChange() {
+        guard interpreterEngineMode == .legacySpeech else {
+            // GeminiLiveTranslateEngine automatically rebuilds its AVAudioEngine tap & render node in-place!
+            return
+        }
+        guard interpreter.isRunning, !interpreter.isStarting else { return }
+        let now = Date()
+        guard now.timeIntervalSince(lastOutputRouteRestartAt) > 2.0 else { return }
+        lastOutputRouteRestartAt = now
+        restartInterpreterIfRunning()
+    }
+
     private func restartInterpreterIfRunning() {
-        guard interpreter.isRunning else { return }
+        let wasActive = isInterpreterRunning || isInterpreterStarting
+        invalidateInterpreterRequests()
+        guard wasActive else { return }
         Task { @MainActor [weak self] in
             await self?.startInterpreter()
         }
@@ -1131,7 +1860,8 @@ final class BridgeViewModel: ObservableObject {
 
     private func handleCommittedInterpreterSentence(_ spoken: String) async {
         let trimmed = spoken.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty, showInterpreter else { return }
+        let generation = interpreterGeneration
 
         let srcLang = interpreterSource
         let tgtLang = interpreterTarget
@@ -1143,6 +1873,7 @@ final class BridgeViewModel: ObservableObject {
             isTranslating: true
         )
         interpreterSegments.append(segment)
+        interpreterPlaybackOrder.append(segment.id)
 
         // Provide up to 3 recent translated pairs in the same direction for natural continuity.
         let recentContext: [(source: String, translated: String)] = Array(
@@ -1164,20 +1895,37 @@ final class BridgeViewModel: ObservableObject {
                 targetLanguageName: tgtLang.geminiName,
                 recentContext: recentContext
             )
+            guard generation == interpreterGeneration else { return }
             if let idx = interpreterSegments.firstIndex(where: { $0.id == segment.id }) {
                 interpreterSegments[idx].translatedText = translated
                 interpreterSegments[idx].isTranslating = false
             }
             interpreterError = nil
-            if !interpreterMuted, showInterpreter {
-                interpreter.enqueueSpeak(translated, language: tgtLang)
-            }
+            if !interpreterMuted { interpreterPlaybackReady[segment.id] = translated }
+            drainInterpreterPlayback()
         } catch {
+            guard generation == interpreterGeneration else { return }
             if let idx = interpreterSegments.firstIndex(where: { $0.id == segment.id }) {
                 interpreterSegments[idx].isTranslating = false
                 interpreterSegments[idx].translatedText = "（翻譯失敗）"
             }
             interpreterError = friendlyGeminiError(error)
+            drainInterpreterPlayback()
+        }
+    }
+
+    private func drainInterpreterPlayback() {
+        while let id = interpreterPlaybackOrder.first {
+            guard let segment = interpreterSegments.first(where: { $0.id == id }) else {
+                interpreterPlaybackOrder.removeFirst()
+                interpreterPlaybackReady.removeValue(forKey: id)
+                continue
+            }
+            guard !segment.isTranslating else { return }
+            interpreterPlaybackOrder.removeFirst()
+            if let text = interpreterPlaybackReady.removeValue(forKey: id), !interpreterMuted, showInterpreter, interpreter.isRunning {
+                interpreter.enqueueSpeak(text, language: segment.targetLanguage)
+            }
         }
     }
 
@@ -1513,6 +2261,181 @@ final class BridgeViewModel: ObservableObject {
         }
     }
 
+    /// Lets the 3D Pocket Companion inspect a high-res photo captured with the iPhone camera
+    /// and react naturally in its active persona voice & mood.
+    func lookThroughPhoneCameraWithVIVEE(_ jpegData: Data) async {
+        guard !isVIVEETalking, jpegData.count > 1024 else { return }
+        isVIVEETalking = true
+        viveeError = nil
+        viveeMoodResetTask?.cancel()
+        viveeMood = .think
+        viveeBubble = "收到照片了，讓我仔細看看…"
+        defer { isVIVEETalking = false }
+
+        do {
+            let stamp = Int(Date().timeIntervalSince1970)
+            let record = try mediaStore.saveImportedPhoto(name: "VIVEEPhone_\(stamp).jpg", data: jpegData)
+            await autoSaveToPhotosIfEnabled(record: record, data: jpegData)
+
+            let client = try makeVIVEEClient(includeMemories: false)
+            let question = "看看這張用 iPhone 相機拍給你的眼前畫面，單純針對畫面裡實際看到的東西，用你目前的語氣，用 1 到 3 句簡短自然的繁體中文口語分享你看到什麼；不要稱呼「主人」，也不要硬扯不相關的個人習慣。"
+            let reply = try await client.ask(
+                imageData: jpegData,
+                question: question,
+                history: []
+            )
+
+            mediaStore.appendChatTurns(
+                [
+                    BWGeminiChatTurn(role: .user, text: "（用 iPhone 拍給\(viveeState.displayName)看）"),
+                    BWGeminiChatTurn(role: .model, text: reply)
+                ],
+                for: record.id
+            )
+            viveeChatHistory.append(BWGeminiChatTurn(role: .user, text: "（用 iPhone 相機分享畫面）"))
+            viveeChatHistory.append(BWGeminiChatTurn(role: .model, text: reply))
+
+            viveeState.affinity += 3
+            viveeHeartBurstID += 1
+            viveeBubble = reply
+
+            if autoSpeakAnswers {
+                viveeMood = .speak
+                voice.speak(reply, pitchMultiplier: viveeState.persona.pitch)
+            } else {
+                setVIVEETemporaryMood(.happy, durationSeconds: 3.5)
+            }
+        } catch {
+            viveeMood = .normal
+            viveeError = friendlyGeminiError(error)
+        }
+    }
+
+    // MARK: - R9 MapKit Explorer Integration (Linked with Pocket Companion)
+
+    func openExplorerMap(fullScreen: Bool = false) {
+        if fullScreen {
+            showExplorerMap = true
+        } else {
+            selectedTab = .pet
+            petSubMode = .explorer
+        }
+        explorer.requestLocationAccess()
+    }
+
+    func startExploringWithCompanion() {
+        explorer.startExploring()
+        if explorer.trackingState == .recording {
+            let line = "出發囉！我會跟著你一起記錄今天的足跡，看到有趣的東西隨時拍給我看。"
+            viveeBubble = line
+            setVIVEETemporaryMood(.happy, durationSeconds: 3.5)
+        }
+    }
+
+    /// Asks the active Pocket Companion for a fun, safe public-route exploration mini-mission or local trivia
+    /// using ONLY the reverse-geocoded neighborhood label (never uploading raw GPS track history).
+    func askGeminiExplorerMission() async {
+        guard !isExplorerAIThinking else { return }
+        isExplorerAIThinking = true
+        viveeMood = .think
+        defer { isExplorerAIThinking = false }
+
+        let place = await explorer.resolveCurrentPlaceName()
+        guard let place, !place.isEmpty else {
+            let msg = "還沒抓到現在的位置，確認定位有開後再叫我出任務喔！"
+            explorerAIMission = msg
+            viveeBubble = msg
+            viveeMood = .normal
+            return
+        }
+
+        do {
+            let client = try makeVIVEEClient(includeMemories: false)
+            let prompt = "我們現在一起在「\(place)」附近散步探索。請用你目前的角色語氣與自然繁體中文（2～3 句話，不要稱呼主人），提出一個安全且在公開街道或公園就能完成的小觀察任務，或分享一個在地小趣聞，陪我邊走邊看風景。"
+            let reply = try await client.ask(imageData: nil, question: prompt, history: [])
+            explorerAIMission = reply
+            viveeBubble = reply
+            if autoSpeakAnswers {
+                viveeMood = .speak
+                voice.speak(reply, pitchMultiplier: viveeState.persona.pitch)
+            } else {
+                setVIVEETemporaryMood(.happy, durationSeconds: 3.5)
+            }
+        } catch {
+            let errText = friendlyGeminiError(error)
+            explorerAIMission = errText
+            viveeMood = .normal
+        }
+    }
+
+    /// Snaps a photo from Explorer Map (iPhone camera or BW1300 glasses), saves it locally,
+    /// generates a brief companion travel-journal reaction in persona voice, and pins it at current GPS.
+    func captureExplorerPhotoPin(_ jpegData: Data, sourceLabel: String = "手機") async {
+        guard jpegData.count > 1024 else { return }
+        isExplorerAIThinking = true
+        viveeMood = .think
+        defer { isExplorerAIThinking = false }
+
+        let stamp = Int(Date().timeIntervalSince1970)
+        guard let record = try? mediaStore.saveImportedPhoto(name: "Explorer_\(stamp).jpg", data: jpegData) else {
+            explorer.statusMessage = "照片儲存失敗，請重試。"
+            viveeMood = .normal
+            return
+        }
+        await autoSaveToPhotosIfEnabled(record: record, data: jpegData)
+
+        let place = await explorer.resolveCurrentPlaceName() ?? "探索足跡"
+        var caption = "我們在這裡留下的探索畫面！"
+        if let client = try? makeVIVEEClient(includeMemories: false) {
+            let prompt = "我們正在「\(place)」一起探索，我剛用\(sourceLabel)拍下眼前的畫面。請用你目前的角色語氣（1～2 句自然繁體中文，不要稱呼主人），記錄我們一起看到的風景或小發現。"
+            if let reply = try? await client.ask(imageData: jpegData, question: prompt, history: []) {
+                caption = reply
+                mediaStore.appendChatTurns(
+                    [
+                        BWGeminiChatTurn(role: .user, text: "（和\(viveeState.displayName)探索・\(place)）"),
+                        BWGeminiChatTurn(role: .model, text: reply)
+                    ],
+                    for: record.id
+                )
+            }
+        }
+
+        explorer.dropPin(
+            title: place,
+            note: caption,
+            photoRecordID: record.id,
+            symbolName: sourceLabel == "眼鏡" ? "eyeglasses" : "camera.circle.fill"
+        )
+        explorerAIMission = caption
+        viveeBubble = caption
+        viveeState.affinity += 3
+        viveeHeartBurstID += 1
+        if autoSpeakAnswers {
+            viveeMood = .speak
+            voice.speak(caption, pitchMultiplier: viveeState.persona.pitch)
+        } else {
+            setVIVEETemporaryMood(.happy, durationSeconds: 3.5)
+        }
+    }
+
+    /// Captures a photo directly through BW1300 BLE glasses while exploring and pins it on the map.
+    func captureExplorerGlassesPhotoPin() async {
+        guard !isCapturingBLEPhoto, !isExplorerAIThinking else { return }
+        isCapturingBLEPhoto = true
+        viveeMood = .think
+        explorer.statusMessage = "正在透過眼鏡拍下眼前足跡…"
+        defer { isCapturingBLEPhoto = false }
+
+        do {
+            let rawJPEG = try await ble.capturePhotoOverBLE(devicePrefix: bleDevicePrefix, highQuality: true)
+            let enhancedJPEG = BLEImageEnhancer.enhanceIfLowResolution(rawJPEG)
+            await captureExplorerPhotoPin(enhancedJPEG, sourceLabel: "眼鏡")
+        } catch {
+            explorer.statusMessage = error.localizedDescription
+            viveeMood = .normal
+        }
+    }
+
     private func extractAndStoreVIVEEMemory(from text: String) -> Bool {
         let triggers = ["我喜歡", "我住在", "我是", "我愛吃", "我不吃", "我叫"]
         guard triggers.contains(where: { text.contains($0) }) else { return false }
@@ -1578,27 +2501,43 @@ final class BridgeViewModel: ObservableObject {
         ) else {
             throw BWGeminiError.missingAPIKey
         }
+        let onGlassesSubnet = isOnGlassesWiFi && (BWNovatekClient.localWiFiIPv4Address()?.hasPrefix("192.168.1.") == true)
         let config = BWGeminiConfiguration(
             apiKey: apiKey,
             model: "gemini-3.5-flash-lite",
             systemInstruction: "",
-            enableGoogleSearch: false
+            enableGoogleSearch: false,
+            preferCellular: onGlassesSubnet
         )
         return BWGeminiClient(configuration: config)
     }
 
-    private func makeGeminiClient() throws -> BWGeminiClient {
+    private func makeGeminiClient(
+        preferCellular: Bool = false,
+        visionMode: BWGeminiVisionMode? = nil,
+        forceDisableGoogleSearch: Bool = false
+    ) throws -> BWGeminiClient {
         guard let apiKey = KeychainStore.read(
             service: KeychainSecretKey.geminiService,
             account: KeychainSecretKey.geminiAccount
         ) else {
             throw BWGeminiError.missingAPIKey
         }
+        let instruction: String
+        if let mode = visionMode, mode != .standard {
+            instruction = mode.buildSystemInstruction(
+                baseInstruction: geminiSystemPrompt,
+                companionName: viveeState.displayName
+            )
+        } else {
+            instruction = geminiSystemPrompt
+        }
         let config = BWGeminiConfiguration(
             apiKey: apiKey,
             model: geminiModel,
-            systemInstruction: geminiSystemPrompt,
-            enableGoogleSearch: enableGoogleSearch
+            systemInstruction: instruction,
+            enableGoogleSearch: forceDisableGoogleSearch ? false : enableGoogleSearch,
+            preferCellular: preferCellular
         )
         return BWGeminiClient(configuration: config)
     }
@@ -1608,6 +2547,7 @@ final class BridgeViewModel: ObservableObject {
         cfg.timeoutIntervalForRequest = 1.8
         cfg.timeoutIntervalForResource = 3.0
         cfg.waitsForConnectivity = false
+        cfg.allowsCellularAccess = false
         return BWNovatekClient(session: URLSession(configuration: cfg))
     }
 
