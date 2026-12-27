@@ -2242,18 +2242,17 @@ private struct VIVEEPetTabContent: View {
             VStack(spacing: 0) {
                 companionModeBar
                     .padding(.horizontal, 16)
-                    .padding(.top, 4)
-                    .padding(.bottom, 8)
+                    .padding(.top, 2)
+                    .padding(.bottom, 6)
 
                 if vm.petSubMode == .explorer {
-                    ExplorerMapContent(vm: vm, explorer: explorer, isEmbedded: true)
+                    ExplorerMapContent(vm: vm, explorer: explorer, voice: voice, isEmbedded: true)
                 } else {
                     ScrollView(showsIndicators: false) {
-                        VStack(spacing: 12) {
+                        VStack(spacing: 10) {
                             personaHeaderRow
                             pet3DStageCard
                             speechBubbleCard
-                            companionExpeditionCard
 
                             if let err = vm.viveeError {
                                 HStack(alignment: .top, spacing: 8) {
@@ -2265,11 +2264,12 @@ private struct VIVEEPetTabContent: View {
                                         .foregroundStyle(.red)
                                     Spacer(minLength: 0)
                                 }
-                                .padding(11)
+                                .padding(10)
                                 .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                             }
 
                             visionLinkageStrip
+                                .padding(.top, 4)
 
                             if !vm.viveeChatHistory.isEmpty {
                                 recentVIVEEHistoryStrip
@@ -2277,7 +2277,7 @@ private struct VIVEEPetTabContent: View {
                         }
                         .padding(.horizontal, 16)
                         .padding(.top, 2)
-                        .padding(.bottom, 14)
+                        .padding(.bottom, 12)
                     }
 
                     viveeControlDock
@@ -2378,7 +2378,7 @@ private struct VIVEEPetTabContent: View {
                 }
                 .foregroundStyle(vm.petSubMode == .companion ? Color.primary : Color.secondary)
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 8)
+                .padding(.vertical, 6)
                 .background(
                     vm.petSubMode == .companion ? Color(.secondarySystemGroupedBackground) : Color.clear,
                     in: Capsule()
@@ -2409,7 +2409,7 @@ private struct VIVEEPetTabContent: View {
                 }
                 .foregroundStyle(vm.petSubMode == .explorer ? Color.teal : Color.secondary)
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 8)
+                .padding(.vertical, 6)
                 .background(
                     vm.petSubMode == .explorer ? Color(.secondarySystemGroupedBackground) : Color.clear,
                     in: Capsule()
@@ -2418,7 +2418,7 @@ private struct VIVEEPetTabContent: View {
             }
             .buttonStyle(.plain)
         }
-        .padding(4)
+        .padding(3)
         .background(Color(.tertiarySystemFill), in: Capsule())
     }
 
@@ -2453,7 +2453,7 @@ private struct VIVEEPetTabContent: View {
                         .foregroundStyle(.secondary)
                 }
                 .padding(.horizontal, 11)
-                .padding(.vertical, 7)
+                .padding(.vertical, 6)
                 .background(Color(.secondarySystemGroupedBackground), in: Capsule())
             }
 
@@ -2473,7 +2473,7 @@ private struct VIVEEPetTabContent: View {
                 }
                 .foregroundStyle(.primary)
                 .padding(.horizontal, 10)
-                .padding(.vertical, 7)
+                .padding(.vertical, 6)
                 .background(Color(.secondarySystemGroupedBackground), in: Capsule())
             }
             .buttonStyle(.plain)
@@ -2491,7 +2491,7 @@ private struct VIVEEPetTabContent: View {
                 }
                 .foregroundStyle(continuousCallLoop ? Color.white : Color.primary)
                 .padding(.horizontal, 10)
-                .padding(.vertical, 7)
+                .padding(.vertical, 6)
                 .background(
                     continuousCallLoop ? Color.green : Color(.secondarySystemGroupedBackground),
                     in: Capsule()
@@ -2568,7 +2568,7 @@ private struct VIVEEPetTabContent: View {
                 }
             )
             .frame(maxWidth: .infinity)
-            .frame(height: 264)
+            .frame(height: 232)
 
             // Top overlay: Affinity pill (left) + Season & 3D Headwear Wardrobe menu (right)
             VStack {
@@ -2593,7 +2593,7 @@ private struct VIVEEPetTabContent: View {
                             .fixedSize(horizontal: true, vertical: false)
                     }
                     .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
+                    .padding(.vertical, 5)
                     .background(Color.black.opacity(0.32), in: Capsule())
 
                     Spacer()
@@ -2636,12 +2636,12 @@ private struct VIVEEPetTabContent: View {
                         }
                         .foregroundStyle(.white)
                         .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
+                        .padding(.vertical, 5)
                         .background(Color.black.opacity(0.34), in: Capsule())
                     }
                 }
                 .padding(.horizontal, 12)
-                .padding(.top, 12)
+                .padding(.top, 10)
 
                 Spacer()
 
@@ -2685,7 +2685,7 @@ private struct VIVEEPetTabContent: View {
                         }
                         .foregroundStyle(.white)
                         .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
+                        .padding(.vertical, 5)
                         .background(
                             explorer.trackingState == .recording ? Color.orange.opacity(0.85) : Color.black.opacity(0.38),
                             in: Capsule()
@@ -2702,11 +2702,11 @@ private struct VIVEEPetTabContent: View {
                     Image(systemName: "heart.fill")
                         .font(.system(size: 16))
                         .foregroundStyle(.pink)
-                        .offset(y: -78)
+                        .offset(y: -70)
                     Image(systemName: "heart.fill")
                         .font(.system(size: 14))
                         .foregroundStyle(auraColor)
-                        .offset(y: -74)
+                        .offset(y: -66)
                 }
                 .transition(.asymmetric(
                     insertion: .scale(scale: 0.6).combined(with: .opacity),
@@ -2716,18 +2716,18 @@ private struct VIVEEPetTabContent: View {
             }
         }
         .frame(maxWidth: .infinity)
-        .frame(height: 264)
+        .frame(height: 232)
         .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .shadow(color: Color.black.opacity(0.12), radius: 12, x: 0, y: 6)
+        .shadow(color: Color.black.opacity(0.10), radius: 10, x: 0, y: 5)
     }
 
     private var speechBubbleCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .top, spacing: 10) {
                 Text(vm.viveeBubble)
                     .font(.subheadline)
                     .foregroundStyle(.primary)
-                    .lineSpacing(3)
+                    .lineSpacing(2.5)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .textSelection(.enabled)
 
@@ -2741,7 +2741,7 @@ private struct VIVEEPetTabContent: View {
                     Image(systemName: voice.isSpeaking ? "stop.fill" : "speaker.wave.2.fill")
                         .font(.caption.bold())
                         .foregroundStyle(voice.isSpeaking ? Color.red : auraColor)
-                        .frame(width: 32, height: 32)
+                        .frame(width: 30, height: 30)
                         .background(auraColor.opacity(0.12), in: Circle())
                 }
                 .buttonStyle(.plain)
@@ -2781,69 +2781,15 @@ private struct VIVEEPetTabContent: View {
                     }
                     .foregroundStyle(auraColor)
                     .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
+                    .padding(.vertical, 4)
                     .background(auraColor.opacity(0.12), in: Capsule())
                 }
                 .buttonStyle(.plain)
                 .disabled(vm.isVIVEETalking || voice.isListening)
             }
         }
-        .padding(14)
+        .padding(12)
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-    }
-
-    // Companion Expedition Entry Card (bridges 3D Companion directly to the Explorer Map)
-    private var companionExpeditionCard: some View {
-        Button {
-            withAnimation(.easeInOut(duration: 0.2)) {
-                vm.petSubMode = .explorer
-            }
-            explorer.requestLocationAccess()
-        } label: {
-            HStack(spacing: 12) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 13, style: .continuous)
-                        .fill(
-                            LinearGradient(
-                                colors: [Color.teal.opacity(0.22), Color.cyan.opacity(0.10)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
-                        .frame(width: 44, height: 44)
-                    Image(systemName: explorer.trackingState == .recording ? "figure.walk" : "map.fill")
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(.teal)
-                }
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("帶\(vm.viveeState.displayName)一起探索")
-                        .font(.subheadline.weight(.bold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.84)
-                    Text("\(explorer.explorerRankTitle) · \(explorer.totalExploredCells) 格 · \(String(format: "%.2f", explorer.combinedDistanceKm)) km")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.82)
-                }
-
-                Spacer(minLength: 4)
-
-                Text(explorer.trackingState == .recording ? "查看" : "出發")
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 7)
-                    .background(explorer.trackingState == .recording ? Color.orange : Color.teal, in: Capsule())
-            }
-            .padding(12)
-            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        }
-        .buttonStyle(.plain)
     }
 
     private var visionLinkageStrip: some View {
@@ -2894,95 +2840,92 @@ private struct VIVEEPetTabContent: View {
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
-    // Streamlined 2-row bottom dock (releasing ~48pt vertical breathing room!)
+    // Airy single-row composer dock (Glasses cam + Phone cam + TextField + Voice/Send — frees ~60pt!)
     private var viveeControlDock: some View {
-        VStack(spacing: 9) {
-            HStack(spacing: 8) {
-                Button {
-                    interactionToken += 1
-                    Task { await vm.lookThroughGlassesWithVIVEE() }
-                } label: {
-                    HStack(spacing: 5) {
-                        if vm.isCapturingBLEPhoto {
-                            ProgressView()
-                                .controlSize(.small)
-                        } else {
-                            Image(systemName: "eyeglasses")
-                                .font(.subheadline.weight(.semibold))
-                        }
-                        Text(vm.isCapturingBLEPhoto ? "讀取" : "眼鏡")
-                            .font(.subheadline.weight(.semibold))
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                    }
-                    .padding(.vertical, 6)
-                    .padding(.horizontal, 2)
-                }
-                .buttonStyle(.bordered)
-                .disabled(vm.isVIVEETalking || vm.isCapturingBLEPhoto)
+        let hasTypedText = !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 
-                Button {
-                    interactionToken += 1
-                    showVIVEEPhoneCamera = true
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "camera.fill")
+        return HStack(spacing: 8) {
+            Button {
+                interactionToken += 1
+                Task { await vm.lookThroughGlassesWithVIVEE() }
+            } label: {
+                Group {
+                    if vm.isCapturingBLEPhoto {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else {
+                        Image(systemName: "eyeglasses")
                             .font(.subheadline.weight(.semibold))
-                        Text("手機")
-                            .font(.subheadline.weight(.semibold))
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
                     }
-                    .padding(.vertical, 6)
-                    .padding(.horizontal, 2)
                 }
-                .buttonStyle(.bordered)
-                .disabled(vm.isVIVEETalking || vm.isCapturingBLEPhoto)
-
-                Button {
-                    interactionToken += 1
-                    toggleVIVEEVoice()
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: voice.isListening ? "stop.fill" : "mic.fill")
-                            .font(.subheadline.weight(.semibold))
-                        Text(voice.isListening ? "說完了" : "說話")
-                            .font(.subheadline.weight(.semibold))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 6)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(voice.isListening ? .red : auraColor)
-                .disabled(vm.isVIVEETalking)
+                .foregroundStyle(.primary)
+                .frame(width: 38, height: 38)
+                .background(Color(.tertiarySystemGroupedBackground), in: Circle())
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 10)
+            .buttonStyle(.plain)
+            .accessibilityLabel("眼鏡拍照")
+            .disabled(vm.isVIVEETalking || vm.isCapturingBLEPhoto)
 
-            HStack(spacing: 8) {
-                TextField("打字跟\(vm.viveeState.displayName)聊聊...", text: $inputText)
-                    .font(.subheadline)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 9)
-                    .background(Color(.tertiarySystemGroupedBackground), in: Capsule())
-                    .submitLabel(.send)
-                    .onSubmit { sendTypedToVIVEE() }
-                    .disabled(vm.isVIVEETalking)
+            Button {
+                interactionToken += 1
+                showVIVEEPhoneCamera = true
+            } label: {
+                Image(systemName: "camera.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .frame(width: 38, height: 38)
+                    .background(Color(.tertiarySystemGroupedBackground), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("手機拍照")
+            .disabled(vm.isVIVEETalking || vm.isCapturingBLEPhoto)
 
+            TextField("跟\(vm.viveeState.displayName)聊聊...", text: $inputText)
+                .font(.subheadline)
+                .padding(.horizontal, 13)
+                .padding(.vertical, 9)
+                .background(Color(.tertiarySystemGroupedBackground), in: Capsule())
+                .submitLabel(.send)
+                .onSubmit { sendTypedToVIVEE() }
+                .disabled(vm.isVIVEETalking)
+
+            if hasTypedText {
                 Button {
                     sendTypedToVIVEE()
                 } label: {
                     Image(systemName: "arrow.up.circle.fill")
-                        .font(.system(size: 30))
+                        .font(.system(size: 34))
+                        .foregroundStyle(auraColor)
                 }
-                .tint(auraColor)
-                .disabled(vm.isVIVEETalking || inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .buttonStyle(.plain)
+                .disabled(vm.isVIVEETalking)
+            } else {
+                Button {
+                    interactionToken += 1
+                    toggleVIVEEVoice()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: voice.isListening ? "stop.fill" : "mic.fill")
+                            .font(.subheadline.weight(.bold))
+                        if voice.isListening {
+                            Text("說完")
+                                .font(.caption.weight(.bold))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, voice.isListening ? 12 : 0)
+                    .frame(minWidth: 40, minHeight: 38)
+                    .background(voice.isListening ? Color.red : auraColor, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(voice.isListening ? "結束語音" : "語音對話")
+                .disabled(vm.isVIVEETalking)
             }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 10)
         }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
         .background(.ultraThinMaterial)
     }
 
@@ -3265,6 +3208,7 @@ private struct VIVEESceneKit3DView: UIViewRepresentable {
     let isBusy: Bool
     let motionEnabled: Bool
     let airPodsMotionEnabled: Bool
+    var compactCompanionMode: Bool = false
     let onTapPet: () -> Void
     let onGentlePet: () -> Void
     let onSpinDizzy: () -> Void
@@ -3284,13 +3228,20 @@ private struct VIVEESceneKit3DView: UIViewRepresentable {
     func makeUIView(context: Context) -> SCNView {
         let scnView = SCNView(frame: .zero)
         scnView.backgroundColor = .clear
+        scnView.isOpaque = false
         scnView.antialiasingMode = .multisampling4X
         scnView.autoenablesDefaultLighting = false
         scnView.isPlaying = true
         scnView.rendersContinuously = true
 
         let coordinator = context.coordinator
-        coordinator.setupScene(in: scnView, accentColor: accentUIColor, accessory: accessory)
+        coordinator.isCompactCompanion = compactCompanionMode
+        coordinator.setupScene(
+            in: scnView,
+            accentColor: accentUIColor,
+            accessory: accessory,
+            compactMode: compactCompanionMode
+        )
         coordinator.mood = mood
         coordinator.accentColor = accentUIColor
         coordinator.isBusy = isBusy
@@ -3310,6 +3261,7 @@ private struct VIVEESceneKit3DView: UIViewRepresentable {
         let c = context.coordinator
         c.mood = mood
         c.isBusy = isBusy
+        c.isCompactCompanion = compactCompanionMode
         c.updateAccentColor(accentUIColor)
         c.updateAccessory(accessory)
         c.updateMotionSettings(phoneMotion: motionEnabled, airPodsMotion: airPodsMotionEnabled)
@@ -3318,7 +3270,7 @@ private struct VIVEESceneKit3DView: UIViewRepresentable {
         c.onSpinDizzy = onSpinDizzy
         c.onShakeDevice = onShakeDevice
         c.onPeekOut = onPeekOut
-        if isBusy {
+        if isBusy || compactCompanionMode {
             c.recallToCenter()
         }
     }
@@ -3338,6 +3290,7 @@ private struct VIVEESceneKit3DView: UIViewRepresentable {
         var mood: VIVEEMood = .normal
         var accentColor: UIColor = UIColor(red: 0.22, green: 0.74, blue: 0.97, alpha: 1.0)
         var isBusy: Bool = false
+        var isCompactCompanion: Bool = false
         var onTapPet: () -> Void
         var onGentlePet: () -> Void
         var onSpinDizzy: () -> Void
@@ -3432,7 +3385,7 @@ private struct VIVEESceneKit3DView: UIViewRepresentable {
             displayLink?.invalidate()
         }
 
-        func setupScene(in scnView: SCNView, accentColor: UIColor, accessory: VIVEEAccessory) {
+        func setupScene(in scnView: SCNView, accentColor: UIColor, accessory: VIVEEAccessory, compactMode: Bool = false) {
             let scene = SCNScene()
             scnView.scene = scene
 
@@ -3443,7 +3396,9 @@ private struct VIVEESceneKit3DView: UIViewRepresentable {
             camera.zNear = 0.1
             camera.zFar = 50
             cameraNode.camera = camera
-            cameraNode.position = SCNVector3(Float(0), Float(0.24), Float(5.15))
+            cameraNode.position = compactMode
+                ? SCNVector3(Float(0), Float(0.20), Float(4.45))
+                : SCNVector3(Float(0), Float(0.24), Float(5.15))
             scene.rootNode.addChildNode(cameraNode)
 
             // Studio 3-point + warm fill lighting for rich 3D ceramic gloss against seasonal skies
@@ -3547,6 +3502,7 @@ private struct VIVEESceneKit3DView: UIViewRepresentable {
             shadowNode.geometry = shadowPlane
             shadowNode.eulerAngles = SCNVector3(Float(-Double.pi / 2.0), Float(0), Float(0))
             shadowNode.position = SCNVector3(Float(0), Float(-1.18), Float(0))
+            shadowNode.isHidden = compactMode
             scene.rootNode.addChildNode(shadowNode)
 
             faceMaterial.diffuse.contents = renderFaceImage(t: 0, now: CACurrentMediaTime())
@@ -3968,9 +3924,9 @@ private struct VIVEESceneKit3DView: UIViewRepresentable {
             let now = CACurrentMediaTime()
             let t = now
 
-            // 1. Edge-Hide & Peek-Out Idle State Machine
+            // 1. Edge-Hide & Peek-Out Idle State Machine (disabled in compact floating map companion mode)
             let idleDuration = now - lastInteractTime
-            if isDragging || isBusy || mood == .listen || mood == .think || mood == .speak || mood == .dizzy {
+            if isCompactCompanion || isDragging || isBusy || mood == .listen || mood == .think || mood == .speak || mood == .dizzy {
                 if idlePeekPhase != .center {
                     idlePeekPhase = .center
                     targetPosX = 0
@@ -4022,8 +3978,10 @@ private struct VIVEESceneKit3DView: UIViewRepresentable {
                 } else if idleDuration > 2.0 {
                     let twoPi = Float.pi * 2.0
                     let nearestZero = round(targetRotY / twoPi) * twoPi
-                    targetRotY += (nearestZero - targetRotY) * 0.055
-                    targetRotX += (0 - targetRotX) * 0.055
+                    let curiousYaw: Float = isCompactCompanion ? Float(sin(t * 0.85) * 0.24) : 0
+                    let curiousPitch: Float = isCompactCompanion ? Float(sin(t * 0.55) * 0.05) : 0
+                    targetRotY += ((nearestZero + curiousYaw) - targetRotY) * 0.055
+                    targetRotX += (curiousPitch - targetRotX) * 0.055
                 }
             }
 
@@ -5348,13 +5306,14 @@ struct ExplorerMapSheetView: View {
     @EnvironmentObject private var vm: BridgeViewModel
 
     var body: some View {
-        ExplorerMapContent(vm: vm, explorer: vm.explorer, isEmbedded: false)
+        ExplorerMapContent(vm: vm, explorer: vm.explorer, voice: vm.voice, isEmbedded: false)
     }
 }
 
 private struct ExplorerMapContent: View {
     @ObservedObject var vm: BridgeViewModel
     @ObservedObject var explorer: ExplorerLocationManager
+    @ObservedObject var voice: VoiceAssistantService
     var isEmbedded: Bool = false
 
     @State private var cameraPosition: MapCameraPosition = .userLocation(fallback: .automatic)
@@ -5364,6 +5323,9 @@ private struct ExplorerMapContent: View {
     @State private var pinDraftTitle = ""
     @State private var pinDraftNote = ""
     @State private var selectedPin: ExplorerMemoryPin?
+    @State private var showCompanionBubble = true
+    @State private var preferPetReactionText = false
+    @State private var mapHeartBurst = false
 
     private var companionAura: Color {
         switch vm.viveeState.shellTheme {
@@ -5372,6 +5334,41 @@ private struct ExplorerMapContent: View {
         case .nebulaViolet: return Color(red: 0.54, green: 0.42, blue: 0.98)
         case .sakuraPink: return Color(red: 0.96, green: 0.44, blue: 0.68)
         }
+    }
+
+    private var companionAuraUIColor: UIColor {
+        switch vm.viveeState.shellTheme {
+        case .champagneGold: return UIColor(red: 0.96, green: 0.64, blue: 0.15, alpha: 1.0)
+        case .auroraCyan: return UIColor(red: 0.22, green: 0.74, blue: 0.97, alpha: 1.0)
+        case .nebulaViolet: return UIColor(red: 0.54, green: 0.42, blue: 0.98, alpha: 1.0)
+        case .sakuraPink: return UIColor(red: 0.96, green: 0.44, blue: 0.68, alpha: 1.0)
+        }
+    }
+
+    private var explorerEVEMood: VIVEEMood {
+        if vm.isExplorerAIThinking || vm.isCapturingBLEPhoto { return .think }
+        if voice.isSpeaking { return .speak }
+        if vm.viveeMood == .dizzy || vm.viveeMood == .happy || vm.viveeMood == .curious {
+            return vm.viveeMood
+        }
+        if explorer.trackingState == .recording { return .happy }
+        return vm.viveeMood
+    }
+
+    private var activeCompanionBubbleText: String {
+        if vm.isExplorerAIThinking {
+            return "正在觀察周圍，幫你想一個有趣的探索任務…"
+        }
+        if preferPetReactionText {
+            return vm.viveeBubble
+        }
+        if let mission = vm.explorerAIMission, !mission.isEmpty {
+            return mission
+        }
+        if explorer.trackingState == .recording {
+            return "正跟著你一起探索！看到有趣的事物隨時拍給我看～"
+        }
+        return "準備好和我一起探索了嗎？點我互動，或按下方「任務」出發！"
     }
 
     var body: some View {
@@ -5429,11 +5426,8 @@ private struct ExplorerMapContent: View {
             }
             .ignoresSafeArea(edges: isEmbedded ? [] : .bottom)
 
-            VStack(spacing: 8) {
+            VStack(spacing: 6) {
                 topExplorerHUD
-
-                companionBuddyBanner
-                    .padding(.horizontal, 14)
 
                 Spacer()
 
@@ -5443,9 +5437,12 @@ private struct ExplorerMapContent: View {
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
 
+                floatingEVECompanionRow
+                    .padding(.horizontal, 12)
+
                 bottomExplorerDeck
-                    .padding(.horizontal, 14)
-                    .padding(.bottom, isEmbedded ? 8 : 10)
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, isEmbedded ? 6 : 10)
             }
         }
         .onAppear {
@@ -5453,6 +5450,17 @@ private struct ExplorerMapContent: View {
             Task {
                 _ = await explorer.resolveCurrentPlaceName()
             }
+        }
+        .onChange(of: vm.explorerAIMission) { _, newValue in
+            if newValue != nil {
+                preferPetReactionText = false
+                withAnimation(.spring(duration: 0.3)) {
+                    showCompanionBubble = true
+                }
+            }
+        }
+        .onChange(of: vm.viveeHeartBurstID) { _, _ in
+            triggerMapHeartBurst()
         }
         .sheet(isPresented: $showHistorySheet) {
             ExplorerHistorySheet(vm: vm, explorer: explorer)
@@ -5480,6 +5488,19 @@ private struct ExplorerMapContent: View {
         }
     }
 
+    private func triggerMapHeartBurst() {
+        withAnimation(.spring(duration: 0.28)) {
+            mapHeartBurst = true
+        }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 850_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.32)) {
+                mapHeartBurst = false
+            }
+        }
+    }
+
     private var topExplorerHUD: some View {
         HStack(spacing: 8) {
             Button {
@@ -5490,11 +5511,11 @@ private struct ExplorerMapContent: View {
                 }
             } label: {
                 Image(systemName: isEmbedded ? "arrow.up.left.and.arrow.down.right" : "xmark")
-                    .font(.system(size: 15, weight: .bold))
+                    .font(.system(size: 14, weight: .bold))
                     .foregroundStyle(.primary)
-                    .frame(width: 38, height: 38)
+                    .frame(width: 36, height: 36)
                     .background(.ultraThinMaterial, in: Circle())
-                    .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+                    .shadow(color: .black.opacity(0.12), radius: 5, y: 2)
             }
             .buttonStyle(.plain)
 
@@ -5511,9 +5532,9 @@ private struct ExplorerMapContent: View {
                     .minimumScaleFactor(0.76)
             }
             .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+            .padding(.vertical, 7)
             .background(.ultraThinMaterial, in: Capsule())
-            .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+            .shadow(color: .black.opacity(0.12), radius: 5, y: 2)
 
             Spacer(minLength: 4)
 
@@ -5521,72 +5542,152 @@ private struct ExplorerMapContent: View {
                 showHistorySheet = true
             } label: {
                 Image(systemName: "list.bullet")
-                    .font(.system(size: 15, weight: .bold))
+                    .font(.system(size: 14, weight: .bold))
                     .foregroundStyle(.primary)
-                    .frame(width: 38, height: 38)
+                    .frame(width: 36, height: 36)
                     .background(.ultraThinMaterial, in: Circle())
-                    .shadow(color: .black.opacity(0.12), radius: 6, y: 2)
+                    .shadow(color: .black.opacity(0.12), radius: 5, y: 2)
             }
             .buttonStyle(.plain)
         }
-        .padding(.horizontal, 14)
-        .padding(.top, 8)
+        .padding(.horizontal, 12)
+        .padding(.top, 6)
     }
 
-    /// Floating Companion Avatar + Voice Bubble so your Pocket Companion literally travels alongside you on the map.
-    private var companionBuddyBanner: some View {
-        HStack(alignment: .top, spacing: 10) {
-            ZStack {
-                Circle()
-                    .fill(companionAura.gradient)
-                    .frame(width: 38, height: 38)
-                Image(systemName: vm.viveeState.persona.badgeIcon)
-                    .font(.subheadline.weight(.bold))
-                    .foregroundStyle(.white)
-            }
-            .shadow(color: companionAura.opacity(0.35), radius: 5, y: 2)
+    /// True 3D Transparent Floating EVE Companion perched directly over the Map with a collapsible speech bubble!
+    private var floatingEVECompanionRow: some View {
+        HStack(alignment: .bottom, spacing: 6) {
+            ZStack(alignment: .bottom) {
+                VIVEESceneKit3DView(
+                    mood: explorerEVEMood,
+                    accentUIColor: companionAuraUIColor,
+                    accessory: vm.viveeState.activeAccessory,
+                    isBusy: vm.isExplorerAIThinking || voice.isSpeaking,
+                    motionEnabled: false,
+                    airPodsMotionEnabled: vm.viveeState.isAirPodsMotionEnabled,
+                    compactCompanionMode: true,
+                    onTapPet: {
+                        preferPetReactionText = true
+                        withAnimation(.spring(duration: 0.28)) {
+                            showCompanionBubble = true
+                        }
+                        vm.petVIVEEHead()
+                    },
+                    onGentlePet: {
+                        preferPetReactionText = true
+                        withAnimation(.spring(duration: 0.28)) {
+                            showCompanionBubble = true
+                        }
+                        vm.gentlePetVIVEE()
+                    },
+                    onSpinDizzy: {
+                        preferPetReactionText = true
+                        withAnimation(.spring(duration: 0.28)) {
+                            showCompanionBubble = true
+                        }
+                        vm.makeVIVEEDizzy()
+                    },
+                    onShakeDevice: { _ in },
+                    onPeekOut: {}
+                )
+                .frame(width: 96, height: 96)
+                .shadow(color: .black.opacity(0.24), radius: 7, y: 4)
 
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(vm.viveeState.displayName)
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                    Text("Lv.\(vm.viveeState.level)")
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(companionAura)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(companionAura.opacity(0.14), in: Capsule())
-                    if let place = explorer.currentPlaceSummary {
-                        Text(place)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                Text("Lv.\(vm.viveeState.level)")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .shadow(color: .black.opacity(0.14), radius: 3, y: 1)
+                    .offset(y: 2)
+                    .allowsHitTesting(false)
+
+                if mapHeartBurst {
+                    HStack(spacing: 10) {
+                        Image(systemName: "heart.fill")
+                            .font(.system(size: 13))
+                            .foregroundStyle(.pink)
+                        Image(systemName: "heart.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(companionAura)
                     }
-                    Spacer(minLength: 0)
-                    if vm.explorerAIMission != nil {
-                        Button {
-                            withAnimation { vm.explorerAIMission = nil }
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.caption)
+                    .offset(y: -82)
+                    .transition(.asymmetric(
+                        insertion: .scale(scale: 0.5).combined(with: .opacity),
+                        removal: .offset(y: -16).combined(with: .opacity)
+                    ))
+                    .allowsHitTesting(false)
+                }
+            }
+            .frame(width: 96, height: 98)
+
+            if showCompanionBubble && selectedPin == nil {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 5) {
+                        Text(vm.viveeState.displayName)
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+
+                        if let place = explorer.currentPlaceSummary {
+                            Text(place)
+                                .font(.caption2)
                                 .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+
+                        Spacer(minLength: 2)
+
+                        Button {
+                            if voice.isSpeaking {
+                                voice.stopSpeaking()
+                            } else {
+                                voice.speak(activeCompanionBubbleText, pitchMultiplier: vm.viveeState.persona.pitch)
+                            }
+                        } label: {
+                            Image(systemName: voice.isSpeaking ? "stop.fill" : "speaker.wave.2.fill")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(voice.isSpeaking ? Color.red : companionAura)
+                                .frame(width: 22, height: 22)
+                                .background(companionAura.opacity(0.14), in: Circle())
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            withAnimation(.easeOut(duration: 0.2)) {
+                                showCompanionBubble = false
+                            }
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 20, height: 20)
                         }
                         .buttonStyle(.plain)
                     }
-                }
 
-                Text(vm.explorerAIMission ?? "準備好和我一起探索了嗎？點下方「任務」或邊走邊拍給我看！")
-                    .font(.footnote)
-                    .foregroundStyle(.primary)
-                    .lineLimit(vm.explorerAIMission == nil ? 2 : 4)
-                    .fixedSize(horizontal: false, vertical: true)
+                    Text(activeCompanionBubbleText)
+                        .font(.footnote)
+                        .foregroundStyle(.primary)
+                        .lineSpacing(2)
+                        .lineLimit(3)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, 11)
+                .padding(.vertical, 9)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .stroke(Color.white.opacity(0.35), lineWidth: 0.8)
+                )
+                .shadow(color: .black.opacity(0.14), radius: 8, y: 3)
+                .padding(.bottom, 6)
+                .transition(.scale(scale: 0.9, anchor: .bottomLeading).combined(with: .opacity))
+            } else {
+                Spacer(minLength: 0)
             }
         }
-        .padding(12)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .shadow(color: .black.opacity(0.13), radius: 8, y: 3)
     }
 
     private func selectedPinCard(_ pin: ExplorerMemoryPin) -> some View {
@@ -5655,20 +5756,20 @@ private struct ExplorerMapContent: View {
                 .controlSize(.small)
             }
         }
-        .padding(14)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .padding(12)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .shadow(color: .black.opacity(0.14), radius: 10, y: 4)
     }
 
     private var bottomExplorerDeck: some View {
-        VStack(spacing: 9) {
+        VStack(spacing: 7) {
             if let status = explorer.statusMessage {
                 HStack(spacing: 6) {
                     Circle()
                         .fill(explorer.trackingState == .recording ? Color.orange : Color.teal)
-                        .frame(width: 7, height: 7)
+                        .frame(width: 6, height: 6)
                     Text(status)
-                        .font(.caption.weight(.medium))
+                        .font(.caption2.weight(.medium))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.82)
@@ -5676,11 +5777,12 @@ private struct ExplorerMapContent: View {
                 }
             }
 
-            // Primary Route Control Row
+            // Slim Primary Route Control Row
             HStack(spacing: 8) {
                 switch explorer.trackingState {
                 case .idle:
                     Button {
+                        preferPetReactionText = false
                         vm.startExploringWithCompanion()
                     } label: {
                         Label("帶\(vm.viveeState.displayName)出發", systemImage: "figure.walk")
@@ -5688,7 +5790,7 @@ private struct ExplorerMapContent: View {
                             .lineLimit(1)
                             .minimumScaleFactor(0.82)
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 6)
+                            .padding(.vertical, 4)
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(.teal)
@@ -5701,7 +5803,7 @@ private struct ExplorerMapContent: View {
                             .font(.subheadline.weight(.bold))
                             .lineLimit(1)
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 6)
+                            .padding(.vertical, 4)
                     }
                     .buttonStyle(.bordered)
                     .tint(.orange)
@@ -5713,7 +5815,7 @@ private struct ExplorerMapContent: View {
                             .font(.subheadline.weight(.bold))
                             .lineLimit(1)
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 6)
+                            .padding(.vertical, 4)
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(.red)
@@ -5726,7 +5828,7 @@ private struct ExplorerMapContent: View {
                             .font(.subheadline.weight(.bold))
                             .lineLimit(1)
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 6)
+                            .padding(.vertical, 4)
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(.teal)
@@ -5738,44 +5840,45 @@ private struct ExplorerMapContent: View {
                             .font(.subheadline.weight(.bold))
                             .lineLimit(1)
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 6)
+                            .padding(.vertical, 4)
                     }
                     .buttonStyle(.bordered)
                     .tint(.red)
                 }
             }
 
-            // Secondary Action Row: 4 symmetric VStack icon+label buttons (zero-wrap under Large Dynamic Type)
-            HStack(spacing: 7) {
+            // Slim 4-action bar (zero wrapping under Bold Large Dynamic Type)
+            HStack(spacing: 6) {
                 Button {
                     explorer.refreshOneShotLocation()
                     showPinPrompt = true
                 } label: {
-                    VStack(spacing: 3) {
+                    VStack(spacing: 2) {
                         Image(systemName: "mappin.and.ellipse")
-                            .font(.subheadline.weight(.semibold))
+                            .font(.footnote.weight(.semibold))
                         Text("打卡")
                             .font(.caption2.weight(.bold))
                             .lineLimit(1)
                     }
                     .foregroundStyle(.primary)
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 8)
-                    .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .padding(.vertical, 6)
+                    .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
                 }
                 .buttonStyle(.plain)
 
                 Button {
                     explorer.refreshOneShotLocation()
+                    preferPetReactionText = false
                     Task { await vm.captureExplorerGlassesPhotoPin() }
                 } label: {
-                    VStack(spacing: 3) {
+                    VStack(spacing: 2) {
                         if vm.isCapturingBLEPhoto {
                             ProgressView()
                                 .controlSize(.small)
                         } else {
                             Image(systemName: "eyeglasses")
-                                .font(.subheadline.weight(.semibold))
+                                .font(.footnote.weight(.semibold))
                         }
                         Text("眼鏡")
                             .font(.caption2.weight(.bold))
@@ -5783,41 +5886,46 @@ private struct ExplorerMapContent: View {
                     }
                     .foregroundStyle(.primary)
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 8)
-                    .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .padding(.vertical, 6)
+                    .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
                 }
                 .buttonStyle(.plain)
                 .disabled(vm.isCapturingBLEPhoto || vm.isExplorerAIThinking)
 
                 Button {
                     explorer.refreshOneShotLocation()
+                    preferPetReactionText = false
                     showExplorerCamera = true
                 } label: {
-                    VStack(spacing: 3) {
+                    VStack(spacing: 2) {
                         Image(systemName: "camera.fill")
-                            .font(.subheadline.weight(.semibold))
+                            .font(.footnote.weight(.semibold))
                         Text("手機")
                             .font(.caption2.weight(.bold))
                             .lineLimit(1)
                     }
                     .foregroundStyle(.primary)
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 8)
-                    .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .padding(.vertical, 6)
+                    .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
                 }
                 .buttonStyle(.plain)
                 .disabled(vm.isExplorerAIThinking)
 
                 Button {
+                    preferPetReactionText = false
+                    withAnimation(.spring(duration: 0.25)) {
+                        showCompanionBubble = true
+                    }
                     Task { await vm.askGeminiExplorerMission() }
                 } label: {
-                    VStack(spacing: 3) {
+                    VStack(spacing: 2) {
                         if vm.isExplorerAIThinking {
                             ProgressView()
                                 .controlSize(.small)
                         } else {
                             Image(systemName: "sparkles")
-                                .font(.subheadline.weight(.semibold))
+                                .font(.footnote.weight(.semibold))
                                 .foregroundStyle(companionAura)
                         }
                         Text("任務")
@@ -5826,16 +5934,16 @@ private struct ExplorerMapContent: View {
                             .lineLimit(1)
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 8)
-                    .background(companionAura.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .padding(.vertical, 6)
+                    .background(companionAura.opacity(0.14), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
                 }
                 .buttonStyle(.plain)
                 .disabled(vm.isExplorerAIThinking)
             }
         }
-        .padding(12)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .shadow(color: .black.opacity(0.16), radius: 10, y: 4)
+        .padding(10)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .shadow(color: .black.opacity(0.15), radius: 8, y: 3)
     }
 }
 
