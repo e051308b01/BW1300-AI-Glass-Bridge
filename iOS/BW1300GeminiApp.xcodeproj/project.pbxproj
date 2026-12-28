@@ -1,0 +1,451 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		10347821CD99FCC6EEBA0DAE /* BW1300SharedCore in Frameworks */ = {isa = PBXBuildFile; productRef = 57D43C66426FD7BB9F56AA23 /* BW1300SharedCore */; };
+		3546A76238F1CDBB22ECD756 /* BW1300GeminiApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9F405045D7DAE42753DC3EA6 /* BW1300GeminiApp.swift */; };
+		390CB2FA978C9F7D2EDA5131 /* VoiceAssistantService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53BF7F38041A3E148C9DD9E8 /* VoiceAssistantService.swift */; };
+		3C5B9276C1DFAAA1A476DF25 /* PhotoGeminiChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51EF918B4E564B8A39CFEA3F /* PhotoGeminiChatView.swift */; };
+		584C694C8B37A74BE388B08E /* BridgeViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4F063C103BC0E33B9F177CE1 /* BridgeViewModel.swift */; };
+		5DB54DFF330E164F170C8D71 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD8AF3E7B40C1419A3A70A1C /* ContentView.swift */; };
+		68C99DD5FAAB226C8F073ADA /* LocalMediaStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9B36B908BCA1D11B7E81C54 /* LocalMediaStore.swift */; };
+		75DCB63033A8D6963C927175 /* KeychainStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 073FED79ABDC1E6019301C87 /* KeychainStore.swift */; };
+		8E2FD40085D310307F725425 /* GlassesSyncView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E3CFDF4F943FBB1E102F3C0B /* GlassesSyncView.swift */; };
+		99B2F2B65A65ACC9E35A2C78 /* GlassesWiFiManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B92618F8B344462C4DE5170 /* GlassesWiFiManager.swift */; };
+		A8F1935B53B35E2B8A384DED /* GlassesBLEManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = F4F7108048467E3B8391A55D /* GlassesBLEManager.swift */; };
+		AA1300BB2233CC4455DD6601 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = AA1300BB2233CC4455DD6602 /* Assets.xcassets */; };
+		C51CFB5330E2A14D001711B1 /* ExplorationCardShareSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = C51CFB5030E2A14D001711B1 /* ExplorationCardShareSheet.swift */; };
+		C51CFB5430E2A14D001711B1 /* ExplorationCardModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = C51CFB4F30E2A14D001711B1 /* ExplorationCardModels.swift */; };
+		C51CFB5530E2A14D001711B1 /* ExplorationCardCanvasView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C51CFB4E30E2A14D001711B1 /* ExplorationCardCanvasView.swift */; };
+		C51CFB5630E2A14D001711B1 /* ExplorationRoutePrivacyMask.swift in Sources */ = {isa = PBXBuildFile; fileRef = C51CFB5130E2A14D001711B1 /* ExplorationRoutePrivacyMask.swift */; };
+		C991C2105F0B97DBA89C09DA /* VisionOCRService.swift in Sources */ = {isa = PBXBuildFile; fileRef = D6DF45AAE61878C9F6E80536 /* VisionOCRService.swift */; };
+		D4D05C17DAFF866624B3DBFD /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9702D0A8DF89179EED5E5189 /* SettingsView.swift */; };
+		D53AFDDCBA6DA919A2EB74C8 /* GeminiGalleryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 01205C0A449BA41F02D6E96B /* GeminiGalleryView.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		01205C0A449BA41F02D6E96B /* GeminiGalleryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GeminiGalleryView.swift; sourceTree = "<group>"; };
+		073FED79ABDC1E6019301C87 /* KeychainStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeychainStore.swift; sourceTree = "<group>"; };
+		4F063C103BC0E33B9F177CE1 /* BridgeViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BridgeViewModel.swift; sourceTree = "<group>"; };
+		51EF918B4E564B8A39CFEA3F /* PhotoGeminiChatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoGeminiChatView.swift; sourceTree = "<group>"; };
+		53BF7F38041A3E148C9DD9E8 /* VoiceAssistantService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceAssistantService.swift; sourceTree = "<group>"; };
+		8920F1180E89C5E38CC9C47C /* BW1300GeminiApp.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = BW1300GeminiApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		8B92618F8B344462C4DE5170 /* GlassesWiFiManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlassesWiFiManager.swift; sourceTree = "<group>"; };
+		9702D0A8DF89179EED5E5189 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		9F405045D7DAE42753DC3EA6 /* BW1300GeminiApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BW1300GeminiApp.swift; sourceTree = "<group>"; };
+		AA1300BB2233CC4455DD6602 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		C51CFB4E30E2A14D001711B1 /* ExplorationCardCanvasView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExplorationCardCanvasView.swift; sourceTree = "<group>"; };
+		C51CFB4F30E2A14D001711B1 /* ExplorationCardModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExplorationCardModels.swift; sourceTree = "<group>"; };
+		C51CFB5030E2A14D001711B1 /* ExplorationCardShareSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExplorationCardShareSheet.swift; sourceTree = "<group>"; };
+		C51CFB5130E2A14D001711B1 /* ExplorationRoutePrivacyMask.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExplorationRoutePrivacyMask.swift; sourceTree = "<group>"; };
+		D6DF45AAE61878C9F6E80536 /* VisionOCRService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VisionOCRService.swift; sourceTree = "<group>"; };
+		E17B711D5FE172D58E223664 /* SharedCore */ = {isa = PBXFileReference; lastKnownFileType = folder; name = SharedCore; path = ../SharedCore; sourceTree = SOURCE_ROOT; };
+		E3CFDF4F943FBB1E102F3C0B /* GlassesSyncView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlassesSyncView.swift; sourceTree = "<group>"; };
+		E9B36B908BCA1D11B7E81C54 /* LocalMediaStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalMediaStore.swift; sourceTree = "<group>"; };
+		F4F7108048467E3B8391A55D /* GlassesBLEManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlassesBLEManager.swift; sourceTree = "<group>"; };
+		FD8AF3E7B40C1419A3A70A1C /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		1F7BA75080266777FAEC9A35 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				10347821CD99FCC6EEBA0DAE /* BW1300SharedCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		269381367B2C0570683EDE40 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				8920F1180E89C5E38CC9C47C /* BW1300GeminiApp.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		7576A2AF50528374330AB44D /* ViewModels */ = {
+			isa = PBXGroup;
+			children = (
+				4F063C103BC0E33B9F177CE1 /* BridgeViewModel.swift */,
+			);
+			path = ViewModels;
+			sourceTree = "<group>";
+		};
+		7B0FC610C6F31E0A6841F3C5 /* BW1300GeminiApp */ = {
+			isa = PBXGroup;
+			children = (
+				AA1300BB2233CC4455DD6602 /* Assets.xcassets */,
+				9F405045D7DAE42753DC3EA6 /* BW1300GeminiApp.swift */,
+				DEFCF88876508DDC4F220C1B /* Services */,
+				7576A2AF50528374330AB44D /* ViewModels */,
+				F2AB5092FE24F8D8FFA9600B /* Views */,
+			);
+			path = BW1300GeminiApp;
+			sourceTree = "<group>";
+		};
+		B63755A9137EFFDB843C1A27 /* Packages */ = {
+			isa = PBXGroup;
+			children = (
+				E17B711D5FE172D58E223664 /* SharedCore */,
+			);
+			name = Packages;
+			sourceTree = "<group>";
+		};
+		B95709E7DA482EC968994C60 = {
+			isa = PBXGroup;
+			children = (
+				C51CFB5230E2A14D001711B1 /* ExplorationCard */,
+				7B0FC610C6F31E0A6841F3C5 /* BW1300GeminiApp */,
+				B63755A9137EFFDB843C1A27 /* Packages */,
+				269381367B2C0570683EDE40 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		C51CFB5230E2A14D001711B1 /* ExplorationCard */ = {
+			isa = PBXGroup;
+			children = (
+				C51CFB4E30E2A14D001711B1 /* ExplorationCardCanvasView.swift */,
+				C51CFB4F30E2A14D001711B1 /* ExplorationCardModels.swift */,
+				C51CFB5030E2A14D001711B1 /* ExplorationCardShareSheet.swift */,
+				C51CFB5130E2A14D001711B1 /* ExplorationRoutePrivacyMask.swift */,
+			);
+			path = ExplorationCard;
+			sourceTree = "<group>";
+		};
+		DEFCF88876508DDC4F220C1B /* Services */ = {
+			isa = PBXGroup;
+			children = (
+				F4F7108048467E3B8391A55D /* GlassesBLEManager.swift */,
+				8B92618F8B344462C4DE5170 /* GlassesWiFiManager.swift */,
+				073FED79ABDC1E6019301C87 /* KeychainStore.swift */,
+				E9B36B908BCA1D11B7E81C54 /* LocalMediaStore.swift */,
+				D6DF45AAE61878C9F6E80536 /* VisionOCRService.swift */,
+				53BF7F38041A3E148C9DD9E8 /* VoiceAssistantService.swift */,
+			);
+			path = Services;
+			sourceTree = "<group>";
+		};
+		F2AB5092FE24F8D8FFA9600B /* Views */ = {
+			isa = PBXGroup;
+			children = (
+				FD8AF3E7B40C1419A3A70A1C /* ContentView.swift */,
+				01205C0A449BA41F02D6E96B /* GeminiGalleryView.swift */,
+				E3CFDF4F943FBB1E102F3C0B /* GlassesSyncView.swift */,
+				51EF918B4E564B8A39CFEA3F /* PhotoGeminiChatView.swift */,
+				9702D0A8DF89179EED5E5189 /* SettingsView.swift */,
+			);
+			path = Views;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		9D49F8C297436DA19E00EC04 /* BW1300GeminiApp */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 9CEA66E89DC961D8ECC7640A /* Build configuration list for PBXNativeTarget "BW1300GeminiApp" */;
+			buildPhases = (
+				AA1300BB2233CC4455DD6603 /* Resources */,
+				105F46EE2FE453AEEBAE2B5E /* Sources */,
+				1F7BA75080266777FAEC9A35 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = BW1300GeminiApp;
+			packageProductDependencies = (
+				57D43C66426FD7BB9F56AA23 /* BW1300SharedCore */,
+			);
+			productName = BW1300GeminiApp;
+			productReference = 8920F1180E89C5E38CC9C47C /* BW1300GeminiApp.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		D9C8C3E47C541AC71FC1F587 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 2730;
+				TargetAttributes = {
+					9D49F8C297436DA19E00EC04 = {
+						ProvisioningStyle = Automatic;
+					};
+				};
+			};
+			buildConfigurationList = 249699C79C75C0405F720F0B /* Build configuration list for PBXProject "BW1300GeminiApp" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = B95709E7DA482EC968994C60;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				4244F1D676BA916F8E226B7F /* XCLocalSwiftPackageReference "../SharedCore" */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 269381367B2C0570683EDE40 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				9D49F8C297436DA19E00EC04 /* BW1300GeminiApp */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		AA1300BB2233CC4455DD6603 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AA1300BB2233CC4455DD6601 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		105F46EE2FE453AEEBAE2B5E /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				C51CFB5330E2A14D001711B1 /* ExplorationCardShareSheet.swift in Sources */,
+				C51CFB5430E2A14D001711B1 /* ExplorationCardModels.swift in Sources */,
+				C51CFB5530E2A14D001711B1 /* ExplorationCardCanvasView.swift in Sources */,
+				C51CFB5630E2A14D001711B1 /* ExplorationRoutePrivacyMask.swift in Sources */,
+				3546A76238F1CDBB22ECD756 /* BW1300GeminiApp.swift in Sources */,
+				584C694C8B37A74BE388B08E /* BridgeViewModel.swift in Sources */,
+				5DB54DFF330E164F170C8D71 /* ContentView.swift in Sources */,
+				D53AFDDCBA6DA919A2EB74C8 /* GeminiGalleryView.swift in Sources */,
+				A8F1935B53B35E2B8A384DED /* GlassesBLEManager.swift in Sources */,
+				8E2FD40085D310307F725425 /* GlassesSyncView.swift in Sources */,
+				99B2F2B65A65ACC9E35A2C78 /* GlassesWiFiManager.swift in Sources */,
+				75DCB63033A8D6963C927175 /* KeychainStore.swift in Sources */,
+				68C99DD5FAAB226C8F073ADA /* LocalMediaStore.swift in Sources */,
+				3C5B9276C1DFAAA1A476DF25 /* PhotoGeminiChatView.swift in Sources */,
+				D4D05C17DAFF866624B3DBFD /* SettingsView.swift in Sources */,
+				C991C2105F0B97DBA89C09DA /* VisionOCRService.swift in Sources */,
+				390CB2FA978C9F7D2EDA5131 /* VoiceAssistantService.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		193BBDD156AE66835D28ED99 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = BW1300GeminiApp/BW1300GeminiApp.entitlements;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = BW1300GeminiApp/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = local.bw1300.aiglassbridge.ios;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.9;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		6C9B4942312221770968558B /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				DEVELOPMENT_TEAM = L8HMPSJM7U;
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		A220BB82A7AF5C7A7D231CCD /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				DEVELOPMENT_TEAM = L8HMPSJM7U;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		C2EBC211AE29F92F57EE8749 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = BW1300GeminiApp/BW1300GeminiApp.entitlements;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = BW1300GeminiApp/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = local.bw1300.aiglassbridge.ios;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.9;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		249699C79C75C0405F720F0B /* Build configuration list for PBXProject "BW1300GeminiApp" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A220BB82A7AF5C7A7D231CCD /* Debug */,
+				6C9B4942312221770968558B /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		9CEA66E89DC961D8ECC7640A /* Build configuration list for PBXNativeTarget "BW1300GeminiApp" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				193BBDD156AE66835D28ED99 /* Debug */,
+				C2EBC211AE29F92F57EE8749 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		4244F1D676BA916F8E226B7F /* XCLocalSwiftPackageReference "../SharedCore" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ../SharedCore;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		57D43C66426FD7BB9F56AA23 /* BW1300SharedCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = BW1300SharedCore;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = D9C8C3E47C541AC71FC1F587 /* Project object */;
+}

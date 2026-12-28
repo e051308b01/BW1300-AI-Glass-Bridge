@@ -6222,6 +6222,8 @@ private struct ExplorerHistorySheet: View {
     @ObservedObject var vm: BridgeViewModel
     @ObservedObject var explorer: ExplorerLocationManager
     @Environment(\.dismiss) private var dismiss
+    @State private var explorationDraft: ExplorationCardDraft?
+    @State private var showExplorationCard = false
     @State private var confirmClearAll = false
 
     var body: some View {
@@ -6243,6 +6245,28 @@ private struct ExplorerHistorySheet: View {
                         Label("匯出全部足跡為 GPX", systemImage: "square.and.arrow.up")
                     }
                     .disabled(explorer.savedSessions.isEmpty && explorer.pins.isEmpty)
+                    Button {
+                        let formatter = DateFormatter()
+                        formatter.locale = Locale(identifier: "zh_Hant_TW")
+                        formatter.dateFormat = "yyyy/MM/dd"
+                        let today = formatter.string(from: Date())
+                        let area = explorer.explorerRankTitle.isEmpty ? "今日探索" : explorer.explorerRankTitle
+                        explorationDraft = ExplorationCardDraft(
+                            dateText: today,
+                            areaText: area,
+                            photoIdentifiers: [],
+                            activePhotoIndex: 0,
+                            route: nil,
+                            captionMode: .blank,
+                            customCaption: "",
+                            selectedTone: .documentary,
+                            presetOptions: [:]
+                        )
+                        showExplorationCard = true
+                    } label: {
+                        Label("今日探索小卡", systemImage: "sparkles.rectangle.stack")
+                    }
+                    .disabled(explorer.savedSessions.isEmpty && explorer.pins.isEmpty && explorer.totalExploredCells == 0)
 
                     Button(role: .destructive) {
                         confirmClearAll = true
@@ -6312,6 +6336,11 @@ private struct ExplorerHistorySheet: View {
                         }
                     }
                 }
+            .sheet(isPresented: $showExplorationCard) {
+                if let draft = explorationDraft {
+                    ExplorationCardShareSheet(draft: draft, images: [])
+                }
+            }
             }
             .navigationTitle("探索日誌")
             .navigationBarTitleDisplayMode(.inline)
