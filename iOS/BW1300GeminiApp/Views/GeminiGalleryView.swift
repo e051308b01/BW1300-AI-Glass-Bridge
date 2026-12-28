@@ -19,6 +19,9 @@ struct GeminiGalleryView: View {
 private struct GeminiGalleryContent: View {
     @ObservedObject var vm: BridgeViewModel
     @ObservedObject var mediaStore: LocalMediaStore
+    @State private var showTopCardSheet = false
+    @State private var topCardDraft: ExplorationCardDraft?
+    @State private var topCardImages: [UIImage] = []
     @State private var segment: GeminiLibrarySegment = .photos
     @State private var pickerItem: PhotosPickerItem?
     @State private var path: [UUID] = []
@@ -49,6 +52,11 @@ private struct GeminiGalleryContent: View {
             }
             .background(Color(.systemGroupedBackground))
             .navigationTitle("紀錄")
+        .sheet(isPresented: $showTopCardSheet) {
+            if let draft = topCardDraft {
+                ExplorationCardShareSheet(draft: draft, images: topCardImages)
+            }
+        }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button {
@@ -58,6 +66,33 @@ private struct GeminiGalleryContent: View {
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    let formatter = DateFormatter()
+                    formatter.locale = Locale(identifier: "zh_Hant_TW")
+                    formatter.dateFormat = "yyyy/MM/dd"
+                    let recentRecords = Array(mediaStore.records.prefix(6))
+                    let loadedImages: [UIImage] = recentRecords.compactMap { record in
+                        guard let data = mediaStore.imageData(for: record) else { return nil }
+                        return UIImage(data: data)
+                    }
+                    let identifiers = recentRecords.map { $0.id.uuidString }
+                    topCardImages = loadedImages
+                    topCardDraft = ExplorationCardDraft(
+                        dateText: formatter.string(from: Date()),
+                        areaText: "今日探索",
+                        photoIdentifiers: identifiers,
+                        activePhotoIndex: 0,
+                        route: nil,
+                        captionMode: .blank,
+                        customCaption: "",
+                        selectedTone: .documentary,
+                        presetOptions: [:]
+                    )
+                    showTopCardSheet = true
+                } label: {
+                    Image(systemName: "sparkles.rectangle.stack")
+                }
+
                     PhotosPicker(selection: $pickerItem, matching: .images) {
                         Image(systemName: "plus")
                     }
