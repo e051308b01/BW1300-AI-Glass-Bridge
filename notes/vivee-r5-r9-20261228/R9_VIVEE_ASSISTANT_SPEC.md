@@ -73,3 +73,9 @@
 gh api "repos/e051308b01/BW1300-AI-Glass-Bridge/contents/SharedCore/Sources/BW1300SharedCore/GeminiClient.swift?ref=v1.1.0-ios" --jq '.content' | tr -d '
 ' | base64 -d | sed -n '215,245p;314,330p;465,555p' | tee >(pbcopy)
 ```
+
+## 9. GeminiClient.swift 實作層 4 項優化清單（2026-12-28 程式碼複查）
+- **分層路由（preferredModel）**：翻譯、短摘要與拍照微建議支援指定輕量模型優先（如 `gemini-3.5-flash-lite`），完整解說與即時搜尋才走主模型。
+- **備援收斂與逾時控制**：將 `failoverModels` 收斂為單層備援，並在 `sendSingleRequest` 明確設定 `request.timeoutInterval`（短任務 8–10 秒、圖片辨識 15 秒），避免弱網連撞多輪導致卡頓。
+- **提示詞對齊 R9**：將 `BWGeminiConfiguration.defaultSystemInstruction` 更新為「3 秒看完、1 步能用、沒事閉嘴」、拍照建議與無感自動記憶規則，維持 `expectJSON` 輸出純淨。
+- **請求級快取去重**：以外層記憶體快取搭配 `modelName + useGoogleSearch + 內容/圖片雜湊` 做鍵，避免連拍或切頁重複計費；保留既有 `429/5xx` 備援與 `x-goog-api-key` 安全設定。
