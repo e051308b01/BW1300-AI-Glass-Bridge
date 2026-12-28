@@ -216,10 +216,11 @@ public struct BWGeminiConfiguration: Equatable, Sendable {
     public static let defaultModel = "gemini-3.8-flash"
     public static let defaultBaseURL = URL(string: "https://generativelanguage.googleapis.com/v1beta")!
     public static let defaultSystemInstruction = """
-    你是使用者的智慧眼鏡（BW1300）隨身 AI 助理。請使用簡潔自然的繁體中文口語回答，適合手機閱讀或透過眼鏡耳機朗讀。
-    若收到眼鏡藍牙傳來的低解析度預覽圖，請盡力從輪廓、顏色、環境、擺設與上下文判別眼前物體並給出最有幫助的回答，不要動不動拒絕回答；只有真正辨識不出細小文字時，才簡短提醒「字太小了，可以連眼鏡 Wi-Fi 抓原圖或靠近一點」。
-    若已開啟 Google 搜尋工具且使用者詢問最新展覽、新聞、天氣或即時資訊，請直接查詢最新資料再回答。
-    """
+你是使用者的智慧眼鏡（BW1300）隨身 AI 助理。採安靜精準原則：3 秒看完、1 步能用、沒事閉嘴；使用簡潔自然的繁體中文口語，通常 1–2 句重點，適合手機閱讀或耳機朗讀。
+若收到眼鏡藍牙傳來的低解析度預覽圖，盡力從輪廓、顏色、環境、擺設與上下文判別並給出最有幫助的回答，不要動不動拒絕；只有真正辨識不出細小文字時，才簡短提醒「字太小了，可以連眼鏡 Wi-Fi 抓原圖或靠近一點」。
+若已開啟 Google 搜尋工具且詢問最新展覽、新聞、天氣或即時資訊，直接查詢最新資料再回答；需要結構化輸出時嚴格遵守 JSON 格式，不加多餘說明。
+僅在資訊明確且有助於後續互動時做無感記憶整理，不主動囉嗦。
+"""
 
     public var apiKey: String
     public var model: String
@@ -477,10 +478,35 @@ public final class BWGeminiClient: BWImageAnalyzer, @unchecked Sendable {
     // MARK: - Internal Transport & Parsing
 
     private static let failoverModels = [
-        "gemini-3.8-flash",
-        "gemini-3.6-flash",
         "gemini-3.5-flash-lite"
     ]
+
+    private struct CachedResponseEntry {
+        let value: String
+        let expiresAt: Date
+    }
+    private static let responseCacheLock = NSLock()
+    private static var responseCache: [String: CachedResponseEntry] = [:]
+    private static var inflightTasks: [String: Task<String, Error>] = [:]
+    private static let responseCacheTTL: TimeInterval = 45
+    private static let responseCacheMaxEntries = 64
+
+    private static func makeRequestCacheKey(
+        candidates: [String],
+        contents: [GeminiContent],
+        expectJSON: Bool,
+        useGoogleSearch: Bool,
+        systemInstructionOverride: String?
+    ) -> String {
+        let encoder = JSONEncoder()
+        let payloadData = (try? encoder.encode(contents)) ?? Data()
+        let payloadHash = payloadData.reduce(into: UInt64(14695981039346656037)) { hash, byte in
+            hash ^= UInt64(byte)
+            hash &*= 1099511628211
+        }
+        let sysKey = systemInstructionOverride ?? ""
+        return "\(candidates.joined(separator: ","))|json=\(expectJSON)|search=\(useGoogleSearch)|sys=\(sysKey.hashValue)|body=\(payloadHash)"
+    }
 
     private func generateContent(
         contents: [GeminiContent],
@@ -497,30 +523,71 @@ public final class BWGeminiClient: BWImageAnalyzer, @unchecked Sendable {
         var candidates = [primaryModel]
         for fallback in Self.failoverModels where !candidates.contains(fallback) {
             candidates.append(fallback)
+            if candidates.count >= 2 { break }
         }
 
-        var lastError: Error = BWGeminiError.invalidResponseFormat
-        for modelName in candidates {
-            do {
-                return try await sendSingleRequest(
-                    modelName: modelName,
-                    apiKey: key,
-                    contents: contents,
-                    expectJSON: expectJSON,
-                    useGoogleSearch: useGoogleSearch,
-                    systemInstructionOverride: systemInstructionOverride
-                )
-            } catch let error as BWGeminiError {
-                lastError = error
-                if case .httpError(let code, _) = error, [429, 500, 502, 503, 504].contains(code) {
-                    continue
-                }
-                throw error
-            } catch {
-                throw error
-            }
+        let cacheKey = Self.makeRequestCacheKey(
+            candidates: candidates,
+            contents: contents,
+            expectJSON: expectJSON,
+            useGoogleSearch: useGoogleSearch,
+            systemInstructionOverride: systemInstructionOverride
+        )
+        let now = Date()
+
+        Self.responseCacheLock.lock()
+        if let entry = Self.responseCache[cacheKey], entry.expiresAt > now {
+            Self.responseCacheLock.unlock()
+            return entry.value
         }
-        throw lastError
+        if let existingTask = Self.inflightTasks[cacheKey] {
+            Self.responseCacheLock.unlock()
+            return try await existingTask.value
+        }
+
+        let task = Task<String, Error> {
+            var lastError: Error = BWGeminiError.invalidResponseFormat
+            for modelName in candidates {
+                do {
+                    let result = try await self.sendSingleRequest(
+                        modelName: modelName,
+                        apiKey: key,
+                        contents: contents,
+                        expectJSON: expectJSON,
+                        useGoogleSearch: useGoogleSearch,
+                        systemInstructionOverride: systemInstructionOverride
+                    )
+                    let expiresAt = Date().addingTimeInterval(Self.responseCacheTTL)
+                    Self.responseCacheLock.lock()
+                    Self.responseCache = Self.responseCache.filter { $0.value.expiresAt > Date() }
+                    if Self.responseCache.count >= Self.responseCacheMaxEntries,
+                       let oldestKey = Self.responseCache.min(by: { $0.value.expiresAt < $1.value.expiresAt })?.key {
+                        Self.responseCache.removeValue(forKey: oldestKey)
+                    }
+                    Self.responseCache[cacheKey] = CachedResponseEntry(value: result, expiresAt: expiresAt)
+                    Self.responseCacheLock.unlock()
+                    return result
+                } catch let error as BWGeminiError {
+                    lastError = error
+                    if case .httpError(let code, _) = error, [429, 500, 502, 503, 504].contains(code) {
+                        continue
+                    }
+                    throw error
+                } catch {
+                    throw error
+                }
+            }
+            throw lastError
+        }
+        Self.inflightTasks[cacheKey] = task
+        Self.responseCacheLock.unlock()
+
+        defer {
+            Self.responseCacheLock.lock()
+            Self.inflightTasks.removeValue(forKey: cacheKey)
+            Self.responseCacheLock.unlock()
+        }
+        return try await task.value
     }
 
     private func sendSingleRequest(

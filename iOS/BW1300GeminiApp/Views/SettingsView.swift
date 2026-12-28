@@ -308,5 +308,6 @@ private struct DeveloperDiagnosticsView: View {
         }
         .navigationTitle("進階設定")
         .navigationBarTitleDisplayMode(.inline)
+            .safeAreaInset(edge: .bottom) { Color.clear.frame(height: 16) }
     }
 }

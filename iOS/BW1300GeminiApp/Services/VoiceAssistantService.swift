@@ -68,7 +68,7 @@ final class VoiceAssistantService: NSObject, ObservableObject {
             try session.setCategory(
                 .playAndRecord,
                 mode: .default,
-                options: [.allowBluetooth, .allowBluetoothA2DP, .defaultToSpeaker]
+                options: [.allowBluetoothA2DP, .defaultToSpeaker]
             )
             try session.setActive(true)
         case .liveStreamMicOnly:
@@ -642,6 +642,7 @@ final class LiveInterpreterEngine: NSObject, ObservableObject {
                 throw VoiceAssistantError.recognizerUnavailable
             }
             let router = bufferRouter
+            inputNode.removeTap(onBus: 0)
             inputNode.installTap(onBus: 0, bufferSize: 2048, format: nil) { buffer, _ in
                 router.append(buffer)
             }
@@ -942,7 +943,7 @@ final class LiveInterpreterEngine: NSObject, ObservableObject {
                 try session.setCategory(
                     .playAndRecord,
                     mode: .default,
-                    options: [.allowBluetooth, .allowBluetoothA2DP, .defaultToSpeaker]
+                    options: [.allowBluetoothA2DP, .defaultToSpeaker]
                 )
                 try? session.overrideOutputAudioPort(.none)
             }
@@ -1180,7 +1181,17 @@ private final class LiveAudioResampler {
 /// Lock-protected 20-second Float32 ring buffer at 24 kHz with 360 ms initial pre-buffer,
 /// fast 100 ms mid-turn resume cushion, and click-free fading.
 /// Fed on background network receive threads and drained on CoreAudio's real-time `AVAudioSourceNode` render thread.
-private final class LivePCMPlaybackBuffer {
+private final class LivePCMPlaybackBuffer: @unchecked Sendable {
+    private var lastServerInterruptAt: CFAbsoluteTime = 0
+    func shouldAcceptServerInterrupt(cooldown: CFAbsoluteTime = 0.8) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        let now = CFAbsoluteTimeGetCurrent()
+        guard now - lastServerInterruptAt >= cooldown else { return false }
+        lastServerInterruptAt = now
+        return true
+    }
+
     private let lock = NSLock()
     private let capacity: Int = 24_000 * 20 // 20 seconds @ 24 kHz
     private let initialPrebufferSamples: Int = 8_640 // 360 ms initial jitter cushion @ 24 kHz
@@ -1319,7 +1330,7 @@ private final class LivePCMPlaybackBuffer {
 }
 
 /// Thread-safe handle for sending WebSocket frames off MainActor (directly from wsQueue).
-private final class LiveTransportBox {
+private final class LiveTransportBox: @unchecked Sendable {
     private let lock = NSLock()
     private var wsTask: URLSessionWebSocketTask?
     private var nwConnection: NWConnection?
@@ -1967,8 +1978,10 @@ final class GeminiLiveVoiceEngine: ObservableObject {
 
         if let serverContent = root["serverContent"] as? [String: Any] {
             if let interrupted = serverContent["interrupted"] as? Bool, interrupted {
-                playbackBuffer.clear()
-                event.isInterrupted = true
+                if playbackBuffer.shouldAcceptServerInterrupt() {
+                    playbackBuffer.clear()
+                    event.isInterrupted = true
+                }
             }
 
             if let inputTrans = serverContent["inputTranscription"] as? [String: Any],
@@ -2225,7 +2238,7 @@ final class GeminiLiveVoiceEngine: ObservableObject {
             try? session.setActive(false, options: .notifyOthersOnDeactivation)
             let options: AVAudioSession.CategoryOptions = fallbackSpeakerOnly
                 ? [.defaultToSpeaker]
-                : [.allowBluetooth, .allowBluetoothA2DP, .defaultToSpeaker]
+                : [.allowBluetoothA2DP, .defaultToSpeaker]
             // `.voiceChat` enables hardware AEC while letting AirPods/iPhone keep their native Bluetooth cadence.
             try session.setCategory(.playAndRecord, mode: .voiceChat, options: options)
             try session.setActive(true)
@@ -2267,7 +2280,7 @@ final class GeminiLiveVoiceEngine: ObservableObject {
         let inputNode = audioEngine.inputNode
         let outputFormat = inputNode.outputFormat(forBus: 0)
         let hardwareFormat = inputNode.inputFormat(forBus: 0)
-        guard outputFormat.sampleRate > 0 || hardwareFormat.sampleRate > 0 else {
+        guard outputFormat.sampleRate > 0 && hardwareFormat.sampleRate > 0 && hardwareFormat.channelCount > 0 else {
             throw NSError(
                 domain: "BW1300GeminiLive",
                 code: 2,
@@ -2275,7 +2288,7 @@ final class GeminiLiveVoiceEngine: ObservableObject {
             )
         }
 
-        if outputFormat.sampleRate > 0, outputFormat.channelCount > 0 {
+        if outputFormat.sampleRate > 0, outputFormat.channelCount > 0, hardwareFormat.sampleRate > 0, hardwareFormat.channelCount > 0 {
             resampler.configure(from: outputFormat)
         } else if hardwareFormat.sampleRate > 0, hardwareFormat.channelCount > 0 {
             resampler.configure(from: hardwareFormat)
@@ -2289,6 +2302,7 @@ final class GeminiLiveVoiceEngine: ObservableObject {
 
         // Pass `format: nil` so CoreAudio binds to the bus's true live format even when AirPods/Bluetooth HFP
         // switches between 16 kHz / 24 kHz / 48 kHz; LiveAudioResampler dynamically adapts to each buffer's format.
+        inputNode.removeTap(onBus: 0)
         inputNode.installTap(onBus: 0, bufferSize: 2048, format: nil) { [weak self] buffer, _ in
             let (chunk, level) = localResampler.process(buffer: buffer)
             // Send audio chunk directly on wsQueue (NEVER blocking MainActor!).
@@ -2851,8 +2865,10 @@ final class GeminiLiveTranslateEngine: ObservableObject {
 
         if let serverContent = root["serverContent"] as? [String: Any] {
             if let interrupted = serverContent["interrupted"] as? Bool, interrupted {
-                playbackBuffer.clear()
-                event.isInterrupted = true
+                if playbackBuffer.shouldAcceptServerInterrupt() {
+                    playbackBuffer.clear()
+                    event.isInterrupted = true
+                }
             }
 
             if let inputTrans = serverContent["inputTranscription"] as? [String: Any],
@@ -3168,7 +3184,7 @@ final class GeminiLiveTranslateEngine: ObservableObject {
         let inputNode = audioEngine.inputNode
         let outputFormat = inputNode.outputFormat(forBus: 0)
         let hardwareFormat = inputNode.inputFormat(forBus: 0)
-        guard outputFormat.sampleRate > 0 || hardwareFormat.sampleRate > 0 else {
+        guard outputFormat.sampleRate > 0 && hardwareFormat.sampleRate > 0 && hardwareFormat.channelCount > 0 else {
             throw NSError(
                 domain: "BW1300GeminiLiveTranslate",
                 code: 2,
@@ -3176,7 +3192,7 @@ final class GeminiLiveTranslateEngine: ObservableObject {
             )
         }
 
-        if outputFormat.sampleRate > 0, outputFormat.channelCount > 0 {
+        if outputFormat.sampleRate > 0, outputFormat.channelCount > 0, hardwareFormat.sampleRate > 0, hardwareFormat.channelCount > 0 {
             resampler.configure(from: outputFormat)
         } else if hardwareFormat.sampleRate > 0, hardwareFormat.channelCount > 0 {
             resampler.configure(from: hardwareFormat)
@@ -3189,6 +3205,7 @@ final class GeminiLiveTranslateEngine: ObservableObject {
         let localWSQueue = wsQueue
         let sid = sessionID
 
+        inputNode.removeTap(onBus: 0)
         inputNode.installTap(onBus: 0, bufferSize: 2048, format: nil) { [weak self] buffer, _ in
             let (chunk, level) = localResampler.process(buffer: buffer)
             if let chunk {

@@ -2539,9 +2539,6 @@ private struct VIVEEPetTabContent: View {
                                 .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                             }
 
-                            visionLinkageStrip
-                                .padding(.top, 4)
-
                             if !vm.viveeChatHistory.isEmpty {
                                 recentVIVEEHistoryStrip
                             }
@@ -2730,23 +2727,6 @@ private struct VIVEEPetTabContent: View {
 
             Spacer(minLength: 4)
 
-            Button {
-                interactionToken += 1
-                vm.rollVIVEEBlindBox()
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "dice.fill")
-                        .font(.caption2.weight(.bold))
-                    Text("盲盒")
-                        .font(.caption.weight(.semibold))
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                }
-                .foregroundStyle(.primary)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(Color(.secondarySystemGroupedBackground), in: Capsule())
-            }
             .buttonStyle(.plain)
 
             Button {
@@ -3480,6 +3460,7 @@ private struct VIVEESceneKit3DView: UIViewRepresentable {
     let motionEnabled: Bool
     let airPodsMotionEnabled: Bool
     var compactCompanionMode: Bool = false
+    var isSceneActive: Bool = true
     let onTapPet: () -> Void
     let onGentlePet: () -> Void
     let onSpinDizzy: () -> Void
@@ -3544,11 +3525,29 @@ private struct VIVEESceneKit3DView: UIViewRepresentable {
         if isBusy || compactCompanionMode {
             c.recallToCenter()
         }
+        let isLowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+        if !isSceneActive {
+            c.stopMotion()
+            c.stopLoop()
+            uiView.isPlaying = false
+            uiView.rendersContinuously = false
+            uiView.scene?.isPaused = true
+        } else {
+            uiView.scene?.isPaused = false
+            uiView.rendersContinuously = true
+            uiView.isPlaying = true
+            uiView.antialiasingMode = (compactCompanionMode || isLowPower) ? .multisampling2X : .multisampling4X
+            uiView.preferredFramesPerSecond = (compactCompanionMode || isLowPower) ? 30 : 60
+            c.updateMotionSettings(phoneMotion: motionEnabled, airPodsMotion: airPodsMotionEnabled)
+            c.startLoop()
+        }
     }
 
     static func dismantleUIView(_ uiView: SCNView, coordinator: Coordinator) {
         coordinator.stopMotion()
         coordinator.stopLoop()
+            uiView.isPlaying = false
+            uiView.scene?.isPaused = true
     }
 
     final class Coordinator: NSObject {
@@ -3733,9 +3732,9 @@ private struct VIVEESceneKit3DView: UIViewRepresentable {
             visorMat.lightingModel = .physicallyBased
             visorMat.diffuse.contents = UIColor(red: 0.032, green: 0.045, blue: 0.078, alpha: 1.0)
             visorMat.roughness.contents = NSNumber(value: 0.05)
-            visorMat.metalness.contents = NSNumber(value: 0.42)
-            visorMat.clearCoat.contents = NSNumber(value: 1.0)
-            visorMat.clearCoatRoughness.contents = NSNumber(value: 0.03)
+            visorMat.metalness.contents = NSNumber(value: 0.08)
+            visorMat.clearCoat.contents = NSNumber(value: 0.15)
+            visorMat.clearCoatRoughness.contents = NSNumber(value: 0.55)
             visorGeom.materials = [visorMat]
 
             let visorNode = SCNNode(geometry: visorGeom)
