@@ -62,3 +62,14 @@
 記憶規則：若使用者說「記一下」或提到偏好／地點，直接記住並僅回「已記下」。
 即時資訊：若已開啟 Google 搜尋且使用者詢問最新展覽、新聞、天氣或即時資訊，直接查詢後簡短回答。
 ```
+
+## 8. AI 串接盤點與優化方向（GeminiClient.swift）
+- **已確認現況（v1.1.0-ios）**：使用 Google Gemini `v1beta` REST API（`:generateContent`，非串流），預設模型 `gemini-3.8-flash`，備援候選為 `gemini-3.8-flash`、`gemini-3.6-flash`、`gemini-3.5-flash-lite`，支援 `googleSearch` 工具與避開無網路眼鏡 Wi-Fi AP（`en0`）旁路。
+- **分層路由**：本地／端側先做模糊、過暗、傾斜檢查與 `MapKit`（`MKLocalSearch`）附近查詢；短摘要與單句確認鎖定 `flash-lite` 級別；完整解說與即時搜尋才升級使用主模型。
+- **備援收斂與快取去重**：將多層備援收斂為 1 層以降低弱網逾時；補上請求級快取鍵（含 `model` + `useGoogleSearch` + 圖片雜湊），避免連拍或切換頁面重複計費；並對 `en0` 旁路請求做並發節流。
+- **無感記憶與雙層回覆**：對話中背景抽取偏好／地點（注入預算上限 3 條）；回覆拆為耳機朗讀短版與手機卡片長版，弱網時直接走固定降級文案。
+- **唯讀複查（含自動複製）**：
+```bash
+gh api "repos/e051308b01/BW1300-AI-Glass-Bridge/contents/SharedCore/Sources/BW1300SharedCore/GeminiClient.swift?ref=v1.1.0-ios" --jq '.content' | tr -d '
+' | base64 -d | sed -n '215,245p;314,330p;465,555p' | tee >(pbcopy)
+```
