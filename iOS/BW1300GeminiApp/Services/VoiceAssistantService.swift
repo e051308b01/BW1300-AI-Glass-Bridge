@@ -954,11 +954,13 @@ final class LiveInterpreterEngine: NSObject, ObservableObject {
 
     private func configurePlaybackOnlyAudioSessionAsync() {
         audioSessionConfigured = true
-        Task.detached(priority: .userInitiated) {
-            let session = AVAudioSession.sharedInstance()
-            try? session.setCategory(.playback, mode: .spokenAudio, options: [.mixWithOthers])
-            try? session.setActive(true)
-        }
+        // Synchronous on purpose: speech must not start before the route is set.
+        // overrideOutputAudioPort(.none) clears any earlier speaker override
+        // (e.g. from interpreter/Live) so playback can go to Bluetooth earphones.
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .spokenAudio, options: [.mixWithOthers])
+        try? session.overrideOutputAudioPort(.none)
+        try? session.setActive(true)
     }
 
     private func speakImmediately(_ text: String, voiceCode: String) {
@@ -1048,6 +1050,8 @@ private final class LiveAudioResampler {
     private var pendingPCM = Data()
     private var muted = false
     private var sendingEnabled = false
+    // BW1300_LIVE_FIX_V1: samples of silence owed while the speaker echo gate is active.
+    private var echoSuppressedSampleCount = 0
     /// 100 ms of 16 kHz mono Int16 PCM = 1600 samples * 2 bytes = 3200 bytes.
     private let chunkByteThreshold = 3200
 
@@ -1065,6 +1069,7 @@ private final class LiveAudioResampler {
         configuredCommonFormat = .otherFormat
         configuredInterleaved = false
         pendingPCM.removeAll(keepingCapacity: true)
+        echoSuppressedSampleCount = 0
         lock.unlock()
     }
 
@@ -1088,6 +1093,7 @@ private final class LiveAudioResampler {
         muted = isMuted
         if isMuted {
             pendingPCM.removeAll(keepingCapacity: true)
+            echoSuppressedSampleCount = 0
         }
         lock.unlock()
     }
@@ -1097,6 +1103,7 @@ private final class LiveAudioResampler {
         sendingEnabled = enabled
         if !enabled {
             pendingPCM.removeAll(keepingCapacity: true)
+            echoSuppressedSampleCount = 0
         }
         lock.unlock()
     }
@@ -1109,17 +1116,34 @@ private final class LiveAudioResampler {
         configuredCommonFormat = .otherFormat
         configuredInterleaved = false
         pendingPCM.removeAll(keepingCapacity: false)
+        muted = false
         sendingEnabled = false
+        echoSuppressedSampleCount = 0
         lock.unlock()
     }
 
-    func process(buffer: AVAudioPCMBuffer) -> (chunk: Data?, level: Float) {
+    func process(buffer: AVAudioPCMBuffer, echoGateActive: Bool = false) -> (chunk: Data?, level: Float) {
         lock.lock()
         defer { lock.unlock() }
 
         guard sendingEnabled, !muted, buffer.frameLength > 0 else {
+            echoSuppressedSampleCount = 0
             return (nil, 0)
         }
+
+        if echoGateActive {
+            // Speaker half-duplex: never upload the model's own voice. Send timed
+            // silence instead so the server VAD sees a continuous quiet stream.
+            pendingPCM.removeAll(keepingCapacity: true)
+            let inputRate = buffer.format.sampleRate > 0 ? buffer.format.sampleRate : 16_000
+            echoSuppressedSampleCount += Int((Double(buffer.frameLength) * 16_000.0 / inputRate).rounded())
+            if echoSuppressedSampleCount >= 1_600 {
+                echoSuppressedSampleCount -= 1_600
+                return (Data(count: chunkByteThreshold), 0)
+            }
+            return (nil, 0)
+        }
+        echoSuppressedSampleCount = 0
 
         let fmt = buffer.format
         if converter == nil
@@ -1204,6 +1228,7 @@ private final class LivePCMPlaybackBuffer: @unchecked Sendable {
     private var hasStartedCurrentTurn: Bool = false
     private var turnEnded: Bool = false
     private var wasOutputting: Bool = false
+    private var lastAudibleRenderAt: CFAbsoluteTime = 0
 
     init() {
         self.ring = [Float](repeating: 0, count: capacity)
@@ -1214,6 +1239,17 @@ private final class LivePCMPlaybackBuffer: @unchecked Sendable {
         let active = (!isPriming || turnEnded) && count > 0
         lock.unlock()
         return active
+    }
+
+    /// True while model audio is actually reaching the speaker, plus a short tail
+    /// for room echo to die down. Read synchronously from the mic tap thread.
+    func shouldSuppressMicForEcho(tail: CFAbsoluteTime = 0.35) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if (!isPriming || turnEnded) && count > 0 {
+            return true
+        }
+        return lastAudibleRenderAt > 0 && CFAbsoluteTimeGetCurrent() - lastAudibleRenderAt < tail
     }
 
     func enqueue(pcm16LittleEndian data: Data) {
@@ -1293,6 +1329,9 @@ private final class LivePCMPlaybackBuffer: @unchecked Sendable {
         let fadeLen = min(48, frameCount)
         let shouldFadeIn = !wasOutputting
         let available = min(frameCount, count)
+        if available > 0 {
+            lastAudibleRenderAt = CFAbsoluteTimeGetCurrent()
+        }
         for i in 0..<available {
             var s = ring[readIndex]
             readIndex = (readIndex + 1) % capacity
@@ -1329,17 +1368,44 @@ private final class LivePCMPlaybackBuffer: @unchecked Sendable {
     }
 }
 
+/// Thread-safe flag for whether playback is coming out of the iPhone itself.
+/// The mic tap reads this without touching AVAudioSession on the real-time thread.
+private final class LiveSpeakerRouteBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var builtInSpeaker = false
+
+    func setBuiltInSpeaker(_ value: Bool) {
+        lock.lock()
+        builtInSpeaker = value
+        lock.unlock()
+    }
+
+    var isBuiltInSpeaker: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return builtInSpeaker
+    }
+}
+
 /// Thread-safe handle for sending WebSocket frames off MainActor (directly from wsQueue).
 private final class LiveTransportBox: @unchecked Sendable {
     private let lock = NSLock()
     private var wsTask: URLSessionWebSocketTask?
     private var nwConnection: NWConnection?
     private var readyToSendAudio = false
+    private var generation = 0
+
+    var currentGeneration: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return generation
+    }
 
     func setURLSessionTask(_ task: URLSessionWebSocketTask?) {
         lock.lock()
         wsTask = task
         if task != nil { nwConnection = nil }
+        generation += 1
         lock.unlock()
     }
 
@@ -1347,6 +1413,7 @@ private final class LiveTransportBox: @unchecked Sendable {
         lock.lock()
         nwConnection = conn
         if conn != nil { wsTask = nil }
+        generation += 1
         lock.unlock()
     }
 
@@ -1361,6 +1428,7 @@ private final class LiveTransportBox: @unchecked Sendable {
         wsTask = nil
         nwConnection = nil
         readyToSendAudio = false
+        generation += 1
         lock.unlock()
     }
 
@@ -1383,13 +1451,14 @@ private final class LiveTransportBox: @unchecked Sendable {
         sendJSON(payload, task: task, conn: conn)
     }
 
-    func sendVideoJPEG(_ jpegData: Data) {
+    func sendVideoJPEG(_ jpegData: Data, generation expectedGeneration: Int? = nil) {
         lock.lock()
         let allowed = readyToSendAudio
+        let generationMatches = expectedGeneration == nil || expectedGeneration == generation
         let task = wsTask
         let conn = nwConnection
         lock.unlock()
-        guard allowed, !jpegData.isEmpty, (task != nil || conn != nil) else { return }
+        guard allowed, generationMatches, !jpegData.isEmpty, (task != nil || conn != nil) else { return }
 
         let payload: [String: Any] = [
             "realtimeInput": [
@@ -1499,6 +1568,7 @@ final class GeminiLiveVoiceEngine: ObservableObject {
     private let resampler = LiveAudioResampler()
     private let playbackBuffer = LivePCMPlaybackBuffer()
     private let transportBox = LiveTransportBox()
+    private let speakerRouteBox = LiveSpeakerRouteBox()
     private let playbackFormat24k = AVAudioFormat(
         commonFormat: .pcmFormatFloat32,
         sampleRate: 24_000,
@@ -1522,6 +1592,7 @@ final class GeminiLiveVoiceEngine: ObservableObject {
     private var speakingMonitorTask: Task<Void, Never>?
     private var routeObserver: NSObjectProtocol?
     private var lastLevelUpdateAt: TimeInterval = 0
+    private var lastVideoFrameSentAt: CFAbsoluteTime = 0
 
     private var activeAPIKey = ""
     private var activeModel = GeminiLiveVoiceEngine.defaultModel
@@ -1596,6 +1667,7 @@ final class GeminiLiveVoiceEngine: ObservableObject {
 
     func disconnect(userInitiated: Bool = true, clearHistoryHandle: Bool = true) {
         sessionID += 1
+        lastVideoFrameSentAt = 0
         setupTimeoutTask?.cancel()
         setupTimeoutTask = nil
         routeRebuildTask?.cancel()
@@ -1662,12 +1734,25 @@ final class GeminiLiveVoiceEngine: ObservableObject {
 
     func sendVideoFrameJPEG(_ jpegData: Data) {
         guard isConnected, setupCompleted, !jpegData.isEmpty else { return }
+        // Camera frames are context, not video streaming: at most one frame per
+        // second, and frames queued for an old connection are dropped.
+        let now = CFAbsoluteTimeGetCurrent()
+        guard now - lastVideoFrameSentAt >= 1.0 else { return }
+        lastVideoFrameSentAt = now
+        let generation = transportBox.currentGeneration
         wsQueue.async { [transportBox] in
-            transportBox.sendVideoJPEG(jpegData)
+            transportBox.sendVideoJPEG(jpegData, generation: generation)
         }
     }
 
     func resetSessionMemory() {
+        lastVideoFrameSentAt = 0
+        if isConnected || isConnecting {
+            // Clearing the chat must also end the server-side session, otherwise
+            // Gemini keeps remembering the previous conversation and photos.
+            disconnect(userInitiated: false, clearHistoryHandle: true)
+            statusText = "已清除對話，點擊下方按鈕可重新開始"
+        }
         resumptionHandle = nil
         liveUserTranscript = ""
         liveModelTranscript = ""
@@ -2238,8 +2323,10 @@ final class GeminiLiveVoiceEngine: ObservableObject {
             try? session.setActive(false, options: .notifyOthersOnDeactivation)
             let options: AVAudioSession.CategoryOptions = fallbackSpeakerOnly
                 ? [.defaultToSpeaker]
-                : [.allowBluetoothA2DP, .defaultToSpeaker]
-            // `.voiceChat` enables hardware AEC while letting AirPods/iPhone keep their native Bluetooth cadence.
+                : [.allowBluetoothHFP, .allowBluetoothA2DP, .defaultToSpeaker]
+            // BW1300_BT_FIX_V1: `.voiceChat` enables hardware AEC. Bluetooth headsets
+            // also need HFP allowed, otherwise iOS hides them in call mode and
+            // routes audio back to the iPhone speaker.
             try session.setCategory(.playAndRecord, mode: .voiceChat, options: options)
             try session.setActive(true)
         }.value
@@ -2298,13 +2385,16 @@ final class GeminiLiveVoiceEngine: ObservableObject {
         let localResampler = resampler
         let localTransport = transportBox
         let localWSQueue = wsQueue
+        let localSpeakerRoute = speakerRouteBox
         let sid = sessionID
+        updateSpeakerRouteState()
 
         // Pass `format: nil` so CoreAudio binds to the bus's true live format even when AirPods/Bluetooth HFP
         // switches between 16 kHz / 24 kHz / 48 kHz; LiveAudioResampler dynamically adapts to each buffer's format.
         inputNode.removeTap(onBus: 0)
         inputNode.installTap(onBus: 0, bufferSize: 2048, format: nil) { [weak self] buffer, _ in
-            let (chunk, level) = localResampler.process(buffer: buffer)
+            let echoGateActive = localSpeakerRoute.isBuiltInSpeaker && localPlayback.shouldSuppressMicForEcho()
+            let (chunk, level) = localResampler.process(buffer: buffer, echoGateActive: echoGateActive)
             // Send audio chunk directly on wsQueue (NEVER blocking MainActor!).
             if let chunk {
                 localWSQueue.async {
@@ -2325,6 +2415,7 @@ final class GeminiLiveVoiceEngine: ObservableObject {
 
         audioEngine.prepare()
         try audioEngine.start()
+        updateSpeakerRouteState()
     }
 
     private func teardownAudioEngine(deactivateSession: Bool) {
@@ -2348,6 +2439,7 @@ final class GeminiLiveVoiceEngine: ObservableObject {
 
     private func handleAudioRouteChange(reasonRaw: UInt) {
         guard isConnected, setupCompleted else { return }
+        updateSpeakerRouteState()
         guard let reason = AVAudioSession.RouteChangeReason(rawValue: reasonRaw) else { return }
         switch reason {
         case .newDeviceAvailable, .oldDeviceUnavailable, .override, .routeConfigurationChange:
@@ -2361,6 +2453,7 @@ final class GeminiLiveVoiceEngine: ObservableObject {
                     try self.startAudioEngineGraph()
                     self.resampler.setMuted(self.isMicMuted)
                     self.resampler.setSendingEnabled(true)
+                    self.updateSpeakerRouteState()
                 } catch {
                     self.lastErrorMessage = "切換耳機後重啟音訊失敗，請重新開啟即時對話。"
                     self.disconnect(userInitiated: false, clearHistoryHandle: false)
@@ -2369,6 +2462,13 @@ final class GeminiLiveVoiceEngine: ObservableObject {
         default:
             break
         }
+    }
+
+    private func updateSpeakerRouteState() {
+        let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
+        speakerRouteBox.setBuiltInSpeaker(
+            outputs.contains { $0.portType == .builtInSpeaker || $0.portType == .builtInReceiver }
+        )
     }
 }
 

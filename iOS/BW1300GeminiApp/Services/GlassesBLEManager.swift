@@ -98,11 +98,12 @@ final class GlassesBLEManager: NSObject, ObservableObject {
     private var photoBuffer = Data()
     private var photoHighWaterMark = 0
     private var photoChunks: [(offset: Int, bytes: [UInt8])] = []
-    private var lastCompletedPhotoTimestamp: Date?
+    var lastCompletedPhotoTimestamp: Date?
     private var lastCompletedPhotoData: Data?
     private var lastAppTriggeredPhotoAt: Date?
     private var lastPhysicalShutterAt: Date?
     private var lastKnownThumbnailCount: Int?
+    private var lastThumbnailCountUpdatedAt: Date?
     private var waitingForPhysicalShutterFinish = false
     private var physicalShutterFallbackTask: Task<Void, Never>?
     private var scanStopTask: Task<Void, Never>?
@@ -243,6 +244,174 @@ final class GlassesBLEManager: NSObject, ObservableObject {
                 }
             }
         }
+    }
+
+    /// Pulls the newest already-saved physical photo thumbnail over BLE (`0x40` -> `0x37` -> `0x36`)
+    /// without sending TAKE_PHOTO again, so the glasses do not click a second time.
+    func pullLatestPhotoOverBLE(devicePrefix: String) async throws -> Data {
+        try await connectIfNeeded(devicePrefix: devicePrefix)
+        guard hasPhotoChannel else {
+            throw GlassesBLEError.photoChannelUnavailable
+        }
+
+        let queryStartedAt = Date()
+        try writeCommand(Self.commandFrame(0x40, payload: Array<UInt8>(repeating: 0, count: 1)), label: "查詢縮圖數量 0x40")
+        var sentBareCountQuery = false
+        let countDeadline = Date().addingTimeInterval(1.2)
+        while Date() < countDeadline {
+            if let updatedAt = lastThumbnailCountUpdatedAt, updatedAt >= queryStartedAt {
+                break
+            }
+            if !sentBareCountQuery, Date().timeIntervalSince(queryStartedAt) > 0.6 {
+                sentBareCountQuery = true
+                try? writeCommand(Self.commandFrame(0x40, payload: []), label: "查詢縮圖數量 0x40（無 payload 重試）")
+            }
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+
+        guard let count = lastKnownThumbnailCount, count > 0 else {
+            throw GlassesBLEError.timeout("尚未取得眼鏡縮圖數量 0x42")
+        }
+        let index = count - 1
+        let indexPayload: Array<UInt8> = [UInt8((index >> 8) & 0xFF), UInt8(index & 0xFF)]
+
+        unsolicitedWatchdogTask?.cancel()
+        unsolicitedWatchdogTask = nil
+        isReceivingUnsolicitedPhoto = false
+        isCapturingPhoto = true
+        expectedPhotoSize = nil
+        photoBuffer = Data()
+        photoHighWaterMark = 0
+        photoChunks = []
+        photoTransferProgress = "正在拉取剛拍好的照片（第 \(index + 1) / \(count) 張）..."
+        statusText = "正在透過藍牙拉取實體拍照照片..."
+
+        return try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Data, Error>) in
+            self.photoContinuation?.resume(throwing: GlassesBLEError.timeout("被新的藍牙取圖請求取代"))
+            self.photoContinuation = cont
+            let requestID = UUID()
+            self.photoRequestID = requestID
+
+            do {
+                try self.writeCommand(
+                    Self.commandFrame(0x37, payload: indexPayload),
+                    label: "查詢最新縮圖狀態 0x37 index=\(index) count=\(count)"
+                )
+            } catch {
+                self.resetPhotoCaptureState()
+                self.photoContinuation?.resume(throwing: error)
+                self.photoContinuation = nil
+                return
+            }
+
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 150_000_000)
+                guard let self = self, self.photoRequestID == requestID, self.photoContinuation != nil else { return }
+                do {
+                    try self.writeCommand(
+                        Self.commandFrame(0x36, payload: indexPayload),
+                        label: "拉取最新照片 0x36 index=\(index) count=\(count)"
+                    )
+                } catch {
+                    self.resetPhotoCaptureState()
+                    self.photoContinuation?.resume(throwing: error)
+                    self.photoContinuation = nil
+                }
+            }
+
+            // Probe other index encodings if the first request produced no AA15 transfer.
+            // Each candidate is logged so we can tell which encoding the firmware accepts.
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 2_500_000_000)
+                guard let self = self,
+                      self.photoRequestID == requestID,
+                      self.photoContinuation != nil,
+                      self.expectedPhotoSize == nil,
+                      self.photoHighWaterMark == 0 else { return }
+                let candidates: Array<(String, Array<UInt8>)> = Array(arrayLiteral:
+                    ("探測A index=count 兩byte", Array<UInt8>(arrayLiteral: UInt8((count >> 8) & 0xFF), UInt8(count & 0xFF))),
+                    ("探測B index=count 單byte", Array<UInt8>(arrayLiteral: UInt8(count & 0xFF))),
+                    ("探測C index=count-1 little-endian", Array<UInt8>(arrayLiteral: UInt8(index & 0xFF), UInt8((index >> 8) & 0xFF))),
+                    ("探測D index=0 兩byte", Array<UInt8>(arrayLiteral: 0, 0)),
+                    ("探測E 無payload", Array<UInt8>())
+                )
+                for (label, payload) in candidates {
+                    guard self.photoRequestID == requestID,
+                          self.photoContinuation != nil,
+                          self.expectedPhotoSize == nil,
+                          self.photoHighWaterMark == 0 else { return }
+                    do {
+                        try self.writeCommand(
+                            Self.commandFrame(0x37, payload: payload),
+                            label: "\(label) 查詢縮圖狀態 0x37 count=\(count)"
+                        )
+                        try? await Task.sleep(nanoseconds: 150_000_000)
+                        guard self.photoRequestID == requestID, self.photoContinuation != nil else { return }
+                        try self.writeCommand(
+                            Self.commandFrame(0x36, payload: payload),
+                            label: "\(label) 拉取照片 0x36 count=\(count)"
+                        )
+                    } catch {
+                        self.resetPhotoCaptureState()
+                        self.photoContinuation?.resume(throwing: error)
+                        self.photoContinuation = nil
+                        return
+                    }
+                    try? await Task.sleep(nanoseconds: 1_600_000_000)
+                }
+                // Probe F: physical photos may have no pullable thumbnail.
+                // Ask for a thumbnail capture (0x30) and see if a preview is pushed
+                // over AA15, and whether it clicks a second time.
+                guard self.photoRequestID == requestID,
+                      self.photoContinuation != nil,
+                      self.expectedPhotoSize == nil,
+                      self.photoHighWaterMark == 0 else { return }
+                self.lastAppTriggeredPhotoAt = Date()
+                self.statusText = "拉圖無回應，改測縮圖模式拍照..."
+                do {
+                    try self.writeCommand(
+                        BWBLECodec.takePhotoBLECommand(highQuality: false),
+                        label: "探測F 縮圖模式拍照 0x22 (0x30)"
+                    )
+                } catch {
+                    self.resetPhotoCaptureState()
+                    self.photoContinuation?.resume(throwing: error)
+                    self.photoContinuation = nil
+                }
+            }
+
+            self.photoDeadline = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 22_000_000_000)
+                guard !Task.isCancelled, let self = self, self.photoRequestID == requestID, let pending = self.photoContinuation else { return }
+                let recovered = BWBLECodec.repairBLEPhotoData(
+                    chunks: self.photoChunks,
+                    rawBuffer: self.photoBuffer,
+                    expectedSize: self.expectedPhotoSize
+                )
+                self.resetPhotoCaptureState()
+                self.photoContinuation = nil
+                if recovered.count > 2048,
+                   recovered[recovered.startIndex] == 0xFF,
+                   recovered[recovered.index(after: recovered.startIndex)] == 0xD8 {
+                    self.lastCompletedPhotoTimestamp = Date()
+                    self.lastCompletedPhotoData = recovered
+                    self.statusText = "藍牙拉圖完成（逾時補救：\(recovered.count / 1024) KB）"
+                    pending.resume(returning: recovered)
+                } else {
+                    self.statusText = "藍牙拉圖逾時，未收到完整照片"
+                    pending.resume(throwing: GlassesBLEError.timeout("等待拉取最新照片 0x36 index=\(index) count=\(count)（已收 \(self.photoHighWaterMark) bytes）"))
+                }
+            }
+        }
+    }
+
+    private static func commandFrame(_ command: UInt8, payload: Array<UInt8>) -> Data {
+        let length = payload.count + 2
+        var bytes: Array<UInt8> = [0xAB, 0x55, UInt8((length >> 8) & 0xFF), UInt8(length & 0xFF), command]
+        bytes.append(contentsOf: payload)
+        let crc = payload.reduce(Int(command)) { $0 + Int($1) } & 0xFF
+        bytes.append(UInt8(crc))
+        return Data(bytes)
     }
 
     private func resetPhotoCaptureState() {
@@ -766,6 +935,7 @@ final class GlassesBLEManager: NSObject, ObservableObject {
         case .thumbnailCount(let count, _):
             let previous = lastKnownThumbnailCount
             lastKnownThumbnailCount = count
+            lastThumbnailCountUpdatedAt = Date()
             appendLog(direction: "RX", summary: "媒體計數 0x42：\(count)", rawHex: rawHex)
             if waitingForPhysicalShutterFinish {
                 // Camera just saved the photo; schedule a 1.6s fallback in case 0x45 idle doesn't follow.

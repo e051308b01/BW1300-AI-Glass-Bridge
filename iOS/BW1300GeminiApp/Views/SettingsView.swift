@@ -16,6 +16,11 @@ private struct SettingsContent: View {
 
     @State private var geminiKeyInput = ""
     @State private var feedbackMessage = ""
+    @State private var showGeminiSection = false
+    @State private var showPartnerSection = false
+    @State private var showGlassesSection = true
+    @State private var showStyleSection = false
+    @State private var showSiriSection = false
 
     private let presetModels = [
         "gemini-3.8-flash",
@@ -27,6 +32,7 @@ private struct SettingsContent: View {
         NavigationStack {
             Form {
                 Section {
+                    DisclosureGroup(isExpanded: $showGeminiSection) {
                     HStack {
                         Text("API Key")
                         Spacer()
@@ -72,13 +78,16 @@ private struct SettingsContent: View {
                             Text(vm.geminiModel).tag(vm.geminiModel)
                         }
                     }
-                } header: {
-                    Text("Gemini AI")
-                } footer: {
                     Text("推薦使用 gemini-3.8-flash；同聲傳譯自動採用低延遲模型。金鑰僅保存在 iPhone 本機 Keychain。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    } label: {
+                        Label("Gemini AI", systemImage: "sparkles")
+                    }
                 }
 
                 Section {
+                    DisclosureGroup(isExpanded: $showPartnerSection) {
                     HStack(spacing: 8) {
                         Text("夥伴名稱")
                         Spacer()
@@ -101,13 +110,16 @@ private struct SettingsContent: View {
                     Toggle("看眼前套用夥伴語氣", isOn: $vm.viveeState.usePersonaForGlassesVision)
                     Toggle("iPhone 傾斜・搖晃・撫摸體感", isOn: $vm.viveeState.isMotionInteractionEnabled)
                     Toggle("AirPods Pro 耳機陀螺儀連動", isOn: $vm.viveeState.isAirPodsMotionEnabled)
-                } header: {
-                    Text("口袋夥伴")
-                } footer: {
                     Text("名稱留空會恢復預設「口袋夥伴」，修改後對話與稱呼會即時生效。iPhone 傾斜與搖晃會直接帶動 3D 夥伴；若配戴 AirPods Pro 開啟耳機連動，點頭與搖頭也會同步互動（Apple 未對第三方 App 開放充電盒本身感測器）。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    } label: {
+                        Label("口袋夥伴", systemImage: "pawprint")
+                    }
                 }
 
                 Section {
+                    DisclosureGroup(isExpanded: $showGlassesSection) {
                     Toggle("按眼鏡拍照鍵自動問 AI", isOn: $vm.autoAskOnGlassesButtonPhoto)
                     Toggle("回覆自動由眼鏡耳機朗讀", isOn: $vm.autoSpeakAnswers)
                     Picker("同聲傳譯耳機語速", selection: $vm.interpreterSpeechRate) {
@@ -119,13 +131,16 @@ private struct SettingsContent: View {
                     Toggle("連上眼鏡 Wi-Fi 自動下載", isOn: $vm.autoDownloadOnWiFiDetected)
                     Toggle("提問時附帶本機 OCR 文字", isOn: $vm.attachOCRToGemini)
                     Toggle("Google 即時搜尋（查詢最新新聞／展覽／天氣）", isOn: $vm.enableGoogleSearch)
-                } header: {
-                    Text("眼鏡與語音")
-                } footer: {
                     Text("按下右鏡腳拍照鍵時：連著眼鏡 Wi-Fi 會抓高清原圖；外出時免切 Wi-Fi 走藍牙直傳，鎖螢幕也能播報。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    } label: {
+                        Label("眼鏡與語音", systemImage: "eyeglasses")
+                    }
                 }
 
-                Section("自訂助理風格") {
+                Section {
+                    DisclosureGroup(isExpanded: $showStyleSection) {
                     TextEditor(text: $vm.geminiSystemPrompt)
                         .frame(minHeight: 84)
                         .font(.subheadline)
@@ -134,9 +149,13 @@ private struct SettingsContent: View {
                         vm.geminiSystemPrompt = BWGeminiConfiguration.defaultSystemInstruction
                     }
                     .font(.caption)
+                    } label: {
+                        Label("自訂助理風格", systemImage: "text.bubble")
+                    }
                 }
 
                 Section {
+                    DisclosureGroup(isExpanded: $showSiriSection) {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("在「捷徑」建立 2 個純中文口令即可鎖螢幕喊 Siri：")
                             .font(.subheadline.weight(.medium))
@@ -148,8 +167,9 @@ private struct SettingsContent: View {
                             .foregroundStyle(.secondary)
                     }
                     .padding(.vertical, 2)
-                } header: {
-                    Text("Siri 口令")
+                    } label: {
+                        Label("Siri 口令", systemImage: "mic")
+                    }
                 }
 
                 Section {
@@ -182,16 +202,24 @@ private struct DeveloperDiagnosticsView: View {
     @State private var wifiPasswordInput = ""
     @State private var feedbackMessage = ""
     @State private var showBLELog = false
+    @State private var showModelSection = false
+    @State private var showConnectionSection = true
+    @State private var showStandbySection = false
 
     var body: some View {
         Form {
-            Section("自訂模型名稱") {
+            Section {
+                DisclosureGroup(isExpanded: $showModelSection) {
                 TextField("自訂模型名稱", text: $vm.geminiModel)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
+                } label: {
+                    Label("自訂模型名稱", systemImage: "cpu")
+                }
             }
 
             Section {
+                DisclosureGroup(isExpanded: $showConnectionSection) {
                 Toggle("全自動 Wi-Fi 切換（需付費開發者帳號）", isOn: $vm.useHotspotAutoJoin)
 
                 if vm.useHotspotAutoJoin {
@@ -242,17 +270,20 @@ private struct DeveloperDiagnosticsView: View {
                 TextField("眼鏡 Wi-Fi 名稱（SSID）", text: $vm.fallbackSSID)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-            } header: {
-                Text("BW1300 連線參數")
-            } footer: {
                 Text(
                     vm.useHotspotAutoJoin
                         ? "付費開發者帳號啟用 Hotspot Configuration 後，可自動進出眼鏡 Wi-Fi。"
                         : "免費 Apple ID 請保持關閉；在 iPhone Wi-Fi 對眼鏡熱點開啟「自動加入」即可順暢同步。"
                 )
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                } label: {
+                    Label("BW1300 連線參數", systemImage: "wifi")
+                }
             }
 
             Section {
+                DisclosureGroup(isExpanded: $showStandbySection) {
                 Button(role: .destructive) {
                     vm.stopAllGlassesWiFi()
                     feedbackMessage = "已送出關閉眼鏡 Wi-Fi 熱點指令（BLE 0x67 00 + 0x39 00）。"
@@ -292,10 +323,12 @@ private struct DeveloperDiagnosticsView: View {
                         }
                     }
                 }
-            } header: {
-                Text("眼鏡待機與除錯")
-            } footer: {
                 Text("BW1300 韌體在 App 藍牙控制通道被強制中斷時會進入藍燈閃爍並發出搜尋提示音。建議平時讓本 App 留在背景（勿上滑滑掉），且不要同時開啟原廠 App 避免互搶藍牙；不使用時長按眼鏡右側電源鍵 5 秒即可關機。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                } label: {
+                    Label("眼鏡待機與除錯", systemImage: "wrench.and.screwdriver")
+                }
             }
 
             if !feedbackMessage.isEmpty {

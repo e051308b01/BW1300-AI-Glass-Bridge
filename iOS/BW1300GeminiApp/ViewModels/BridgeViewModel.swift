@@ -3,6 +3,7 @@ import SwiftUI
 import BW1300SharedCore
 
 import UIKit
+import AVFoundation
 
 enum AppTab: Hashable {
     case sync
@@ -111,6 +112,7 @@ final class BridgeViewModel: ObservableObject {
     @Published var viveeBubble: String = ""
     @Published var viveeChatHistory: [BWGeminiChatTurn] = []
     @Published var isVIVEETalking = false
+    @Published var isVIVEELiveActive = false
     @Published var viveeHeartBurstID: Int = 0
     @Published var viveeError: String?
     private var viveeMoodResetTask: Task<Void, Never>?
@@ -346,9 +348,22 @@ final class BridgeViewModel: ObservableObject {
                 turns.append(BWGeminiChatTurn(role: .model, text: modelText))
             }
             guard !turns.isEmpty else { return }
-            let sid = self.mediaStore.appendVoiceTurns(turns, sessionID: self.activeVoiceSessionID)
-            self.activeVoiceSessionID = sid
-            self.voiceChatHistory.append(contentsOf: turns)
+            if self.isVIVEELiveActive {
+                let learnedNewMemory = userText.isEmpty ? false : self.extractAndStoreVIVEEMemory(from: userText)
+                self.viveeChatHistory.append(contentsOf: turns)
+                _ = self.mediaStore.appendVoiceTurns(turns, sessionID: nil)
+                self.viveeState.affinity += learnedNewMemory ? 2 : 1
+                if learnedNewMemory {
+                    self.viveeHeartBurstID += 1
+                }
+                if !modelText.isEmpty {
+                    self.viveeBubble = modelText
+                }
+            } else {
+                let sid = self.mediaStore.appendVoiceTurns(turns, sessionID: self.activeVoiceSessionID)
+                self.activeVoiceSessionID = sid
+                self.voiceChatHistory.append(contentsOf: turns)
+            }
         }
 
         // Automatically connect BLE on launch so user never has to tap "查電量" manually.
@@ -855,6 +870,96 @@ final class BridgeViewModel: ObservableObject {
 
     func stopGeminiLiveVoice() {
         liveVoice.disconnect(userInitiated: true, clearHistoryHandle: false)
+        isVIVEELiveActive = false
+    }
+
+    // MARK: - VIVEE Pocket Companion Live Voice (same engine as voice chat, persona prompt)
+
+    func toggleVIVEELiveVoice() async {
+        if isVIVEELiveActive {
+            stopVIVEELiveVoice()
+        } else {
+            await startVIVEELiveVoice()
+        }
+    }
+
+    func startVIVEELiveVoice(announce: Bool = true) async {
+        viveeError = nil
+        liveVoice.lastErrorMessage = nil
+        guard let apiKey = KeychainStore.read(
+            service: KeychainSecretKey.geminiService,
+            account: KeychainSecretKey.geminiAccount
+        )?.trimmingCharacters(in: .whitespacesAndNewlines), !apiKey.isEmpty else {
+            isVIVEELiveActive = false
+            viveeError = "尚未設定 Gemini API Key，請先到「設定」頁輸入。"
+            return
+        }
+
+        // Release every other audio engine before opening the full-duplex call.
+        if liveTranslate.isRunning || liveTranslate.isConnecting {
+            liveTranslate.stop(deactivateAudioSession: false, userInitiated: false)
+        }
+        if interpreter.isRunning {
+            invalidateInterpreterRequests()
+            interpreter.stop(deactivateAudioSession: false)
+        }
+        if voice.isListening {
+            _ = voice.stopListening()
+        }
+        voice.onAutoCommitTranscript = nil
+        voice.onFinishSpeaking = nil
+        voice.stopSpeaking()
+        voice.resetAudioRoute()
+        if liveVoice.isConnected || liveVoice.isConnecting {
+            // A session from another page (or the old persona) must not leak in.
+            liveVoice.disconnect(userInitiated: false, clearHistoryHandle: true)
+        }
+
+        isVIVEELiveActive = true
+        viveeMoodResetTask?.cancel()
+        viveeMood = .listen
+        if announce {
+            viveeBubble = "連線中…直接開口跟我說話吧。"
+        }
+
+        let onGlassesSubnet = isOnGlassesWiFi && (BWNovatekClient.localWiFiIPv4Address()?.hasPrefix("192.168.1.") == true)
+        let useSearch = liveVoice.liveGoogleSearchEnabled
+        let searchRule = useSearch
+            ? "你具備即時 Google 搜尋工具，當對方詢問最新展覽、新聞、天氣、價格、營業時間或任何即時資訊時，請直接呼叫 Google 搜尋查詢最新結果後自然回答。"
+            : ""
+        let systemPrompt = viveeSystemInstruction(includeMemories: true)
+            + "\n\n這是即時語音通話：請用自然口語的台灣繁體中文回答（對方改講其他語言時配合該語言），不要唸出 Markdown 符號、星號或條列編號，方便隨時互動與打斷。\(searchRule)"
+
+        await liveVoice.connect(
+            apiKey: apiKey,
+            model: GeminiLiveVoiceEngine.defaultModel,
+            systemPrompt: systemPrompt,
+            preferCellular: onGlassesSubnet,
+            enableGoogleSearch: useSearch
+        )
+        if !liveVoice.isConnected && !liveVoice.isConnecting {
+            isVIVEELiveActive = false
+            viveeMood = .normal
+            if let err = liveVoice.lastErrorMessage {
+                viveeError = err
+            }
+        }
+    }
+
+    func stopVIVEELiveVoice() {
+        // Disconnect first so the flushed turn still lands in companion history.
+        liveVoice.disconnect(userInitiated: true, clearHistoryHandle: false)
+        isVIVEELiveActive = false
+        if viveeMood == .listen || viveeMood == .speak || viveeMood == .think {
+            viveeMood = .normal
+        }
+    }
+
+    func restartVIVEELiveVoice() async {
+        guard isVIVEELiveActive else { return }
+        liveVoice.disconnect(userInitiated: false, clearHistoryHandle: true)
+        try? await Task.sleep(nanoseconds: 350_000_000)
+        await startVIVEELiveVoice(announce: false)
     }
 
     // MARK: - Direct Glasses Lens (HD Wi-Fi First + Enhanced BLE AA15 Fallback)
@@ -915,11 +1020,9 @@ final class BridgeViewModel: ObservableObject {
             }
         }
 
-        // Path 2: Not on glasses Wi-Fi -> ensure at least 1.2s settle buffer, then grab enhanced BLE AA15 preview.
-        let remainingSettle = max(0.0, 1.2 - Date().timeIntervalSince(startedAt))
-        if remainingSettle > 0.05 {
-            try? await Task.sleep(nanoseconds: UInt64(remainingSettle * 1_000_000_000))
-        }
+        // Path 2: Not on glasses Wi-Fi -> recapture immediately over BLE (0x31 push).
+        // No settle/wait: thumbnail pull (0x36) does not transfer on this firmware.
+        _ = startedAt
         guard autoAskOnGlassesButtonPhoto, !isCapturingBLEPhoto else { return }
         await captureThroughGlassesBLEAndAskGemini()
     }
@@ -927,28 +1030,38 @@ final class BridgeViewModel: ObservableObject {
     /// Snaps a photo directly from the BW1300 glasses camera and streams the JPEG over BLE `AA15`
     /// while iPhone stays on 4G/5G/Home Wi-Fi, enhances it with CoreImage, and asks Gemini.
     func captureThroughGlassesBLEAndAskGemini(
-        question: String = "請直接告訴我眼前看到什麼？用簡短自然的繁體中文口語說明。"
+        question: String = "請直接告訴我眼前看到什麼？用簡短自然的繁體中文口語說明。",
+        pullExistingLatest: Bool = false
     ) async {
         guard !isCapturingBLEPhoto else { return }
         isCapturingBLEPhoto = true
+        let captureStartedAt = Date()
         lastErrorMessage = nil
-        pipelineStatus = "正在透過藍牙請眼鏡拍眼前畫面（免切 Wi-Fi）..."
+        pipelineStatus = pullExistingLatest ? "正在透過藍牙拉取剛拍好的照片（不會再按一次快門）..." : "正在透過藍牙請眼鏡拍眼前畫面（免切 Wi-Fi）..."
         defer { isCapturingBLEPhoto = false }
 
         do {
-            let rawJPEG = try await ble.capturePhotoOverBLE(devicePrefix: bleDevicePrefix, highQuality: true)
+            let rawJPEG: Data
+            if pullExistingLatest {
+                rawJPEG = try await ble.pullLatestPhotoOverBLE(devicePrefix: bleDevicePrefix)
+            } else {
+                rawJPEG = try await ble.capturePhotoOverBLE(devicePrefix: bleDevicePrefix, highQuality: true)
+            }
             let enhancedJPEG = BLEImageEnhancer.enhanceIfLowResolution(rawJPEG)
             let stamp = Int(Date().timeIntervalSince1970)
             let record = try mediaStore.saveImportedPhoto(name: "GlassesBLE_\(stamp).jpg", data: enhancedJPEG)
             await autoSaveToPhotosIfEnabled(record: record, data: enhancedJPEG)
-            pipelineStatus = "已透過藍牙收到眼鏡照片（銳化後 \(enhancedJPEG.count / 1024) KB），正在交給 Gemini 分析！"
+            let photoSeconds = Date().timeIntervalSince(captureStartedAt)
+            pipelineStatus = "已收到眼鏡照片（拍照傳圖 \(String(format: "%.1f", photoSeconds)) 秒，\(enhancedJPEG.count / 1024) KB），正在交給 Gemini 分析！"
             openRecordInGemini(record.id)
             if hasGeminiAPIKey {
                 await askGemini(for: record.id, question: question)
+                let totalSeconds = Date().timeIntervalSince(captureStartedAt)
+                pipelineStatus = "回答完成（拍照傳圖 \(String(format: "%.1f", photoSeconds)) 秒，總共 \(String(format: "%.1f", totalSeconds)) 秒）"
             }
         } catch {
             lastErrorMessage = error.localizedDescription
-            pipelineStatus = "藍牙直拍失敗：\(error.localizedDescription)"
+            pipelineStatus = pullExistingLatest ? "藍牙拉取實體照片失敗：\(error.localizedDescription)" : "藍牙直拍失敗：\(error.localizedDescription)"
         }
     }
 
@@ -1542,6 +1655,13 @@ final class BridgeViewModel: ObservableObject {
         }
     }
 
+    /// Force spoken answers onto Bluetooth earphones (A2DP) instead of the iPhone speaker.
+    private func routeSpeechToBluetooth() {
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .spokenAudio, options: [.allowBluetoothA2DP, .duckOthers])
+        try? session.setActive(true)
+    }
+
     func askGemini(for recordID: UUID, question: String) async {
         let trimmed = question.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !isAsking, !trimmed.isEmpty,
@@ -1583,6 +1703,7 @@ final class BridgeViewModel: ObservableObject {
                 viveeBubble = reply
             }
             if autoSpeakAnswers {
+                routeSpeechToBluetooth()
                 voice.speak(reply, pitchMultiplier: isCompanionStyle ? viveeState.persona.pitch : 1.0)
             }
         } catch {
@@ -1983,7 +2104,7 @@ final class BridgeViewModel: ObservableObject {
 
     /// Triggered when shaking the iPhone (pocket box) or connected AirPods Pro headset.
     func shakeVIVEEBox(fromAirPods: Bool) {
-        guard !isVIVEETalking, !voice.isListening else { return }
+        guard !isVIVEETalking, !voice.isListening, !isVIVEELiveActive else { return }
         viveeError = nil
         viveeState.affinity += 1
         let generator = UIImpactFeedbackGenerator(style: .medium)
@@ -2040,7 +2161,7 @@ final class BridgeViewModel: ObservableObject {
     /// Proactively asks Gemini to invent a fresh, fun, natural conversation starter
     /// aware of the current time of day & season (never forcing personal habits).
     func generateProactiveVIVEETopic(speakResult: Bool) async {
-        guard !isVIVEETalking, !voice.isListening else { return }
+        guard !isVIVEETalking, !voice.isListening, !isVIVEELiveActive else { return }
         guard hasGeminiAPIKey else {
             let fallbacks = [
                 "如果現在可以瞬間移動到世界上任何一個地方喝杯熱飲，你會選哪裡？",
@@ -2117,7 +2238,9 @@ final class BridgeViewModel: ObservableObject {
             : (persona.idleLines.first ?? "嗨！我是\(persona.name)。")
         viveeBubble = greeting
         setVIVEETemporaryMood(.happy, durationSeconds: 3.0)
-        if autoSpeakAnswers {
+        if isVIVEELiveActive {
+            Task { await restartVIVEELiveVoice() }
+        } else if autoSpeakAnswers {
             voice.speak(greeting, pitchMultiplier: persona.pitch)
         }
     }
@@ -2160,6 +2283,9 @@ final class BridgeViewModel: ObservableObject {
     func askVIVEE(_ text: String) async {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !isVIVEETalking, !trimmed.isEmpty else { return }
+        if isVIVEELiveActive {
+            stopVIVEELiveVoice()
+        }
         isVIVEETalking = true
         viveeError = nil
         viveeMoodResetTask?.cancel()
@@ -2204,6 +2330,9 @@ final class BridgeViewModel: ObservableObject {
     /// Killer synergy: VIVEE looks through your BW1300 glasses lens over BLE AA15
     /// and reacts in its active persona voice & tone directly into your glasses earphones!
     func lookThroughGlassesWithVIVEE() async {
+        if isVIVEELiveActive {
+            stopVIVEELiveVoice()
+        }
         guard !isVIVEETalking, !isCapturingBLEPhoto else { return }
         isVIVEETalking = true
         isCapturingBLEPhoto = true
@@ -2264,6 +2393,9 @@ final class BridgeViewModel: ObservableObject {
     /// Lets the 3D Pocket Companion inspect a high-res photo captured with the iPhone camera
     /// and react naturally in its active persona voice & mood.
     func lookThroughPhoneCameraWithVIVEE(_ jpegData: Data) async {
+        if isVIVEELiveActive {
+            stopVIVEELiveVoice()
+        }
         guard !isVIVEETalking, jpegData.count > 1024 else { return }
         isVIVEETalking = true
         viveeError = nil
@@ -2460,14 +2592,7 @@ final class BridgeViewModel: ObservableObject {
         }
     }
 
-    private func makeVIVEEClient(includeMemories: Bool = false) throws -> BWGeminiClient {
-        guard let apiKey = KeychainStore.read(
-            service: KeychainSecretKey.geminiService,
-            account: KeychainSecretKey.geminiAccount
-        ) else {
-            throw BWGeminiError.missingAPIKey
-        }
-
+    func viveeSystemInstruction(includeMemories: Bool) -> String {
         let persona = viveeState.persona
         let companionName = viveeState.displayName
         var instruction = """
@@ -2484,6 +2609,18 @@ final class BridgeViewModel: ObservableObject {
             let memList = viveeState.memories.prefix(10).map { "• \($0)" }.joined(separator: "\n")
             instruction += "\n\n（備忘參考：僅在對方主動問起或高度相關時才可參考，平常聊天絕不要主動硬提或套用）\n\(memList)"
         }
+        return instruction
+    }
+
+    private func makeVIVEEClient(includeMemories: Bool = false) throws -> BWGeminiClient {
+        guard let apiKey = KeychainStore.read(
+            service: KeychainSecretKey.geminiService,
+            account: KeychainSecretKey.geminiAccount
+        ) else {
+            throw BWGeminiError.missingAPIKey
+        }
+
+        let instruction = viveeSystemInstruction(includeMemories: includeMemories)
 
         let config = BWGeminiConfiguration(
             apiKey: apiKey,
