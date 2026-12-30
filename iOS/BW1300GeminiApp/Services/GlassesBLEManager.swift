@@ -98,7 +98,7 @@ final class GlassesBLEManager: NSObject, ObservableObject {
     private var photoBuffer = Data()
     private var photoHighWaterMark = 0
     private var photoChunks: [(offset: Int, bytes: [UInt8])] = []
-    private var lastCompletedPhotoTimestamp: Date?
+    var lastCompletedPhotoTimestamp: Date?
     private var lastCompletedPhotoData: Data?
     private var lastAppTriggeredPhotoAt: Date?
     private var lastPhysicalShutterAt: Date?

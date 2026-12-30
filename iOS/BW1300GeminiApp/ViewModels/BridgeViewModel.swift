@@ -915,12 +915,18 @@ final class BridgeViewModel: ObservableObject {
             }
         }
 
-        // Path 2: Not on glasses Wi-Fi -> ensure at least 1.2s settle buffer, then grab enhanced BLE AA15 preview.
-        let remainingSettle = max(0.0, 1.2 - Date().timeIntervalSince(startedAt))
-        if remainingSettle > 0.05 {
-            try? await Task.sleep(nanoseconds: UInt64(remainingSettle * 1_000_000_000))
+        // Path 2: Not on glasses Wi-Fi -> the glasses already took the photo and push it
+        // over BLE AA15 (handled by handleUnsolicitedGlassesBLEPhoto). Wait for that push
+        // instead of commanding a second shutter; only re-shoot as a fallback.
+        let waitDeadline = max(startedAt.addingTimeInterval(7.0), Date().addingTimeInterval(3.0))
+        while Date() < waitDeadline {
+            if let completedAt = ble.lastCompletedPhotoTimestamp,
+               completedAt >= startedAt.addingTimeInterval(-4.0) {
+                return
+            }
+            try? await Task.sleep(nanoseconds: 200_000_000)
         }
-        guard autoAskOnGlassesButtonPhoto, !isCapturingBLEPhoto else { return }
+        guard autoAskOnGlassesButtonPhoto, !isCapturingBLEPhoto, !isAsking, !isAnalyzing else { return }
         await captureThroughGlassesBLEAndAskGemini()
     }
 
