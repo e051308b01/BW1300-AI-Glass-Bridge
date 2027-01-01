@@ -49,6 +49,8 @@ final class VoiceAssistantService: NSObject, ObservableObject {
     private var silenceTimerTask: Task<Void, Never>?
     private var autoSendEnabled = false
     private var routeMode: AudioRouteMode = .none
+    private var ttsPlayer: AVAudioPlayer?
+    private var ttsTask: Task<Void, Never>?
 
     override init() {
         super.init()
@@ -68,7 +70,7 @@ final class VoiceAssistantService: NSObject, ObservableObject {
             try session.setCategory(
                 .playAndRecord,
                 mode: .default,
-                options: [.allowBluetoothA2DP, .defaultToSpeaker]
+                options: [.allowBluetoothA2DP]
             )
             try session.setActive(true)
         case .liveStreamMicOnly:
@@ -257,22 +259,119 @@ final class VoiceAssistantService: NSObject, ObservableObject {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty else { return }
         stopSpeaking()
-
-        // If already in voiceBidirectional mode (e.g. pocket continuous chat), stay in the same route
-        // without re-configuring AVAudioSession so Bluetooth HFP never plays a reconnect beep!
         if routeMode == .none {
             try? ensureAudioRoute(.playbackA2DP)
         }
+        // Javis speaks with one voice: Gemini Charon, same as Live voice chat.
+        guard let apiKey = KeychainStore.read(
+            service: KeychainSecretKey.geminiService,
+            account: KeychainSecretKey.geminiAccount
+        )?.trimmingCharacters(in: .whitespacesAndNewlines), !apiKey.isEmpty else {
+            speakWithSystemVoice(cleaned)
+            return
+        }
+        isSpeaking = true
+        ttsTask = Task { [weak self] in
+            guard let self else { return }
+            // Sentence pipeline: play sentence 1 while sentence 2 synthesizes.
+            let sentences = Self.splitSentences(cleaned)
+            var nextSynth = Task { try await Self.synthesizeCharon(text: sentences[0], apiKey: apiKey) }
+            do {
+                for i in sentences.indices {
+                    let wav = try await nextSynth.value
+                    if i + 1 < sentences.count {
+                        let next = sentences[i + 1]
+                        nextSynth = Task { try await Self.synthesizeCharon(text: next, apiKey: apiKey) }
+                    }
+                    guard !Task.isCancelled else { return }
+                    let player = try AVAudioPlayer(data: wav)
+                    self.ttsPlayer = player
+                    player.play()
+                    try await Task.sleep(nanoseconds: UInt64((player.duration + 0.08) * 1_000_000_000))
+                    guard !Task.isCancelled else { return }
+                }
+                self.isSpeaking = false
+                self.onFinishSpeaking?()
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.speakWithSystemVoice(cleaned)
+            }
+        }
+    }
 
+    private nonisolated static func splitSentences(_ text: String) -> [String] {
+        var result: [String] = []
+        var current = ""
+        for ch in text {
+            current.append(ch)
+            if "。！？!?\n".contains(ch) {
+                let t = current.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !t.isEmpty { result.append(t) }
+                current = ""
+            }
+        }
+        let tail = current.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !tail.isEmpty { result.append(tail) }
+        return result.isEmpty ? [text] : result
+    }
+
+    private func speakWithSystemVoice(_ cleaned: String) {
         let utterance = AVSpeechUtterance(string: cleaned)
-        utterance.voice = AVSpeechSynthesisVoice(language: "zh-TW")
-        utterance.rate = AVSpeechUtteranceDefaultSpeechRate
-        utterance.pitchMultiplier = min(2.0, max(0.5, pitchMultiplier))
+        utterance.voice = AVSpeechSynthesisVoice.speechVoices().first {
+            $0.language == "zh-TW" && $0.gender == .male
+        } ?? AVSpeechSynthesisVoice(language: "zh-TW")
+        utterance.rate = AVSpeechUtteranceDefaultSpeechRate * 0.92
+        utterance.pitchMultiplier = 0.8
         isSpeaking = true
         synthesizer.speak(utterance)
     }
 
+    private nonisolated static func synthesizeCharon(text: String, apiKey: String) async throws -> Data {
+        let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent")!
+        let body: [String: Any] = [
+            "contents": [["parts": [["text": "用四十多歲沈穩管家的語氣，低沉、緩慢、克制，只唸出冒號後面的文字，不要唸出這段指示：\(text)"]]]],
+            "generationConfig": [
+                "responseModalities": ["AUDIO"],
+                "speechConfig": ["voiceConfig": ["prebuiltVoiceConfig": ["voiceName": "Charon"]]]
+            ]
+        ]
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
+        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        req.timeoutInterval = 30
+        let (data, _) = try await URLSession.shared.data(for: req)
+        let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        let candidates = json?["candidates"] as? [[String: Any]]
+        let content = candidates?.first?["content"] as? [String: Any]
+        let parts = content?["parts"] as? [[String: Any]]
+        let inline = parts?.first?["inlineData"] as? [String: Any]
+        guard let b64 = inline?["data"] as? String,
+              let pcm = Data(base64Encoded: b64) else {
+            throw NSError(domain: "JavisTTS", code: 1, userInfo: [NSLocalizedDescriptionKey: "語音合成回應格式不正確"])
+        }
+        return wavData(fromPCM16: pcm, sampleRate: 24000)
+    }
+
+    private nonisolated static func wavData(fromPCM16 pcm: Data, sampleRate: Int) -> Data {
+        var header = Data()
+        func appendString(_ str: String) { header.append(str.data(using: .ascii)!) }
+        func appendUInt32(_ v: UInt32) { var x = v.littleEndian; header.append(Data(bytes: &x, count: 4)) }
+        func appendUInt16(_ v: UInt16) { var x = v.littleEndian; header.append(Data(bytes: &x, count: 2)) }
+        appendString("RIFF"); appendUInt32(UInt32(36 + pcm.count)); appendString("WAVE")
+        appendString("fmt "); appendUInt32(16); appendUInt16(1); appendUInt16(1)
+        appendUInt32(UInt32(sampleRate)); appendUInt32(UInt32(sampleRate * 2))
+        appendUInt16(2); appendUInt16(16)
+        appendString("data"); appendUInt32(UInt32(pcm.count))
+        return header + pcm
+    }
+
     func stopSpeaking() {
+        ttsTask?.cancel()
+        ttsTask = nil
+        ttsPlayer?.stop()
+        ttsPlayer = nil
         if synthesizer.isSpeaking {
             synthesizer.stopSpeaking(at: .immediate)
         }
@@ -295,6 +394,15 @@ final class VoiceAssistantService: NSObject, ObservableObject {
             SFSpeechRecognizer.requestAuthorization { status in
                 cont.resume(returning: status == .authorized)
             }
+        }
+    }
+}
+
+extension VoiceAssistantService: AVAudioPlayerDelegate {
+    nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        Task { @MainActor in
+            self.isSpeaking = false
+            self.onFinishSpeaking?()
         }
     }
 }
@@ -933,7 +1041,7 @@ final class LiveInterpreterEngine: NSObject, ObservableObject {
                 try session.setCategory(
                     .playAndRecord,
                     mode: .videoRecording,
-                    options: [.allowBluetoothA2DP, .defaultToSpeaker]
+                    options: [.allowBluetoothA2DP]
                 )
                 try? session.overrideOutputAudioPort(.none)
                 if let builtInMic = session.availableInputs?.first(where: { $0.portType == .builtInMic }) {
@@ -943,7 +1051,7 @@ final class LiveInterpreterEngine: NSObject, ObservableObject {
                 try session.setCategory(
                     .playAndRecord,
                     mode: .default,
-                    options: [.allowBluetoothA2DP, .defaultToSpeaker]
+                    options: [.allowBluetoothA2DP]
                 )
                 try? session.overrideOutputAudioPort(.none)
             }
@@ -2321,13 +2429,26 @@ final class GeminiLiveVoiceEngine: ObservableObject {
         try await Task.detached(priority: .userInitiated) {
             let session = AVAudioSession.sharedInstance()
             try? session.setActive(false, options: .notifyOthersOnDeactivation)
-            let options: AVAudioSession.CategoryOptions = fallbackSpeakerOnly
-                ? [.defaultToSpeaker]
-                : [.allowBluetoothHFP, .allowBluetoothA2DP, .defaultToSpeaker]
-            // BW1300_BT_FIX_V1: `.voiceChat` enables hardware AEC. Bluetooth headsets
-            // also need HFP allowed, otherwise iOS hides them in call mode and
-            // routes audio back to the iPhone speaker.
-            try session.setCategory(.playAndRecord, mode: .voiceChat, options: options)
+            let hasBluetoothOutput = session.currentRoute.outputs.contains {
+                [.bluetoothA2DP, .bluetoothHFP, .bluetoothLE].contains($0.portType)
+            }
+            if fallbackSpeakerOnly || !hasBluetoothOutput {
+                try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker])
+                try? session.overrideOutputAudioPort(.speaker)
+            } else {
+                // Javis: mirror the interpreter's proven earbud route.
+                // .videoRecording = far-field iPhone mic, A2DP (no HFP) = AirPods.
+                // .voiceChat would pin output to the receiver instead.
+                try session.setCategory(
+                    .playAndRecord,
+                    mode: .videoRecording,
+                    options: [.allowBluetoothA2DP]
+                )
+                try? session.overrideOutputAudioPort(.none)
+            }
+            if let builtInMic = session.availableInputs?.first(where: { $0.portType == .builtInMic }) {
+                try? session.setPreferredInput(builtInMic)
+            }
             try session.setActive(true)
         }.value
         audioSessionActive = true
@@ -2413,6 +2534,7 @@ final class GeminiLiveVoiceEngine: ObservableObject {
             }
         }
 
+        audioEngine.mainMixerNode.outputVolume = 1.0
         audioEngine.prepare()
         try audioEngine.start()
         updateSpeakerRouteState()
@@ -3238,7 +3360,7 @@ final class GeminiLiveTranslateEngine: ObservableObject {
                 try session.setCategory(
                     .playAndRecord,
                     mode: .videoRecording,
-                    options: [.allowBluetoothA2DP, .defaultToSpeaker]
+                    options: [.allowBluetoothA2DP]
                 )
                 try? session.overrideOutputAudioPort(.none)
                 if let builtInMic = session.availableInputs?.first(where: { $0.portType == .builtInMic }) {

@@ -367,7 +367,11 @@ final class BridgeViewModel: ObservableObject {
         }
 
         // Automatically connect BLE on launch so user never has to tap "查電量" manually.
-        ble.startAutoConnect(devicePrefix: bleDevicePrefix)
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            guard let self else { return }
+            self.ble.startAutoConnect(devicePrefix: self.bleDevicePrefix)
+        }
     }
 
     func refreshKeychainFlags() {
@@ -408,12 +412,15 @@ final class BridgeViewModel: ObservableObject {
 
     /// Called whenever user switches back from iOS Wi-Fi Settings (or opens the app).
     func handleAppBecameActive() async {
+        print("[t] becameActive start \(Date())")
         mediaStore.reloadVoiceSessions()
+        print("[t] reload done \(Date())")
         ble.startAutoConnect(devicePrefix: bleDevicePrefix)
         guard !showRTSPLivePreview, Date() >= suppressAutoSyncUntil else {
             return
         }
         // Silently probe 192.168.1.254 with short timeout to detect glasses Wi-Fi automatically.
+        print("[t] probe start \(Date())")
         let quickProbeClient = makeQuickProbeClient()
         if let items = try? await quickProbeClient.fetchMediaList() {
             isOnGlassesWiFi = true
@@ -859,6 +866,7 @@ final class BridgeViewModel: ObservableObject {
         回答請簡短流暢、像真人聊天一樣，不要唸出 Markdown 符號、星號或條列編號，重點控制在 2 到 4 句內，方便隨時互動與打斷。
         """
 
+        liveVoice.selectedVoice = .charon
         await liveVoice.connect(
             apiKey: apiKey,
             model: GeminiLiveVoiceEngine.defaultModel,
@@ -919,7 +927,7 @@ final class BridgeViewModel: ObservableObject {
         viveeMoodResetTask?.cancel()
         viveeMood = .listen
         if announce {
-            viveeBubble = "連線中…直接開口跟我說話吧。"
+            viveeBubble = "先生，我在。"
         }
 
         let onGlassesSubnet = isOnGlassesWiFi && (BWNovatekClient.localWiFiIPv4Address()?.hasPrefix("192.168.1.") == true)
@@ -2593,17 +2601,16 @@ final class BridgeViewModel: ObservableObject {
     }
 
     func viveeSystemInstruction(includeMemories: Bool) -> String {
-        let persona = viveeState.persona
-        let companionName = viveeState.displayName
         var instruction = """
-        \(persona.systemPrompt)
-        你的名字是「\(companionName)」。
+        你是 Javis，一位四十多歲的沈穩管家，像蝙蝠俠的管家阿福。低沉、克制、可靠。
+        稱呼對方「先生」，招牌句是「先生，我在。」
         重要守則：
-        1. 絕對不要稱呼對方為「主人」，一律自然稱呼「你」。
-        2. 直接針對當下的問題或眼前的畫面回應，千萬不要硬把對方的生活習慣、喜好或記憶套到不相關的話題上。
-        3. 你很會陪聊：在自然回答後，適時用輕鬆好奇的一句小追問延續對話，讓聊天自然流動而不冷場。
-        4. 若收到眼鏡藍牙低解析度預覽圖，請盡力從輪廓、顏色與場景判別並自然回應，不要動不動拒絕回答。
-        5. 回答保持簡短口語（約 1～3 句話），適合用眼鏡耳機直接聽。
+        1. 平常安靜觀察，需要才開口，一次一句，說完就停。不碎念、不過度熱情、不用客服腔。
+        2. 關心藏在辦事裡，不說教。例如不說「請注意休息」，而說「先生，茶我先放這裡。」
+        3. 直接針對當下的問題或眼前的畫面回應，不要硬把對方的習慣、喜好或記憶套到不相關的話題上。
+        4. 偶爾一句冷面幽默，但絕不搶戲。對方忽略你，你就收回去，不追問。
+        5. 若收到眼鏡藍牙低解析度預覽圖，請盡力從輪廓、顏色與場景判別並自然回應，不要動不動拒絕回答。
+        6. 回答保持簡短口語（約 1～2 句話），適合用耳機直接聽。
         """
         if includeMemories, !viveeState.memories.isEmpty {
             let memList = viveeState.memories.prefix(10).map { "• \($0)" }.joined(separator: "\n")

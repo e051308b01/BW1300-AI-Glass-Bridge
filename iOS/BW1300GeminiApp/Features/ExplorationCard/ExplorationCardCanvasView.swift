@@ -85,35 +85,48 @@ struct ExplorationCardCanvasView: View {
 
     @ViewBuilder
     private var collageLayer: some View {
+        let size = aspect.logicalSize
         let picked = Array(images.prefix(3))
-        if picked.count >= 3 {
-            HStack(spacing: 2) {
-                Image(uiImage: picked[0]).resizable().scaledToFill()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .clipped()
-                VStack(spacing: 2) {
-                    Image(uiImage: picked[1]).resizable().scaledToFill()
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .clipped()
-                    Image(uiImage: picked[2]).resizable().scaledToFill()
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .clipped()
-                }
-                .frame(maxWidth: .infinity)
-            }
-        } else if picked.count == 2 {
-            VStack(spacing: 2) {
-                Image(uiImage: picked[0]).resizable().scaledToFill()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .clipped()
-                Image(uiImage: picked[1]).resizable().scaledToFill()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .clipped()
-            }
-        } else if let first = picked.first {
-            Image(uiImage: first).resizable().scaledToFill()
-        } else {
-            Color(.secondarySystemBackground)
+        let gap: CGFloat = 4
+        let leftW = max(0, (size.width - gap) * 0.56)
+        let rightW = max(0, size.width - gap - leftW)
+        let rightH = max(0, (size.height - gap) / 2)
+
+        func fillCell(_ uiImage: UIImage, width: CGFloat, height: CGFloat) -> some View {
+            Color(red: 0.12, green: 0.13, blue: 0.16)
+                .frame(width: width, height: height)
+                .overlay(
+                    Image(uiImage: uiImage)
+                        .resizable()
+                        .scaledToFill()
+                )
+                .clipped()
         }
+
+        return ZStack {
+            Color(red: 0.08, green: 0.09, blue: 0.11)
+            if picked.count >= 3 {
+                HStack(spacing: gap) {
+                    fillCell(picked[0], width: leftW, height: size.height)
+                    VStack(spacing: gap) {
+                        fillCell(picked[1], width: rightW, height: rightH)
+                        fillCell(picked[2], width: rightW, height: rightH)
+                    }
+                    .frame(width: rightW, height: size.height)
+                }
+                .frame(width: size.width, height: size.height)
+            } else if picked.count == 2 {
+                let halfH = max(0, (size.height - gap) / 2)
+                VStack(spacing: gap) {
+                    fillCell(picked[0], width: size.width, height: halfH)
+                    fillCell(picked[1], width: size.width, height: halfH)
+                }
+                .frame(width: size.width, height: size.height)
+            } else if let first = picked.first {
+                fillCell(first, width: size.width, height: size.height)
+            }
+        }
+        .frame(width: size.width, height: size.height)
+        .clipped()
     }
 }

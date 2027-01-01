@@ -1,6 +1,54 @@
 import SwiftUI
 import UIKit
 import BW1300SharedCore
+import ImageIO
+
+enum ThumbnailCache {
+    private static let cache = NSCache<NSString, UIImage>()
+    static func cached(for record: StoredMediaRecord) -> UIImage? {
+        cache.object(forKey: record.id.uuidString as NSString)
+    }
+    static func image(for record: StoredMediaRecord, fileURL: URL) -> UIImage? {
+        let key = record.id.uuidString as NSString
+        if let hit = cache.object(forKey: key) { return hit }
+        guard let data = try? Data(contentsOf: fileURL),
+              let src = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        let opts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: 440,
+            kCGImageSourceCreateThumbnailWithTransform: true
+        ]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
+        let img = UIImage(cgImage: cg)
+        cache.setObject(img, forKey: key)
+        return img
+    }
+}
+
+struct AsyncThumbnail: View {
+    let record: StoredMediaRecord
+    let fileURL: URL
+    @State private var image: UIImage?
+    var body: some View {
+        Group {
+            if let image {
+                Image(uiImage: image).resizable().scaledToFill()
+            } else {
+                ZStack {
+                    Color(.tertiarySystemGroupedBackground)
+                    Image(systemName: "photo").foregroundStyle(.secondary)
+                }
+            }
+        }
+        .task(id: record.id) {
+            if let hit = ThumbnailCache.cached(for: record) { image = hit; return }
+            let rec = record, url = fileURL
+            image = await Task.detached(priority: .utility) {
+                ThumbnailCache.image(for: rec, fileURL: url)
+            }.value
+        }
+    }
+}
 
 struct GlassesSyncView: View {
     @EnvironmentObject private var vm: BridgeViewModel
@@ -20,9 +68,12 @@ private struct GlassesSyncDashboard: View {
     @ObservedObject var ble: GlassesBLEManager
     @ObservedObject var mediaStore: LocalMediaStore
     @ObservedObject var explorer: ExplorerLocationManager
+    private static var renderCount = 0
 
     var body: some View {
-        NavigationStack {
+        Self.renderCount += 1
+        if Self.renderCount % 30 == 0 { print("[render] dashboard \(Self.renderCount) \(Date())") }
+        return NavigationStack {
             ScrollView(showsIndicators: false) {
                 VStack(spacing: 16) {
                     deviceStatusCard
@@ -356,40 +407,63 @@ private struct GlassesSyncDashboard: View {
                         }
                     }
                     .padding(16)
-                    .frame(maxWidth: .infinity, minHeight: 124, alignment: .leading)
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                    .frame(height: 168)
                     .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
                 }
                 .buttonStyle(.plain)
                 .disabled(vm.isCapturingBLEPhoto)
 
                 Button {
-                    vm.openVoiceAssistant(startFresh: false)
+                    vm.openExplorerMap()
                 } label: {
                     VStack(alignment: .leading, spacing: 14) {
                         ZStack {
-                            Circle()
-                                .fill(Color.indigo.opacity(0.13))
-                                .frame(width: 48, height: 48)
-                            Image(systemName: "waveform")
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .fill(Color.teal.opacity(0.14))
+                                .frame(width: 46, height: 46)
+                            Image(systemName: "map.fill")
                                 .font(.title3.weight(.semibold))
-                                .foregroundStyle(.indigo)
+                                .foregroundStyle(.teal)
                         }
 
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("語音聊")
-                                .font(.headline)
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.82)
-                            Text("Live 即時通話")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.82)
+                            HStack(spacing: 6) {
+                                Text("探索地圖")
+                                    .font(.headline)
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
+                                Text(explorer.trackingState == .recording ? "紀錄中" : explorer.explorerRankTitle)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(explorer.trackingState == .recording ? .white : .teal)
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(
+                                        explorer.trackingState == .recording ? Color.teal : Color.teal.opacity(0.13),
+                                        in: Capsule()
+                                    )
+                            }
+                            Text(
+                                explorer.totalExploredCells > 0
+                                    ? "與\(vm.viveeState.displayName)解鎖 \(explorer.totalExploredCells) 格 · \(String(format: "%.2f", explorer.combinedDistanceKm)) km"
+                                    : "帶\(vm.viveeState.displayName)一起探索解鎖區域"
+                            )
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.82)
                         }
+
+                        Spacer(minLength: 4)
+
+                            .font(.caption.weight(.semibold))
                     }
                     .padding(16)
-                    .frame(maxWidth: .infinity, minHeight: 124, alignment: .leading)
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                    .frame(height: 168)
                     .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
                 }
                 .buttonStyle(.plain)
@@ -439,7 +513,8 @@ private struct GlassesSyncDashboard: View {
                         }
                     }
                     .padding(16)
-                    .frame(maxWidth: .infinity, minHeight: 124, alignment: .leading)
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                    .frame(height: 168)
                     .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
                 }
                 .buttonStyle(.plain)
@@ -482,66 +557,14 @@ private struct GlassesSyncDashboard: View {
                         }
                     }
                     .padding(16)
-                    .frame(maxWidth: .infinity, minHeight: 124, alignment: .leading)
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                    .frame(height: 168)
                     .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
                 }
                 .buttonStyle(.plain)
             }
 
             // Full-width Card: R9 MapKit Explorer (Footprint, Routes, Photo Pins & Local AI Missions)
-            Button {
-                vm.openExplorerMap()
-            } label: {
-                HStack(spacing: 12) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .fill(Color.teal.opacity(0.14))
-                            .frame(width: 46, height: 46)
-                        Image(systemName: "map.fill")
-                            .font(.title3.weight(.semibold))
-                            .foregroundStyle(.teal)
-                    }
-
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack(spacing: 6) {
-                            Text("探索地圖")
-                                .font(.headline)
-                                .foregroundStyle(.primary)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.85)
-                            Text(explorer.trackingState == .recording ? "紀錄中" : explorer.explorerRankTitle)
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(explorer.trackingState == .recording ? .white : .teal)
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(
-                                    explorer.trackingState == .recording ? Color.teal : Color.teal.opacity(0.13),
-                                    in: Capsule()
-                                )
-                        }
-                        Text(
-                            explorer.totalExploredCells > 0
-                                ? "與\(vm.viveeState.displayName)解鎖 \(explorer.totalExploredCells) 格 · \(String(format: "%.2f", explorer.combinedDistanceKm)) km"
-                                : "帶\(vm.viveeState.displayName)一起探索解鎖區域"
-                        )
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.82)
-                    }
-
-                    Spacer(minLength: 4)
-
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.tertiary)
-                }
-                .padding(16)
-                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-            }
-            .buttonStyle(.plain)
         }
     }
 
@@ -793,20 +816,8 @@ private struct GlassesSyncDashboard: View {
         return .green
     }
 
-    @ViewBuilder
     private func thumbnail(for record: StoredMediaRecord) -> some View {
-        if let data = mediaStore.imageData(for: record),
-           let uiImage = UIImage(data: data) {
-            Image(uiImage: uiImage)
-                .resizable()
-                .scaledToFill()
-        } else {
-            Color(.tertiarySystemGroupedBackground)
-                .overlay {
-                    Image(systemName: "photo")
-                        .foregroundStyle(.secondary)
-                }
-        }
+        AsyncThumbnail(record: record, fileURL: mediaStore.fileURL(for: record))
     }
 
     private func shortDate(_ raw: String) -> String {

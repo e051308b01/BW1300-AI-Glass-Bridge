@@ -546,7 +546,7 @@ private struct VoiceGeminiSheetContent: View {
     @ObservedObject var phoneCamera: PhoneLiveCameraEngine
     @Environment(\.dismiss) private var dismiss
 
-    @AppStorage("bw1300.ios.voiceUseLiveMode") private var useLiveMode = true
+    @State private var useLiveMode = true
     @State private var inputText = ""
     @State private var continuousPocketMode = false
     @State private var isLiveCameraOn = false
@@ -562,7 +562,6 @@ private struct VoiceGeminiSheetContent: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                modeSwitchStrip
 
                 if useLiveMode && isLiveCameraOn {
                     liveCameraCard
@@ -572,151 +571,13 @@ private struct VoiceGeminiSheetContent: View {
                         .transition(.move(edge: .top).combined(with: .opacity))
                 }
 
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        VStack(spacing: 14) {
-                            if vm.voiceChatHistory.isEmpty && liveVoice.liveUserTranscript.isEmpty && liveVoice.liveModelTranscript.isEmpty {
-                                if useLiveMode {
-                                    liveEmptyStateHeader
-                                } else {
-                                    emptyStateHeader
-                                }
-                            } else {
-                                if useLiveMode && (liveVoice.isConnected || liveVoice.isConnecting) {
-                                    liveStatusOrbStrip
-                                }
+                subtitleArea
+                    .frame(maxHeight: .infinity)
 
-                                ForEach(vm.voiceChatHistory) { turn in
-                                    HStack {
-                                        if turn.role == .user { Spacer(minLength: 40) }
-                                        VStack(alignment: .leading, spacing: 6) {
-                                            Text(turn.text)
-                                                .font(.subheadline)
-                                                .foregroundStyle(turn.role == .user ? Color.white : Color.primary)
-                                                .lineSpacing(3)
-                                                .textSelection(.enabled)
-                                            if turn.role == .model && !liveVoice.isConnected {
-                                                Button {
-                                                    voice.speak(turn.text)
-                                                } label: {
-                                                    Label("耳機重播", systemImage: "speaker.wave.2")
-                                                        .font(.caption2.weight(.medium))
-                                                }
-                                                .buttonStyle(.borderless)
-                                            }
-                                        }
-                                        .padding(.horizontal, 14)
-                                        .padding(.vertical, 10)
-                                        .background(
-                                            turn.role == .user
-                                                ? Color.accentColor
-                                                : Color(.secondarySystemGroupedBackground),
-                                            in: RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                        )
-                                        if turn.role == .model { Spacer(minLength: 40) }
-                                    }
-                                }
-
-                                // Real-time streaming transcripts during Gemini Live call
-                                if useLiveMode && !liveVoice.liveUserTranscript.isEmpty {
-                                    HStack {
-                                        Spacer(minLength: 40)
-                                        Text(liveVoice.liveUserTranscript)
-                                            .font(.subheadline)
-                                            .foregroundStyle(.white.opacity(0.92))
-                                            .lineSpacing(3)
-                                            .padding(.horizontal, 14)
-                                            .padding(.vertical, 10)
-                                            .background(
-                                                Color.accentColor.opacity(0.72),
-                                                in: RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                            )
-                                    }
-                                }
-
-                                if useLiveMode && !liveVoice.liveModelTranscript.isEmpty {
-                                    HStack {
-                                        VStack(alignment: .leading, spacing: 4) {
-                                            HStack(spacing: 5) {
-                                                Circle()
-                                                    .fill(Color.green)
-                                                    .frame(width: 6, height: 6)
-                                                Text("Gemini 即時回覆中...")
-                                                    .font(.caption2.weight(.semibold))
-                                                    .foregroundStyle(.secondary)
-                                            }
-                                            Text(liveVoice.liveModelTranscript)
-                                                .font(.subheadline)
-                                                .foregroundStyle(.primary)
-                                                .lineSpacing(3)
-                                        }
-                                        .padding(.horizontal, 14)
-                                        .padding(.vertical, 10)
-                                        .background(
-                                            Color(.secondarySystemGroupedBackground),
-                                            in: RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                        )
-                                        Spacer(minLength: 40)
-                                    }
-                                }
-                            }
-
-                            if !useLiveMode && vm.isVoiceAsking {
-                                HStack(spacing: 8) {
-                                    ProgressView()
-                                        .controlSize(.small)
-                                    Text("Gemini 思考中...")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                                .padding(.vertical, 6)
-                            }
-
-                            if let err = activeErrorMessage {
-                                VStack(alignment: .leading, spacing: 8) {
-                                    Text(err)
-                                        .font(.caption)
-                                        .foregroundStyle(.red)
-                                    if useLiveMode {
-                                        Button {
-                                            liveVoice.lastErrorMessage = nil
-                                            useLiveMode = false
-                                        } label: {
-                                            Label("改用「傳統問答」模式", systemImage: "arrow.triangle.2.circlepath")
-                                                .font(.caption.weight(.semibold))
-                                        }
-                                        .buttonStyle(.bordered)
-                                        .controlSize(.small)
-                                    }
-                                }
-                                .padding(12)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
-                            }
-
-                            Color.clear
-                                .frame(height: 12)
-                                .id("voice-bottom")
-                        }
-                        .padding(16)
-                    }
-                    .onChange(of: vm.voiceChatHistory.count) { _, _ in
-                        withAnimation {
-                            proxy.scrollTo("voice-bottom", anchor: .bottom)
-                        }
-                    }
-                    .onChange(of: liveVoice.liveModelTranscript) { _, _ in
-                        proxy.scrollTo("voice-bottom", anchor: .bottom)
-                    }
-                    .onChange(of: liveVoice.liveUserTranscript) { _, _ in
-                        proxy.scrollTo("voice-bottom", anchor: .bottom)
-                    }
-                }
-
-                if useLiveMode {
-                    liveControlDeck
+                if liveVoice.isConnected || liveVoice.isConnecting {
+                    compactLiveBar
                 } else {
-                    voiceControlDeck
+                    startBar
                 }
             }
             .background(Color(.systemGroupedBackground))
@@ -752,27 +613,6 @@ private struct VoiceGeminiSheetContent: View {
                 voice.resetAudioRoute()
                 turnOffLiveCamera()
                 vm.stopGeminiLiveVoice()
-            }
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    if !vm.voiceChatHistory.isEmpty {
-                        Button("新對話") {
-                            vm.clearVoiceChat()
-                        }
-                    }
-                }
-                ToolbarItem(placement: .principal) {
-                    AudioOutputRouteButton(monitor: routeMonitor, maxNameWidth: 110)
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("完成") {
-                        continuousPocketMode = false
-                        voice.resetAudioRoute()
-                        turnOffLiveCamera()
-                        vm.stopGeminiLiveVoice()
-                        dismiss()
-                    }
-                }
             }
         }
     }
@@ -883,39 +723,29 @@ private struct VoiceGeminiSheetContent: View {
 
     private var liveEmptyStateHeader: some View {
         VStack(spacing: 16) {
-            liveOrbView(diameter: isLiveCameraOn ? 72 : 108)
+            Button {
+                Task { await vm.toggleGeminiLiveVoice() }
+            } label: {
+                liveOrbView(diameter: isLiveCameraOn ? 72 : 64)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(liveVoice.isConnected ? "結束語音聊" : "開始語音聊")
                 .padding(.top, isLiveCameraOn ? 8 : 20)
 
-            Text(liveVoice.isConnected ? "正在與 Gemini 即時通話" : "Gemini Live 即時語音／視訊對話")
-                .font(.headline)
 
-            Text("免費方案可用 \(GeminiLiveVoiceEngine.defaultModel)。免按按鈕、隨時插話打斷，點下方「📷 鏡頭」還可邊拍邊聊。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 20)
-                .lineSpacing(3)
 
-            if !liveVoice.isConnected && !liveVoice.isConnecting {
-                HStack(spacing: 8) {
-                    Label("自然語音", systemImage: "waveform")
-                    Text("·")
-                    Label("即時看畫面", systemImage: "video")
-                    Text("·")
-                    Label("Google 搜尋", systemImage: "globe")
-                }
-                .font(.caption2.weight(.medium))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 7)
-                .background(Color(.secondarySystemGroupedBackground), in: Capsule())
-            }
         }
     }
 
     private var liveStatusOrbStrip: some View {
         HStack(spacing: 12) {
-            liveOrbView(diameter: 44)
+            Button {
+                Task { await vm.toggleGeminiLiveVoice() }
+            } label: {
+                liveOrbView(diameter: 44)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("結束語音聊")
             VStack(alignment: .leading, spacing: 2) {
                 Text(liveVoice.isModelSpeaking ? "Gemini 回覆中（開口即可打斷）" : (liveVoice.isMicMuted ? "麥克風已靜音" : "聆聽中・直接說話即可"))
                     .font(.subheadline.weight(.semibold))
@@ -972,6 +802,123 @@ private struct VoiceGeminiSheetContent: View {
                     .foregroundStyle(.white)
             }
         }
+    }
+
+    private var subtitleArea: some View {
+        VStack(spacing: 10) {
+            Spacer()
+            if !liveVoice.liveUserTranscript.isEmpty {
+                Text(liveVoice.liveUserTranscript)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+            }
+            if !liveVoice.liveModelTranscript.isEmpty {
+                Text(liveVoice.liveModelTranscript)
+                    .font(.title3.weight(.medium))
+                    .multilineTextAlignment(.center)
+                    .lineSpacing(4)
+            } else if liveVoice.isConnected || liveVoice.isConnecting {
+                Text(liveVoice.isConnecting ? "連線中…" : "我在聽，直接說話")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            } else if let last = vm.voiceChatHistory.last {
+                Text(last.text)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(3)
+            }
+            Spacer()
+        }
+        .padding(.horizontal, 24)
+        .animation(.easeOut(duration: 0.2), value: liveVoice.liveModelTranscript)
+    }
+
+    private var startBar: some View {
+        HStack(spacing: 14) {
+            Button {
+                toggleLiveCamera()
+            } label: {
+                Image(systemName: isLiveCameraOn ? "video.fill" : "video")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(isLiveCameraOn ? Color.white : Color.primary)
+                    .frame(width: 44, height: 44)
+                    .background(isLiveCameraOn ? Color.green : Color(.secondarySystemGroupedBackground), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("視訊")
+
+            Button {
+                Task { await vm.toggleGeminiLiveVoice() }
+            } label: {
+                Label("開始對話", systemImage: "waveform")
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 28)
+                    .frame(height: 50)
+                    .background(Color.indigo, in: Capsule())
+            }
+            .buttonStyle(.plain)
+
+            Menu {
+                Toggle(isOn: $liveVoice.liveGoogleSearchEnabled) {
+                    Label("Google 搜尋", systemImage: "globe")
+                }
+                Label("聲音：\(liveVoice.selectedVoice.shortName)", systemImage: "person.wave.2")
+            } label: {
+                Image(systemName: "gearshape")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(Color.primary)
+                    .frame(width: 44, height: 44)
+                    .background(Color(.secondarySystemGroupedBackground), in: Circle())
+            }
+            .accessibilityLabel("設定")
+        }
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity)
+        .background(.ultraThinMaterial)
+    }
+
+    private var compactLiveBar: some View {
+        HStack(spacing: 18) {
+            Button {
+                liveVoice.toggleMute()
+            } label: {
+                Image(systemName: liveVoice.isMicMuted ? "mic.slash.fill" : "mic.fill")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(liveVoice.isMicMuted ? Color.red : Color.primary)
+                    .frame(width: 44, height: 44)
+                    .background(Color(.secondarySystemGroupedBackground), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(liveVoice.isMicMuted ? "取消靜音" : "靜音")
+
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(liveVoice.isConnecting ? Color.orange : Color.green)
+                    .frame(width: 7, height: 7)
+                Text(liveVoice.isConnecting ? "連線中" : (liveVoice.isModelSpeaking ? "Javis 說話中" : "聆聽中"))
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+            }
+
+            Button {
+                Task { await vm.toggleGeminiLiveVoice() }
+            } label: {
+                Image(systemName: "phone.down.fill")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 44, height: 44)
+                    .background(Color.red, in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("結束對話")
+        }
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity)
+        .background(.ultraThinMaterial)
     }
 
     private var liveControlDeck: some View {
@@ -1089,35 +1036,7 @@ private struct VoiceGeminiSheetContent: View {
                 .disabled(!liveVoice.isConnected)
                 .opacity(liveVoice.isConnected ? 1 : 0.45)
 
-                Button {
-                    Task { await vm.toggleGeminiLiveVoice() }
-                } label: {
-                    ZStack {
-                        Circle()
-                            .fill(
-                                liveVoice.isConnected
-                                    ? Color.red
-                                    : (liveVoice.isConnecting ? Color.orange : Color.indigo)
-                            )
-                            .frame(width: 74, height: 74)
-                            .shadow(
-                                color: (liveVoice.isConnected ? Color.red : Color.indigo).opacity(0.35),
-                                radius: 10,
-                                x: 0,
-                                y: 4
-                            )
-                        if liveVoice.isConnecting {
-                            ProgressView()
-                                .tint(.white)
-                                .scaleEffect(1.2)
-                        } else {
-                            Image(systemName: liveVoice.isConnected ? "phone.down.fill" : "waveform")
-                                .font(.system(size: 28, weight: .bold))
-                                .foregroundStyle(.white)
-                        }
-                    }
-                }
-                .buttonStyle(.plain)
+                Color.clear.frame(width: 74, height: 74)
 
                 Button {
                     liveVoice.interruptModelPlayback()
@@ -1696,6 +1615,11 @@ private struct SimultaneousInterpreterContent: View {
     private func syncHeadsetModeFromRoute(restartIfChanged: Bool) {
         let inferred: InterpreterHeadsetMode
         if routeMonitor.isBuiltInSpeaker {
+            // AirPods connected != current output. Before start (or while idle)
+            // the route sits on the speaker; do not overwrite the saved mode.
+            // Only follow a speaker route while actually running (manual pick
+            // in the route picker, or headset disconnected mid-session).
+            guard restartIfChanged, isRunning else { return }
             inferred = .speaker
         } else if routeMonitor.isAirPods {
             inferred = .airPods
@@ -2465,13 +2389,14 @@ struct VIVEEPetTabView: View {
     @EnvironmentObject private var vm: BridgeViewModel
 
     var body: some View {
-        VIVEEPetTabContent(vm: vm, voice: vm.voice, ble: vm.ble, explorer: vm.explorer)
+        VIVEEPetTabContent(vm: vm, voice: vm.voice, liveVoice: vm.liveVoice, ble: vm.ble, explorer: vm.explorer)
     }
 }
 
 private struct VIVEEPetTabContent: View {
     @ObservedObject var vm: BridgeViewModel
     @ObservedObject var voice: VoiceAssistantService
+    @ObservedObject var liveVoice: GeminiLiveVoiceEngine
     @ObservedObject var ble: GlassesBLEManager
     @ObservedObject var explorer: ExplorerLocationManager
 
@@ -2482,6 +2407,7 @@ private struct VIVEEPetTabContent: View {
     @State private var heartFloatActive = false
     @State private var interactionToken = 0
     @State private var showStageHint = true
+    @State private var javisBreathe = false
 
     private var auraColor: Color {
         switch vm.viveeState.shellTheme {
@@ -2489,6 +2415,7 @@ private struct VIVEEPetTabContent: View {
         case .auroraCyan: return Color(red: 0.22, green: 0.74, blue: 0.97)
         case .nebulaViolet: return Color(red: 0.54, green: 0.42, blue: 0.98)
         case .sakuraPink: return Color(red: 0.96, green: 0.44, blue: 0.68)
+        case .javisBlue: return Color(red: 0.16, green: 0.42, blue: 0.96)
         }
     }
 
@@ -2498,10 +2425,19 @@ private struct VIVEEPetTabContent: View {
         case .auroraCyan: return UIColor(red: 0.22, green: 0.74, blue: 0.97, alpha: 1.0)
         case .nebulaViolet: return UIColor(red: 0.54, green: 0.42, blue: 0.98, alpha: 1.0)
         case .sakuraPink: return UIColor(red: 0.96, green: 0.44, blue: 0.68, alpha: 1.0)
+        case .javisBlue: return UIColor(red: 0.16, green: 0.42, blue: 0.96, alpha: 1.0)
         }
     }
 
     private var effectiveMood: VIVEEMood {
+        if liveVoice.isModelSpeaking { return .speak }
+        if liveVoice.isConnecting { return .think }
+        if liveVoice.isConnected { return .listen }
+        if vm.isVIVEELiveActive {
+            if liveVoice.isConnecting { return .think }
+            if liveVoice.isModelSpeaking { return .speak }
+            if liveVoice.isConnected { return .listen }
+        }
         if voice.isListening { return .listen }
         if vm.isVIVEETalking && vm.viveeMood == .think { return .think }
         if voice.isSpeaking { return .speak }
@@ -2511,19 +2447,25 @@ private struct VIVEEPetTabContent: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                companionModeBar
-                    .padding(.horizontal, 16)
-                    .padding(.top, 2)
-                    .padding(.bottom, 6)
+                if !liveVoice.isConnected && !liveVoice.isConnecting {
+                    companionModeBar
+                        .padding(.horizontal, 16)
+                        .padding(.top, 2)
+                        .padding(.bottom, 6)
+                }
 
                 if vm.petSubMode == .explorer {
                     ExplorerMapContent(vm: vm, explorer: explorer, voice: voice, isEmbedded: true)
                 } else {
-                    ScrollView(showsIndicators: false) {
-                        VStack(spacing: 10) {
-                            personaHeaderRow
+                    VStack(spacing: 10) {
+                            if !liveVoice.isConnected && !liveVoice.isConnecting {
+                                personaHeaderRow
+                            }
                             pet3DStageCard
-                            speechBubbleCard
+                            VoiceGeminiSheetView()
+                                .environmentObject(vm)
+                                .frame(maxHeight: .infinity)
+                                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
 
                             if let err = vm.viveeError {
                                 HStack(alignment: .top, spacing: 8) {
@@ -2539,16 +2481,11 @@ private struct VIVEEPetTabContent: View {
                                 .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                             }
 
-                            if !vm.viveeChatHistory.isEmpty {
-                                recentVIVEEHistoryStrip
-                            }
-                        }
-                        .padding(.horizontal, 16)
-                        .padding(.top, 2)
-                        .padding(.bottom, 12)
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 2)
+                    .padding(.bottom, 12)
 
-                    viveeControlDock
                 }
             }
             .background(Color(.systemGroupedBackground))
@@ -2610,9 +2547,26 @@ private struct VIVEEPetTabContent: View {
                 voice.onAutoCommitTranscript = nil
                 voice.onFinishSpeaking = nil
                 voice.resetAudioRoute()
+                if vm.isVIVEELiveActive {
+                    vm.stopVIVEELiveVoice()
+                }
             }
             .onChange(of: vm.viveeHeartBurstID) { _, _ in
                 triggerHeartBurst()
+            }
+            .onChange(of: liveVoice.liveModelTranscript) { _, text in
+                guard vm.isVIVEELiveActive, !text.isEmpty else { return }
+                vm.viveeBubble = text
+            }
+            .onChange(of: liveVoice.isConnected) { _, connected in
+                if vm.isVIVEELiveActive && connected && vm.viveeBubble.hasPrefix("連線中") {
+                    vm.viveeBubble = "我在聽，直接說話就可以，說到一半也可以插話打斷我。"
+                }
+            }
+            .onChange(of: liveVoice.lastErrorMessage) { _, err in
+                if vm.isVIVEELiveActive, let err {
+                    vm.viveeError = err
+                }
             }
             // Proactive companion loop: when idle on the Pet tab, VIVEE naturally comes up with fresh topics!
             .task(id: interactionToken) {
@@ -2729,47 +2683,13 @@ private struct VIVEEPetTabContent: View {
 
             .buttonStyle(.plain)
 
-            Button {
-                toggleContinuousCallLoop()
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "infinity")
-                        .font(.caption2.weight(.bold))
-                    Text("連聊")
-                        .font(.caption.weight(.semibold))
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                }
-                .foregroundStyle(continuousCallLoop ? Color.white : Color.primary)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(
-                    continuousCallLoop ? Color.green : Color(.secondarySystemGroupedBackground),
-                    in: Capsule()
-                )
-            }
-            .buttonStyle(.plain)
         }
     }
 
     private func toggleContinuousCallLoop() {
         interactionToken += 1
-        continuousCallLoop.toggle()
-        if continuousCallLoop {
-            wireVIVEEVoiceCallbacks()
-            if !voice.isListening && !voice.isSpeaking && !vm.isVIVEETalking {
-                Task {
-                    do {
-                        try await voice.startListening(autoSendOnSilence: true)
-                    } catch {
-                        continuousCallLoop = false
-                        vm.viveeError = error.localizedDescription
-                    }
-                }
-            }
-        } else {
-            voice.stopListening()
-        }
+        continuousCallLoop = false
+        Task { await vm.toggleVIVEELiveVoice() }
     }
 
     // Rich Seasonal Scenic 3D Stage Card (deep contrast so pearl-white 3D EVE pops!)
@@ -2778,12 +2698,13 @@ private struct VIVEEPetTabContent: View {
             // Animated Seasonal Scenic Backdrop (Christmas tree + falling snow in Dec, Sakura in Spring, etc.)
             VIVEESeasonalBackdropView(season: vm.viveeState.activeSeason)
 
+
             // True 3D SceneKit EVE with seasonal 3D headwear + 360° rotation + edge-peek + CoreMotion gyro/shake/pet
             VIVEESceneKit3DView(
                 mood: effectiveMood,
                 accentUIColor: auraUIColor,
                 accessory: vm.viveeState.activeAccessory,
-                isBusy: vm.isVIVEETalking || voice.isListening || voice.isSpeaking,
+                isBusy: vm.isVIVEETalking || voice.isListening || voice.isSpeaking || vm.isVIVEELiveActive,
                 motionEnabled: vm.viveeState.isMotionInteractionEnabled,
                 airPodsMotionEnabled: vm.viveeState.isAirPodsMotionEnabled,
                 onTapPet: {
@@ -2791,7 +2712,7 @@ private struct VIVEEPetTabContent: View {
                     if showStageHint {
                         withAnimation(.easeOut(duration: 0.25)) { showStageHint = false }
                     }
-                    vm.petVIVEEHead()
+                    Task { await vm.toggleGeminiLiveVoice() }
                 },
                 onGentlePet: {
                     interactionToken += 1
@@ -2819,7 +2740,7 @@ private struct VIVEEPetTabContent: View {
                 }
             )
             .frame(maxWidth: .infinity)
-            .frame(height: 232)
+            .frame(height: (liveVoice.isConnected || liveVoice.isConnecting) ? 480 : 260)
 
             // Top overlay: Affinity pill (left) + Season & 3D Headwear Wardrobe menu (right)
             VStack {
@@ -2967,7 +2888,7 @@ private struct VIVEEPetTabContent: View {
             }
         }
         .frame(maxWidth: .infinity)
-        .frame(height: 232)
+        .frame(height: (liveVoice.isConnected || liveVoice.isConnecting) ? 480 : 260)
         .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
         .shadow(color: Color.black.opacity(0.10), radius: 10, x: 0, y: 5)
     }
@@ -2975,7 +2896,9 @@ private struct VIVEEPetTabContent: View {
     private var speechBubbleCard: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .top, spacing: 10) {
-                Text(vm.viveeBubble)
+                Text(vm.isVIVEELiveActive && !liveVoice.liveModelTranscript.isEmpty
+                     ? liveVoice.liveModelTranscript
+                     : vm.viveeBubble)
                     .font(.subheadline)
                     .foregroundStyle(.primary)
                     .lineSpacing(2.5)
@@ -2999,7 +2922,14 @@ private struct VIVEEPetTabContent: View {
             }
 
             HStack(spacing: 8) {
-                if voice.isListening {
+                if vm.isVIVEELiveActive {
+                    Circle().fill(liveVoice.isModelSpeaking ? auraColor : Color.green).frame(width: 7, height: 7)
+                    Text(liveVoice.isConnecting ? "連線中..."
+                         : (liveVoice.liveUserTranscript.isEmpty ? "先生，請說。" : liveVoice.liveUserTranscript))
+                        .font(.caption)
+                        .foregroundStyle(auraColor)
+                        .lineLimit(1)
+                } else if voice.isListening {
                     Circle().fill(Color.red).frame(width: 7, height: 7)
                     Text(voice.liveTranscript.isEmpty ? "正在聆聽..." : voice.liveTranscript)
                         .font(.caption)
@@ -3131,49 +3061,29 @@ private struct VIVEEPetTabContent: View {
             .accessibilityLabel("手機拍照")
             .disabled(vm.isVIVEETalking || vm.isCapturingBLEPhoto)
 
-            TextField("跟\(vm.viveeState.displayName)聊聊...", text: $inputText)
+            Text(vm.isVIVEELiveActive
+                 ? (liveVoice.isConnecting ? "連線中..." : "語音聊進行中，先生請說。")
+                 : "按右邊麥克風開始語音聊")
                 .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
                 .padding(.horizontal, 13)
                 .padding(.vertical, 9)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Color(.tertiarySystemGroupedBackground), in: Capsule())
-                .submitLabel(.send)
-                .onSubmit { sendTypedToVIVEE() }
-                .disabled(vm.isVIVEETalking)
 
-            if hasTypedText {
-                Button {
-                    sendTypedToVIVEE()
-                } label: {
-                    Image(systemName: "arrow.up.circle.fill")
-                        .font(.system(size: 34))
-                        .foregroundStyle(auraColor)
-                }
-                .buttonStyle(.plain)
-                .disabled(vm.isVIVEETalking)
-            } else {
-                Button {
-                    interactionToken += 1
-                    toggleVIVEEVoice()
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: voice.isListening ? "stop.fill" : "mic.fill")
-                            .font(.subheadline.weight(.bold))
-                        if voice.isListening {
-                            Text("說完")
-                                .font(.caption.weight(.bold))
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                        }
-                    }
+            Button {
+                interactionToken += 1
+                toggleVIVEEVoice()
+            } label: {
+                Image(systemName: vm.isVIVEELiveActive ? "stop.fill" : "mic.fill")
+                    .font(.subheadline.weight(.bold))
                     .foregroundStyle(.white)
-                    .padding(.horizontal, voice.isListening ? 12 : 0)
-                    .frame(minWidth: 40, minHeight: 38)
-                    .background(voice.isListening ? Color.red : auraColor, in: Capsule())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(voice.isListening ? "結束語音" : "語音對話")
-                .disabled(vm.isVIVEETalking)
+                    .frame(minWidth: 52, minHeight: 38)
+                    .background(vm.isVIVEELiveActive ? Color.red : auraColor, in: Capsule())
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel(vm.isVIVEELiveActive ? "結束語音聊" : "開始語音聊")
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
@@ -3215,20 +3125,12 @@ private struct VIVEEPetTabContent: View {
     }
 
     private func toggleVIVEEVoice() {
-        if voice.isListening {
-            let spoken = voice.stopListening()
-            if !spoken.isEmpty {
-                Task { await vm.askVIVEE(spoken) }
-            }
+        // Javis merged: mic button toggles in-place Live voice (Charon),
+        // no more STT -> text -> TTS round trip.
+        if vm.isVIVEELiveActive {
+            vm.stopVIVEELiveVoice()
         } else {
-            wireVIVEEVoiceCallbacks()
-            Task {
-                do {
-                    try await voice.startListening(autoSendOnSilence: continuousCallLoop)
-                } catch {
-                    vm.viveeError = error.localizedDescription
-                }
-            }
+            Task { await vm.startVIVEELiveVoice() }
         }
     }
 
@@ -3237,7 +3139,11 @@ private struct VIVEEPetTabContent: View {
         guard !q.isEmpty else { return }
         inputText = ""
         interactionToken += 1
-        Task { await vm.askVIVEE(q) }
+        if vm.isVIVEELiveActive {
+            liveVoice.sendText(q)
+        } else {
+            Task { await vm.askVIVEE(q) }
+        }
     }
 }
 
@@ -3289,7 +3195,37 @@ private struct VIVEESeasonalBackdropView: View {
 
                 Canvas { context, size in
                     drawSeasonalScene(context: &context, size: size, t: t)
+                    drawDataStreams(context: &context, size: size, t: t)
                 }
+            }
+        }
+    }
+
+    private func drawDataStreams(context: inout GraphicsContext, size: CGSize, t: Double) {
+        let columns = 18
+        for i in 0..<columns {
+            // 每條流固定位置與速度，用序號推導，不用亂數才不會閃爍
+            let seed = Double(i) * 37.7
+            let x = size.width * (Double(i) + 0.5) / Double(columns)
+                + sin(seed) * 6
+            let speed = 40 + (seed.truncatingRemainder(dividingBy: 50))
+            let spacing = 90 + (seed.truncatingRemainder(dividingBy: 70))
+            let offset = (t * speed + seed * 13).truncatingRemainder(dividingBy: spacing)
+            var y = -spacing + offset
+            while y < size.height + spacing {
+                let fade = 0.25 + 0.55 * (0.5 + 0.5 * sin(t * 1.6 + seed + y * 0.01))
+                // 尾跡
+                var trail = Path()
+                trail.move(to: CGPoint(x: x, y: y - 46))
+                trail.addLine(to: CGPoint(x: x, y: y))
+                context.stroke(trail, with: .color(Color.cyan.opacity(fade * 0.35)), lineWidth: 1)
+                // 光點
+                let r: CGFloat = 1.6
+                context.fill(
+                    Path(ellipseIn: CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2)),
+                    with: .color(Color.cyan.opacity(fade))
+                )
+                y += spacing
             }
         }
     }
@@ -5603,6 +5539,7 @@ private struct ExplorerMapContent: View {
         case .auroraCyan: return Color(red: 0.22, green: 0.74, blue: 0.97)
         case .nebulaViolet: return Color(red: 0.54, green: 0.42, blue: 0.98)
         case .sakuraPink: return Color(red: 0.96, green: 0.44, blue: 0.68)
+        case .javisBlue: return Color(red: 0.16, green: 0.42, blue: 0.96)
         }
     }
 
@@ -5612,6 +5549,7 @@ private struct ExplorerMapContent: View {
         case .auroraCyan: return UIColor(red: 0.22, green: 0.74, blue: 0.97, alpha: 1.0)
         case .nebulaViolet: return UIColor(red: 0.54, green: 0.42, blue: 0.98, alpha: 1.0)
         case .sakuraPink: return UIColor(red: 0.96, green: 0.44, blue: 0.68, alpha: 1.0)
+        case .javisBlue: return UIColor(red: 0.16, green: 0.42, blue: 0.96, alpha: 1.0)
         }
     }
 

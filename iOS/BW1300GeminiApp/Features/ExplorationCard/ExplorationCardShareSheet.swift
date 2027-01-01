@@ -4,6 +4,8 @@ struct ExplorationCardShareSheet: View {
     @State var draft: ExplorationCardDraft
     @State private var aspect: ExplorationCardAspect = .story9x16
     @State private var renderedImage: UIImage?
+    @State private var isRendering = false
+    @State private var renderTask: Task<Void, Never>?
     let images: [UIImage]
 
     var body: some View {
@@ -45,21 +47,38 @@ struct ExplorationCardShareSheet: View {
                         .pickerStyle(.segmented)
                     }
 
+                    Group {
+                    Group {
                     if let renderedImage {
                         ShareLink(
                             item: Image(uiImage: renderedImage),
                             preview: SharePreview("今日探索小卡", image: Image(uiImage: renderedImage))
                         ) {
-                            Label("分享到 IG／系統選單", systemImage: "square.and.arrow.up")
-                                .frame(maxWidth: .infinity)
+                            Label(
+                                isRendering ? "更新小卡中…" : "分享到 IG / 系統選單",
+                                systemImage: "square.and.arrow.up"
+                            )
+                            .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.borderedProminent)
+                    } else {
+                        Button {
+                            scheduleRenderRefresh(immediate: true)
+                        } label: {
+                            Label(
+                                isRendering ? "正在產生小卡…" : "產生並分享小卡",
+                                systemImage: "square.and.arrow.up"
+                            )
+                            .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(isRendering)
                     }
                 }
                 .padding()
             }
             .navigationTitle("今日探索小卡")
-            .onAppear(perform: refreshRenderedImage)
+            .onAppear { scheduleRenderRefresh(immediate: true) }
             .onChange(of: aspect) { _, _ in refreshRenderedImage() }
             .onChange(of: draft.captionMode) { _, _ in refreshRenderedImage() }
             .onChange(of: draft.customCaption) { _, _ in refreshRenderedImage() }
@@ -68,9 +87,35 @@ struct ExplorationCardShareSheet: View {
         }
     }
 
+    
+    private func scheduleRenderRefresh(immediate: Bool = false) {
+        renderTask?.cancel()
+        renderTask = Task { @MainActor in
+            if !immediate {
+                try? await Task.sleep(nanoseconds: 180_000_000)
+            }
+            guard !Task.isCancelled else { return }
+            isRendering = true
+            defer { isRendering = false }
+            let currentDraft = draft
+            let currentAspect = aspect
+            let currentImages = images
+            let scale = min(UIScreen.main.scale, 2.0)
+            let canvas = ExplorationCardCanvasView(
+                draft: currentDraft,
+                aspect: currentAspect,
+                images: currentImages
+            )
+            renderedImage = ExplorationRoutePrivacy.renderImage(
+                canvas,
+                aspect: currentAspect,
+                scale: scale
+            )
+        }
+    }
+
     private func refreshRenderedImage() {
-        let canvas = ExplorationCardCanvasView(draft: draft, aspect: aspect, images: images)
-        renderedImage = ExplorationRoutePrivacy.renderImage(canvas, aspect: aspect)
+        scheduleRenderRefresh(immediate: false)
     }
 }
 #Preview("今日探索小卡") {

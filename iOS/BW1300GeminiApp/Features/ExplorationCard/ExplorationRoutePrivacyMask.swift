@@ -53,13 +53,38 @@ enum ExplorationRoutePrivacy {
     static func renderImage<Content: View>(
         _ content: Content,
         aspect: ExplorationCardAspect,
-        scale: CGFloat = 3.0
+        scale: CGFloat = 2.0
     ) -> UIImage? {
-        let renderer = ImageRenderer(
-            content: content
-                .frame(width: aspect.logicalSize.width, height: aspect.logicalSize.height)
-        )
-        renderer.scale = scale
+        let size = aspect.logicalSize
+        let framed = ZStack {
+            Color(red: 0.08, green: 0.09, blue: 0.11)
+            content
+        }
+        .frame(width: size.width, height: size.height)
+        .clipped()
+
+        let renderer = ImageRenderer(content: framed)
+        renderer.proposedSize = ProposedViewSize(width: size.width, height: size.height)
+        renderer.scale = min(scale, 2.0)
+        renderer.isOpaque = true
         return renderer.uiImage
+    }
+        .frame(width: size.width, height: size.height)
+        .clipped()
+
+        let renderer = ImageRenderer(content: framed)
+        renderer.proposedSize = ProposedViewSize(width: size.width, height: size.height)
+        renderer.scale = scale
+        renderer.isOpaque = true
+
+        guard let uiImage = renderer.uiImage else { return nil }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = scale
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: size, format: format).image { ctx in
+            UIColor(red: 0.08, green: 0.09, blue: 0.11, alpha: 1).setFill()
+            ctx.fill(CGRect(origin: .zero, size: size))
+            uiImage.draw(in: CGRect(origin: .zero, size: size))
+        }
     }
 }

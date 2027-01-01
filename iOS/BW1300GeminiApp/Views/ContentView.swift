@@ -26,37 +26,68 @@ enum BWTheme {
     static let textMuted = Color(.tertiaryLabel)
 }
 
+struct LazyTabView<Content: View>: View {
+    let build: () -> Content
+    @State private var loaded = false
+    var body: some View {
+        Group {
+            if loaded { build() } else { Color(.systemGroupedBackground) }
+        }
+        .onAppear { loaded = true }
+    }
+}
+
 struct ContentView: View {
     @EnvironmentObject private var vm: BridgeViewModel
     @Environment(\.scenePhase) private var scenePhase
 
+    private func tabButton(_ tab: AppTab, _ title: String, _ icon: String) -> some View {
+        Button {
+            vm.selectedTab = tab
+        } label: {
+            VStack(spacing: 2) {
+                Image(systemName: icon).font(.system(size: 20))
+                Text(title).font(.caption2)
+            }
+            .foregroundStyle(vm.selectedTab == tab ? Color.accentColor : Color.secondary)
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
     var body: some View {
-        TabView(selection: $vm.selectedTab) {
-            GlassesSyncView()
-                .tabItem {
-                    Label("視界", systemImage: "sunglasses.fill")
+        VStack(spacing: 0) {
+            Group {
+                switch vm.selectedTab {
+                case .sync: GlassesSyncView()
+                case .pet: LazyTabView { VIVEEPetTabView() }
+                case .gallery: LazyTabView { GeminiGalleryView() }
+                case .settings: LazyTabView { SettingsView() }
                 }
-                .tag(AppTab.sync)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            VIVEEPetTabView()
-                .tabItem {
-                    Label("夥伴", systemImage: "face.smiling")
-                }
-                .tag(AppTab.pet)
-
-            GeminiGalleryView()
-                .tabItem {
-                    Label("紀錄", systemImage: "rectangle.stack")
-                }
-                .tag(AppTab.gallery)
-
-            SettingsView()
-                .tabItem {
-                    Label("設定", systemImage: "gearshape")
-                }
-                .tag(AppTab.settings)
+            HStack {
+                tabButton(.sync, "視界", "sunglasses.fill")
+                tabButton(.pet, "Javis", "circle.circle")
+                tabButton(.gallery, "紀錄", "rectangle.stack")
+                tabButton(.settings, "設定", "gearshape")
+            }
+            .padding(.top, 8)
+            .padding(.bottom, 4)
+            .background(.ultraThinMaterial)
+        }
+        .task {
+            var tick = 0
+            while !Task.isCancelled {
+                tick += 1
+                print("[heartbeat] \(tick) \(Date()) tab=\(vm.selectedTab) voice=\(vm.showVoiceAssistant) cam=\(vm.showQuickCamera) interp=\(vm.showInterpreter) rtsp=\(vm.showRTSPLivePreview) map=\(vm.showExplorerMap)")
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
         }
         .onChange(of: scenePhase) { _, phase in
+            print("[t] scenePhase \(phase) \(Date())")
             switch phase {
             case .active:
                 Task { await vm.handleAppBecameActive() }
@@ -68,9 +99,6 @@ struct ContentView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willTerminateNotification)) { _ in
             vm.handleAppWillTerminate()
-        }
-        .task {
-            await vm.handleAppBecameActive()
         }
         .sheet(isPresented: $vm.showVoiceAssistant) {
             VoiceGeminiSheetView()

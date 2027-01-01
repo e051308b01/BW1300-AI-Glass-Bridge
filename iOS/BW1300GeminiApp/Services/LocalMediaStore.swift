@@ -269,6 +269,7 @@ enum VIVEEShellTheme: Int, CaseIterable, Identifiable, Codable, Sendable {
     case auroraCyan = 1
     case nebulaViolet = 2
     case sakuraPink = 3
+    case javisBlue = 4
 
     var id: Int { rawValue }
 
@@ -278,6 +279,7 @@ enum VIVEEShellTheme: Int, CaseIterable, Identifiable, Codable, Sendable {
         case .auroraCyan: return "極光青"
         case .nebulaViolet: return "星雲紫"
         case .sakuraPink: return "櫻花粉"
+        case .javisBlue: return "管家藍"
         }
     }
 }
@@ -469,8 +471,11 @@ final class LocalMediaStore: ObservableObject {
         self.indexURL = baseDirectory.appendingPathComponent("index.json")
         self.voiceSessionsURL = baseDirectory.appendingPathComponent("voice_sessions.json")
         try? FileManager.default.createDirectory(at: baseDirectory, withIntermediateDirectories: true)
+        print("[t] loadIndex start \(Date())")
         loadIndex()
+        print("[t] loadIndex done records=\(records.count) \(Date())")
         loadVoiceSessions()
+        print("[t] voiceSessions done count=\(voiceSessions.count) \(Date())")
     }
 
     func fileURL(for record: StoredMediaRecord) -> URL {
@@ -624,7 +629,13 @@ final class LocalMediaStore: ObservableObject {
     }
 
     func reloadVoiceSessions() {
-        loadVoiceSessions()
+        let url = voiceSessionsURL
+        Task.detached(priority: .utility) { [weak self] in
+            guard let data = try? Data(contentsOf: url),
+                  let decoded = try? JSONDecoder().decode([VoiceConversationSession].self, from: data)
+            else { return }
+            await MainActor.run { self?.voiceSessions = decoded }
+        }
     }
 
     /// Thread-safe helper used by background Siri AppIntents (`AskGeminiIntent`) so voice Q&A
