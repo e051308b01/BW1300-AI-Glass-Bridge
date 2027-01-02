@@ -39,6 +39,7 @@ final class BridgeViewModel: ObservableObject {
     let liveVoice = GeminiLiveVoiceEngine()
     let liveTranslate = GeminiLiveTranslateEngine()
     let interpreter = LiveInterpreterEngine()
+    let appleLocal = AppleLocalInterpreter()
     private let novatek = BWNovatekClient()
 
     // Navigation & UI state
@@ -330,6 +331,26 @@ final class BridgeViewModel: ObservableObject {
             self.interpreterSegments.append(seg)
             self.interpreterError = nil
             self.suggestLegacyInterpreterFallback = false
+        }
+
+        appleLocal.onCommitPair = { [weak self] sourceText, translatedText in
+            guard let self else { return }
+            let seg = InterpreterSegment(
+                sourceLanguage: self.interpreterSource,
+                targetLanguage: self.interpreterTarget,
+                sourceText: sourceText,
+                translatedText: translatedText.isEmpty ? nil : translatedText,
+                isTranslating: false
+            )
+            self.interpreterSegments.append(seg)
+            self.interpreterError = nil
+            if !self.interpreterMuted, !translatedText.isEmpty {
+                self.appleLocal.speak(translatedText)
+            }
+        }
+
+        appleLocal.onError = { [weak self] message in
+            self?.interpreterError = message
         }
 
         liveTranslate.onEngineError = { [weak self] message, suggestFallback in
@@ -1728,15 +1749,27 @@ final class BridgeViewModel: ObservableObject {
     // MARK: - Simultaneous Interpretation (Gemini 4 Live Translate + Legacy Fallback, Standalone Without Glasses)
 
     var isInterpreterRunning: Bool {
-        interpreterEngineMode == .geminiLiveTranslate ? liveTranslate.isRunning : interpreter.isRunning
+        switch interpreterEngineMode {
+        case .geminiLiveTranslate: return liveTranslate.isRunning
+        case .legacySpeech: return interpreter.isRunning
+        case .appleLocal: return appleLocal.isRunning
+        }
     }
 
     var isInterpreterStarting: Bool {
-        interpreterEngineMode == .geminiLiveTranslate ? liveTranslate.isConnecting : interpreter.isStarting
+        switch interpreterEngineMode {
+        case .geminiLiveTranslate: return liveTranslate.isConnecting
+        case .legacySpeech: return interpreter.isStarting
+        case .appleLocal: return false
+        }
     }
 
     var isInterpreterSpeaking: Bool {
-        interpreterEngineMode == .geminiLiveTranslate ? liveTranslate.isModelSpeaking : interpreter.isSpeaking
+        switch interpreterEngineMode {
+        case .geminiLiveTranslate: return liveTranslate.isModelSpeaking
+        case .legacySpeech: return interpreter.isSpeaking
+        case .appleLocal: return false
+        }
     }
 
     func openInterpreter() {
@@ -1762,6 +1795,7 @@ final class BridgeViewModel: ObservableObject {
             invalidateInterpreterRequests()
             liveTranslate.stop(deactivateAudioSession: false, userInitiated: true)
             interpreter.stop(deactivateAudioSession: false)
+            appleLocal.stop()
         } else {
             await startInterpreter()
         }
@@ -1773,10 +1807,11 @@ final class BridgeViewModel: ObservableObject {
         suggestLegacyInterpreterFallback = false
         interpreterSaveNotice = nil
 
-        guard let apiKey = KeychainStore.read(
+        let apiKey = KeychainStore.read(
             service: KeychainSecretKey.geminiService,
             account: KeychainSecretKey.geminiAccount
-        )?.trimmingCharacters(in: .whitespacesAndNewlines), !apiKey.isEmpty else {
+        )?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if interpreterEngineMode != .appleLocal, apiKey.isEmpty {
             interpreterError = "尚未設定 Gemini API Key，請先到「設定」頁輸入後即可開始同聲傳譯。"
             return
         }
@@ -1801,11 +1836,17 @@ final class BridgeViewModel: ObservableObject {
 
         case .legacySpeech:
             liveTranslate.stop(deactivateAudioSession: false, userInitiated: false)
+            appleLocal.stop()
             do {
                 try await interpreter.start(sourceLanguage: interpreterSource, headsetMode: interpreterHeadsetMode)
             } catch {
                 interpreterError = error.localizedDescription
             }
+
+        case .appleLocal:
+            liveTranslate.stop(deactivateAudioSession: false, userInitiated: false)
+            interpreter.stop(deactivateAudioSession: false)
+            await appleLocal.start(source: interpreterSource, target: interpreterTarget)
         }
     }
 
@@ -1815,6 +1856,7 @@ final class BridgeViewModel: ObservableObject {
         invalidateInterpreterRequests()
         liveTranslate.stop(deactivateAudioSession: false, userInitiated: false)
         interpreter.stop(deactivateAudioSession: false)
+        appleLocal.stop()
         interpreterError = nil
         suggestLegacyInterpreterFallback = false
         interpreterEngineMode = mode
@@ -1840,7 +1882,7 @@ final class BridgeViewModel: ObservableObject {
     }
 
     func setInterpreterSource(_ language: InterpreterLanguage) {
-        if language == interpreterTarget {
+        if language == interpreterTarget, interpreterEngineMode != .appleLocal {
             interpreterTarget = interpreterSource
         }
         interpreterSource = language
@@ -1848,7 +1890,7 @@ final class BridgeViewModel: ObservableObject {
     }
 
     func setInterpreterTarget(_ language: InterpreterLanguage) {
-        if language == interpreterSource {
+        if language == interpreterSource, interpreterEngineMode != .appleLocal {
             interpreterSource = interpreterTarget
         }
         interpreterTarget = language

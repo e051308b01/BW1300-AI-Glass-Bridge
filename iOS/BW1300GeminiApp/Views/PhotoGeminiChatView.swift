@@ -1351,12 +1351,12 @@ final class AudioOutputRouteMonitor: ObservableObject {
                 isAirPods = false
             }
         case .builtInSpeaker:
-            outputName = "iPhone 喇叭"
+            outputName = ProcessInfo.processInfo.isiOSAppOnMac ? "Mac 內建喇叭" : "iPhone 喇叭"
             symbol = "speaker.wave.2.fill"
             isAirPods = false
             isBuiltInSpeaker = true
         case .builtInReceiver:
-            outputName = "iPhone 聽筒"
+            outputName = ProcessInfo.processInfo.isiOSAppOnMac ? "Mac 內建喇叭" : "iPhone 聽筒"
             symbol = "iphone"
             isAirPods = false
             isBuiltInSpeaker = true
@@ -1469,7 +1469,8 @@ struct SimultaneousInterpreterSheetView: View {
         SimultaneousInterpreterContent(
             vm: vm,
             interpreter: vm.interpreter,
-            liveTranslate: vm.liveTranslate
+            liveTranslate: vm.liveTranslate,
+            appleLocal: vm.appleLocal
         )
     }
 }
@@ -1478,6 +1479,7 @@ private struct SimultaneousInterpreterContent: View {
     @ObservedObject var vm: BridgeViewModel
     @ObservedObject var interpreter: LiveInterpreterEngine
     @ObservedObject var liveTranslate: GeminiLiveTranslateEngine
+    @ObservedObject var appleLocal: AppleLocalInterpreter
     @AppStorage("bw1300.ios.interpreterDarkMode") private var darkMode = false
     @StateObject private var routeMonitor = AudioOutputRouteMonitor()
 
@@ -1486,27 +1488,51 @@ private struct SimultaneousInterpreterContent: View {
     }
 
     private var isRunning: Bool {
-        isLiveMode ? liveTranslate.isRunning : interpreter.isRunning
+        switch vm.interpreterEngineMode {
+        case .geminiLiveTranslate: return liveTranslate.isRunning
+        case .legacySpeech: return interpreter.isRunning
+        case .appleLocal: return appleLocal.isRunning
+        }
     }
 
     private var isStarting: Bool {
-        isLiveMode ? liveTranslate.isConnecting : interpreter.isStarting
+        switch vm.interpreterEngineMode {
+        case .geminiLiveTranslate: return liveTranslate.isConnecting
+        case .legacySpeech: return interpreter.isStarting
+        case .appleLocal: return false
+        }
     }
 
     private var isSpeaking: Bool {
-        isLiveMode ? liveTranslate.isModelSpeaking : interpreter.isSpeaking
+        switch vm.interpreterEngineMode {
+        case .geminiLiveTranslate: return liveTranslate.isModelSpeaking
+        case .legacySpeech: return interpreter.isSpeaking
+        case .appleLocal: return false
+        }
     }
 
     private var activeStatusText: String {
-        isLiveMode ? liveTranslate.statusText : interpreter.statusText
+        switch vm.interpreterEngineMode {
+        case .geminiLiveTranslate: return liveTranslate.statusText
+        case .legacySpeech: return interpreter.statusText
+        case .appleLocal: return appleLocal.statusText
+        }
     }
 
     private var activeLiveInput: String {
-        isLiveMode ? liveTranslate.liveInputTranscript : interpreter.livePartialText
+        switch vm.interpreterEngineMode {
+        case .geminiLiveTranslate: return liveTranslate.liveInputTranscript
+        case .legacySpeech: return interpreter.livePartialText
+        case .appleLocal: return appleLocal.livePartialText
+        }
     }
 
     private var activeLiveOutput: String {
-        isLiveMode ? liveTranslate.liveOutputTranscript : ""
+        switch vm.interpreterEngineMode {
+        case .geminiLiveTranslate: return liveTranslate.liveOutputTranscript
+        case .legacySpeech: return ""
+        case .appleLocal: return appleLocal.liveOutputText
+        }
     }
 
     private var topBackground: Color {
@@ -2167,6 +2193,8 @@ private struct SimultaneousInterpreterContent: View {
                     VStack(alignment: .leading, spacing: 14) {
                         if let summary = vm.interpreterSummary {
                             VStack(alignment: .leading, spacing: 8) {
+                                Color.clear.frame(height: 1).id("summary-top")
+                                    .onAppear { withAnimation { proxy.scrollTo("summary-top", anchor: .top) } }
                                 HStack {
                                     Label("Gemini 重點摘要", systemImage: "sparkles")
                                         .font(.caption.weight(.bold))
