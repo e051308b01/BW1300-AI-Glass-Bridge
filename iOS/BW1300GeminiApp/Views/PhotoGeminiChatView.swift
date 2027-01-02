@@ -987,23 +987,6 @@ private struct VoiceGeminiSheetContent: View {
                     )
                 }
                 .buttonStyle(.plain)
-
-                Button {
-                    liveVoice.liveGoogleSearchEnabled.toggle()
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: liveVoice.liveGoogleSearchEnabled ? "globe.asia.australia.fill" : "globe")
-                            .font(.caption2.weight(.semibold))
-                        Text("搜尋")
-                            .font(.caption.weight(.semibold))
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                    }
-                    .foregroundStyle(
-                        liveVoice.liveGoogleSearchEnabled
-                            ? (liveVoice.isConnected ? Color.secondary : Color.blue)
-                            : Color.secondary
-                    )
             }
                 Button {
                     liveVoice.liveGoogleSearchEnabled.toggle()
