@@ -844,6 +844,7 @@ private struct VoiceGeminiSheetContent: View {
     }
 
     private var startBar: some View {
+        HStack(spacing: 14) {
             if !ProcessInfo.processInfo.isiOSAppOnMac {
             Button {
                 toggleLiveCamera()
@@ -857,7 +858,6 @@ private struct VoiceGeminiSheetContent: View {
             .buttonStyle(.plain)
             .accessibilityLabel("視訊")
             }
-        HStack(spacing: 14) {
             Button {
                 Task { await vm.toggleGeminiLiveVoice() }
             } label: {
@@ -895,6 +895,7 @@ private struct VoiceGeminiSheetContent: View {
     }
 
     private var compactLiveBar: some View {
+        HStack(spacing: 18) {
             if !ProcessInfo.processInfo.isiOSAppOnMac {
             Button {
                 toggleLiveCamera()
@@ -908,7 +909,6 @@ private struct VoiceGeminiSheetContent: View {
             .buttonStyle(.plain)
             .accessibilityLabel("視訊")
             }
-        HStack(spacing: 18) {
             Button {
                 liveVoice.toggleMute()
             } label: {
