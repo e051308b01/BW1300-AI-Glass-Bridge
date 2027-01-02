@@ -3486,14 +3486,12 @@ final class GeminiLiveTranslateEngine: ObservableObject {
         }
 
         let inputNode = audioEngine.inputNode
+        try? inputNode.setVoiceProcessingEnabled(false)
         let outputFormat = inputNode.outputFormat(forBus: 0)
         let hardwareFormat = inputNode.inputFormat(forBus: 0)
         let tapFormat = hardwareFormat.sampleRate > 0 ? hardwareFormat : outputFormat
-        let micMuteMixer = AVAudioMixerNode()
-        micMuteMixer.outputVolume = 0
-        audioEngine.attach(micMuteMixer)
-        audioEngine.connect(inputNode, to: micMuteMixer, format: tapFormat)
-        audioEngine.connect(micMuteMixer, to: audioEngine.mainMixerNode, format: tapFormat)
+        // Mic is tap-only: never connect inputNode into the output graph,
+        // otherwise the system monitors the mic into the speaker/AirPods.
         let sess = AVAudioSession.sharedInstance()
         guard tapFormat.sampleRate > 0 && tapFormat.channelCount > 0 else {
             throw NSError(
