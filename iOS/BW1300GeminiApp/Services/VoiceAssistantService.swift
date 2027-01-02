@@ -149,7 +149,8 @@ final class VoiceAssistantService: NSObject, ObservableObject {
             inputNode.installTap(onBus: 0, bufferSize: 1024, format: nil) { [weak request] buffer, _ in
                 request?.append(buffer)
             }
-            audioEngine.prepare()
+        audioEngine.connect(audioEngine.mainMixerNode, to: audioEngine.outputNode, format: nil)
+        audioEngine.prepare()
             try audioEngine.start()
         }
 
@@ -751,10 +752,11 @@ final class LiveInterpreterEngine: NSObject, ObservableObject {
             }
             let router = bufferRouter
             inputNode.removeTap(onBus: 0)
-            inputNode.installTap(onBus: 0, bufferSize: 2048, format: nil) { buffer, _ in
+            inputNode.installTap(onBus: 0, bufferSize: 2048, format: hwFormat) { buffer, _ in
                 router.append(buffer)
             }
-            audioEngine.prepare()
+        audioEngine.connect(audioEngine.mainMixerNode, to: audioEngine.outputNode, format: nil)
+        audioEngine.prepare()
             try audioEngine.start()
         }
 
@@ -1026,11 +1028,17 @@ final class LiveInterpreterEngine: NSObject, ObservableObject {
         headsetMode: InterpreterHeadsetMode,
         fallbackSpeakerOnly: Bool
     ) async throws {
+        if ProcessInfo.processInfo.isiOSAppOnMac {
+            let session = AVAudioSession.sharedInstance()
+            try? session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker])
+            try? session.setActive(true)
+            return
+        }
         try await Task.detached(priority: .userInitiated) {
             let session = AVAudioSession.sharedInstance()
             try? session.setActive(false, options: .notifyOthersOnDeactivation)
             if fallbackSpeakerOnly || headsetMode == .speaker {
-                try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker])
+                try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker])
                 try? session.overrideOutputAudioPort(.speaker)
                 if let builtInMic = session.availableInputs?.first(where: { $0.portType == .builtInMic }) {
                     try? session.setPreferredInput(builtInMic)
@@ -2446,8 +2454,8 @@ final class GeminiLiveVoiceEngine: ObservableObject {
                 )
                 try? session.overrideOutputAudioPort(.none)
             }
-            if let builtInMic = session.availableInputs?.first(where: { $0.portType == .builtInMic }) {
-                try? session.setPreferredInput(builtInMic)
+            if let mic = session.availableInputs?.first(where: { $0.portType == .builtInMic }) ?? session.availableInputs?.first {
+                try? session.setPreferredInput(mic)
             }
             try session.setActive(true)
         }.value
@@ -2488,11 +2496,18 @@ final class GeminiLiveVoiceEngine: ObservableObject {
         let inputNode = audioEngine.inputNode
         let outputFormat = inputNode.outputFormat(forBus: 0)
         let hardwareFormat = inputNode.inputFormat(forBus: 0)
-        guard outputFormat.sampleRate > 0 && hardwareFormat.sampleRate > 0 && hardwareFormat.channelCount > 0 else {
+        let tapFormat = hardwareFormat.sampleRate > 0 ? hardwareFormat : outputFormat
+        let micMuteMixer = AVAudioMixerNode()
+        micMuteMixer.outputVolume = 0
+        audioEngine.attach(micMuteMixer)
+        audioEngine.connect(inputNode, to: micMuteMixer, format: tapFormat)
+        audioEngine.connect(micMuteMixer, to: audioEngine.mainMixerNode, format: tapFormat)
+        let sess = AVAudioSession.sharedInstance()
+        guard tapFormat.sampleRate > 0 && tapFormat.channelCount > 0 else {
             throw NSError(
                 domain: "BW1300GeminiLive",
                 code: 2,
-                userInfo: [NSLocalizedDescriptionKey: "找不到可用的麥克風輸入格式，請重新開啟即時對話。"]
+                userInfo: [NSLocalizedDescriptionKey: "麥克風格式異常 out=\(outputFormat.sampleRate)Hz/\(outputFormat.channelCount)ch hw=\(hardwareFormat.sampleRate)Hz/\(hardwareFormat.channelCount)ch"]
             )
         }
 
@@ -2513,7 +2528,7 @@ final class GeminiLiveVoiceEngine: ObservableObject {
         // Pass `format: nil` so CoreAudio binds to the bus's true live format even when AirPods/Bluetooth HFP
         // switches between 16 kHz / 24 kHz / 48 kHz; LiveAudioResampler dynamically adapts to each buffer's format.
         inputNode.removeTap(onBus: 0)
-        inputNode.installTap(onBus: 0, bufferSize: 2048, format: nil) { [weak self] buffer, _ in
+        inputNode.installTap(onBus: 0, bufferSize: 2048, format: tapFormat) { [weak self] buffer, _ in
             let echoGateActive = localSpeakerRoute.isBuiltInSpeaker && localPlayback.shouldSuppressMicForEcho()
             let (chunk, level) = localResampler.process(buffer: buffer, echoGateActive: echoGateActive)
             // Send audio chunk directly on wsQueue (NEVER blocking MainActor!).
@@ -2535,6 +2550,7 @@ final class GeminiLiveVoiceEngine: ObservableObject {
         }
 
         audioEngine.mainMixerNode.outputVolume = 1.0
+        audioEngine.connect(audioEngine.mainMixerNode, to: audioEngine.outputNode, format: nil)
         audioEngine.prepare()
         try audioEngine.start()
         updateSpeakerRouteState()
@@ -2638,6 +2654,9 @@ final class GeminiLiveTranslateEngine: ObservableObject {
 
     private let wsQueue = DispatchQueue(label: "bw1300.gemini.livetranslate.ws", qos: .userInitiated)
     private let audioEngine = AVAudioEngine()
+    private var macCaptureEngine: AVAudioEngine?
+    private let echoGateBox = LiveMuteBox()
+    private var echoGateHangover = 0
     private let resampler = LiveAudioResampler()
     private let playbackBuffer = LivePCMPlaybackBuffer()
     private let transportBox = LiveTransportBox()
@@ -3233,6 +3252,15 @@ final class GeminiLiveTranslateEngine: ObservableObject {
                 if self.isModelSpeaking != playing {
                     self.isModelSpeaking = playing
                 }
+                if ProcessInfo.processInfo.isiOSAppOnMac {
+                    if playing {
+                        self.echoGateBox.setMuted(true)
+                        self.echoGateHangover = 3
+                    } else if self.echoGateHangover > 0 {
+                        self.echoGateHangover -= 1
+                        if self.echoGateHangover == 0 { self.echoGateBox.setMuted(false) }
+                    }
+                }
             }
         }
     }
@@ -3342,6 +3370,13 @@ final class GeminiLiveTranslateEngine: ObservableObject {
         headsetMode: InterpreterHeadsetMode,
         fallbackSpeakerOnly: Bool
     ) async throws {
+        if ProcessInfo.processInfo.isiOSAppOnMac {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playAndRecord, mode: .default, options: [])
+            try session.setActive(true)
+            audioSessionActive = true
+            return
+        }
         try await Task.detached(priority: .userInitiated) {
             let session = AVAudioSession.sharedInstance()
             try? session.setActive(false, options: .notifyOthersOnDeactivation)
@@ -3403,10 +3438,61 @@ final class GeminiLiveTranslateEngine: ObservableObject {
         audioEngine.attach(renderSource)
         audioEngine.connect(renderSource, to: audioEngine.mainMixerNode, format: playbackFormat24k)
 
+        if ProcessInfo.processInfo.isiOSAppOnMac {
+            let capEngine = AVAudioEngine()
+            macCaptureEngine = capEngine
+            let capInput = capEngine.inputNode
+            let hw = capInput.inputFormat(forBus: 0)
+            let out = capInput.outputFormat(forBus: 0)
+            if out.sampleRate > 0 && out.channelCount > 0 {
+                resampler.configure(from: out)
+            } else if hw.sampleRate > 0 && hw.channelCount > 0 {
+                resampler.configure(from: hw)
+            }
+            let localResampler = resampler
+            let localTransport = transportBox
+            let localWSQueue = wsQueue
+            let localGate = echoGateBox
+            let sid = sessionID
+            capInput.installTap(onBus: 0, bufferSize: 2048, format: nil) { [weak self] buffer, _ in
+                if let ch = buffer.floatChannelData?[0] {
+                    var peak: Float = 0
+                    for i in 0..<Int(buffer.frameLength) { peak = max(peak, abs(ch[i])) }
+                }
+                let (chunk, level) = localResampler.process(buffer: buffer, echoGateActive: localGate.isMuted)
+                if level > 0.005 { print("[Mic] level=\(level) chunk=\(chunk?.count ?? 0)") }
+                if let chunk {
+                    localWSQueue.async { localTransport.sendAudioPCM16k(chunk) }
+                }
+                if level > 0.01 || chunk != nil {
+                    Task { @MainActor [weak self] in
+                        guard let self, self.sessionID == sid, self.isRunning else { return }
+                        let now = Date().timeIntervalSinceReferenceDate
+                        if now - self.lastLevelUpdateAt > 0.12 {
+                            self.lastLevelUpdateAt = now
+                            self.micLevel = level
+                        }
+                    }
+                }
+            }
+            audioEngine.prepare()
+            try audioEngine.start()
+            capEngine.prepare()
+            try capEngine.start()
+            return
+        }
+
         let inputNode = audioEngine.inputNode
         let outputFormat = inputNode.outputFormat(forBus: 0)
         let hardwareFormat = inputNode.inputFormat(forBus: 0)
-        guard outputFormat.sampleRate > 0 && hardwareFormat.sampleRate > 0 && hardwareFormat.channelCount > 0 else {
+        let tapFormat = hardwareFormat.sampleRate > 0 ? hardwareFormat : outputFormat
+        let micMuteMixer = AVAudioMixerNode()
+        micMuteMixer.outputVolume = 0
+        audioEngine.attach(micMuteMixer)
+        audioEngine.connect(inputNode, to: micMuteMixer, format: tapFormat)
+        audioEngine.connect(micMuteMixer, to: audioEngine.mainMixerNode, format: tapFormat)
+        let sess = AVAudioSession.sharedInstance()
+        guard tapFormat.sampleRate > 0 && tapFormat.channelCount > 0 else {
             throw NSError(
                 domain: "BW1300GeminiLiveTranslate",
                 code: 2,
@@ -3428,8 +3514,13 @@ final class GeminiLiveTranslateEngine: ObservableObject {
         let sid = sessionID
 
         inputNode.removeTap(onBus: 0)
-        inputNode.installTap(onBus: 0, bufferSize: 2048, format: nil) { [weak self] buffer, _ in
+        inputNode.installTap(onBus: 0, bufferSize: 2048, format: tapFormat) { [weak self] buffer, _ in
+            if let ch = buffer.floatChannelData?[0] {
+                var peak: Float = 0
+                for i in 0..<Int(buffer.frameLength) { peak = max(peak, abs(ch[i])) }
+            }
             let (chunk, level) = localResampler.process(buffer: buffer)
+            if level > 0.005 { print("[Mic] level=\(level) chunk=\(chunk?.count ?? 0)") }
             if let chunk {
                 localWSQueue.async {
                     localTransport.sendAudioPCM16k(chunk)
@@ -3447,11 +3538,17 @@ final class GeminiLiveTranslateEngine: ObservableObject {
             }
         }
 
+        audioEngine.connect(audioEngine.mainMixerNode, to: audioEngine.outputNode, format: nil)
         audioEngine.prepare()
         try audioEngine.start()
     }
 
     private func teardownAudioEngine(deactivateSession: Bool) {
+        if let cap = macCaptureEngine {
+            cap.inputNode.removeTap(onBus: 0)
+            if cap.isRunning { cap.stop() }
+            macCaptureEngine = nil
+        }
         if audioEngine.isRunning {
             audioEngine.stop()
         }

@@ -846,18 +846,6 @@ private struct VoiceGeminiSheetContent: View {
     private var startBar: some View {
         HStack(spacing: 14) {
             Button {
-                toggleLiveCamera()
-            } label: {
-                Image(systemName: isLiveCameraOn ? "video.fill" : "video")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(isLiveCameraOn ? Color.white : Color.primary)
-                    .frame(width: 44, height: 44)
-                    .background(isLiveCameraOn ? Color.green : Color(.secondarySystemGroupedBackground), in: Circle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("視訊")
-
-            Button {
                 Task { await vm.toggleGeminiLiveVoice() }
             } label: {
                 Label("開始對話", systemImage: "waveform")
@@ -895,18 +883,6 @@ private struct VoiceGeminiSheetContent: View {
 
     private var compactLiveBar: some View {
         HStack(spacing: 18) {
-            Button {
-                toggleLiveCamera()
-            } label: {
-                Image(systemName: isLiveCameraOn ? "video.fill" : "video")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(isLiveCameraOn ? Color.white : Color.primary)
-                    .frame(width: 44, height: 44)
-                    .background(isLiveCameraOn ? Color.green : Color(.secondarySystemGroupedBackground), in: Circle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("視訊")
-
             Button {
                 liveVoice.toggleMute()
             } label: {
@@ -964,27 +940,6 @@ private struct VoiceGeminiSheetContent: View {
 
             // Row 2: 3 spacious single-line option pills (Camera, Search, Voice)
             HStack(spacing: 8) {
-                Button {
-                    toggleLiveCamera()
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: isLiveCameraOn ? "video.fill" : "video")
-                            .font(.caption2.weight(.semibold))
-                        Text("鏡頭")
-                            .font(.caption.weight(.semibold))
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                    }
-                    .foregroundStyle(isLiveCameraOn ? Color.white : Color.primary)
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 6)
-                    .background(
-                        isLiveCameraOn ? Color.green : Color(.tertiarySystemFill),
-                        in: Capsule()
-                    )
-                }
-                .buttonStyle(.plain)
-
                 Button {
                     liveVoice.liveGoogleSearchEnabled.toggle()
                 } label: {
@@ -2431,6 +2386,8 @@ private struct VIVEEPetTabContent: View {
     @State private var heartFloatActive = false
     @State private var interactionToken = 0
     @State private var showStageHint = true
+    @State private var roamOffset: CGSize = .zero
+    @State private var roamBubble: String? = nil
     @State private var javisBreathe = false
 
     private var auraColor: Color {
@@ -2473,6 +2430,7 @@ private struct VIVEEPetTabContent: View {
             VStack(spacing: 0) {
                 if !liveVoice.isConnected && !liveVoice.isConnecting {
                     companionModeBar
+                        .frame(maxWidth: 680)
                         .padding(.horizontal, 16)
                         .padding(.top, 2)
                         .padding(.bottom, 6)
@@ -2503,6 +2461,8 @@ private struct VIVEEPetTabContent: View {
                             }
 
                     }
+                    .frame(maxWidth: 680)
+                    .frame(maxWidth: .infinity)
                     .padding(.horizontal, 16)
                     .padding(.top, 2)
                     .padding(.bottom, 12)
@@ -2729,8 +2689,20 @@ private struct VIVEEPetTabContent: View {
                     vm.handleVIVEEPeekOut()
                 }
             )
-            .frame(maxWidth: .infinity)
-            .frame(height: (liveVoice.isConnected || liveVoice.isConnecting) ? 480 : 260)
+            .frame(width: 560, height: 560)
+            .offset(roamOffset)
+
+            if let roamBubble {
+                Text(roamBubble)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(.ultraThinMaterial, in: Capsule())
+                    .offset(x: roamOffset.width, y: roamOffset.height - 150)
+                    .transition(.opacity.combined(with: .scale(scale: 0.85)))
+                    .allowsHitTesting(false)
+            }
 
             // Top overlay: Affinity pill (left) + Season & 3D Headwear Wardrobe menu (right)
             VStack {
@@ -2897,9 +2869,35 @@ private struct VIVEEPetTabContent: View {
             }
         }
         .frame(maxWidth: .infinity)
-        .frame(height: (liveVoice.isConnected || liveVoice.isConnecting) ? 480 : 260)
+        .frame(height: (liveVoice.isConnected || liveVoice.isConnecting) ? 560 : 960)
         .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
         .shadow(color: Color.black.opacity(0.10), radius: 10, x: 0, y: 5)
+        .task { await roamLoop() }
+    }
+
+    // EVE 漂移: 大部分慢慢飄, 偶爾衝刺, 偶爾冒一句泡泡; 對話時回中央
+    private func roamLoop() async {
+        while !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: UInt64.random(in: 4_000_000_000...7_000_000_000))
+            if Task.isCancelled { return }
+            if liveVoice.isConnected || liveVoice.isConnecting {
+                withAnimation(.easeInOut(duration: 1.2)) { roamOffset = .zero; roamBubble = nil }
+                continue
+            }
+            let dash = Int.random(in: 1...4) == 1
+            let target = CGSize(width: CGFloat.random(in: -170...170),
+                                height: CGFloat.random(in: -190...190))
+            withAnimation(dash ? .spring(response: 0.75, dampingFraction: 0.62)
+                               : .easeInOut(duration: Double.random(in: 3.5...5.5))) {
+                roamOffset = target
+            }
+            if Int.random(in: 1...3) == 1, let line = vm.viveeState.persona.idleLines.randomElement() {
+                try? await Task.sleep(nanoseconds: 900_000_000)
+                withAnimation(.easeOut(duration: 0.35)) { roamBubble = line }
+                try? await Task.sleep(nanoseconds: 4_000_000_000)
+                withAnimation(.easeIn(duration: 0.4)) { roamBubble = nil }
+            }
+        }
     }
 
     private var speechBubbleCard: some View {
@@ -3035,41 +3033,6 @@ private struct VIVEEPetTabContent: View {
         let hasTypedText = !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 
         return HStack(spacing: 8) {
-            Button {
-                interactionToken += 1
-                Task { await vm.lookThroughGlassesWithVIVEE() }
-            } label: {
-                Group {
-                    if vm.isCapturingBLEPhoto {
-                        ProgressView()
-                            .controlSize(.small)
-                    } else {
-                        Image(systemName: "eyeglasses")
-                            .font(.subheadline.weight(.semibold))
-                    }
-                }
-                .foregroundStyle(.primary)
-                .frame(width: 38, height: 38)
-                .background(Color(.tertiarySystemGroupedBackground), in: Circle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("眼鏡拍照")
-            .disabled(vm.isVIVEETalking || vm.isCapturingBLEPhoto)
-
-            Button {
-                interactionToken += 1
-                showVIVEEPhoneCamera = true
-            } label: {
-                Image(systemName: "camera.fill")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.primary)
-                    .frame(width: 38, height: 38)
-                    .background(Color(.tertiarySystemGroupedBackground), in: Circle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("手機拍照")
-            .disabled(vm.isVIVEETalking || vm.isCapturingBLEPhoto)
-
             Text(vm.isVIVEELiveActive
                  ? (liveVoice.isConnecting ? "連線中..." : "語音聊進行中，先生請說。")
                  : "按右邊麥克風開始語音聊")
@@ -3613,7 +3576,7 @@ private struct VIVEESceneKit3DView: UIViewRepresentable {
             cameraNode.camera = camera
             cameraNode.position = compactMode
                 ? SCNVector3(Float(0), Float(0.20), Float(4.45))
-                : SCNVector3(Float(0), Float(0.24), Float(5.15))
+                : SCNVector3(Float(0), Float(0.24), Float(9.20))
             scene.rootNode.addChildNode(cameraNode)
 
             // Studio 3-point + warm fill lighting for rich 3D ceramic gloss against seasonal skies
