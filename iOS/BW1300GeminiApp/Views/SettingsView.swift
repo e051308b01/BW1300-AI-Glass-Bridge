@@ -172,16 +172,6 @@ private struct SettingsContent: View {
                     }
                 }
 
-                if #available(iOS 27, *) {
-                    Section {
-                        NavigationLink {
-                            AppleLiveTranslateView()
-                        } label: {
-                            Label("本機同傳（驗證）", systemImage: "captions.bubble")
-                        }
-                    }
-                }
-
                 Section {
                     NavigationLink {
                         DeveloperDiagnosticsView(vm: vm, ble: ble)
