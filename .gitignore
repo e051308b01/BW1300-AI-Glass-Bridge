@@ -26,3 +26,4 @@ __pycache__/
 *.pyc
 AnalysisCache/
 BW1300_Test_Downloads/
+*.xcuserstate

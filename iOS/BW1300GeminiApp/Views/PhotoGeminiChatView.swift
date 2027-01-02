@@ -563,16 +563,17 @@ private struct VoiceGeminiSheetContent: View {
         NavigationStack {
             VStack(spacing: 0) {
 
-                if useLiveMode && isLiveCameraOn {
-                    liveCameraCard
-                        .padding(.horizontal, 14)
-                        .padding(.top, 8)
-                        .padding(.bottom, 4)
-                        .transition(.move(edge: .top).combined(with: .opacity))
+                ZStack(alignment: .topTrailing) {
+                    subtitleArea
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    if isLiveCameraOn {
+                        liveCameraCard
+                            .padding(.top, 8)
+                            .padding(.trailing, 14)
+                            .transition(.scale.combined(with: .opacity))
+                    }
                 }
-
-                subtitleArea
-                    .frame(maxHeight: .infinity)
+                .frame(maxHeight: .infinity)
 
                 if liveVoice.isConnected || liveVoice.isConnecting {
                     compactLiveBar
@@ -581,7 +582,6 @@ private struct VoiceGeminiSheetContent: View {
                 }
             }
             .background(Color(.systemGroupedBackground))
-            .navigationTitle("語音聊")
             .navigationBarTitleDisplayMode(.inline)
             .onAppear {
                 wireVoiceCallbacks()
@@ -648,7 +648,7 @@ private struct VoiceGeminiSheetContent: View {
     private var liveCameraCard: some View {
         ZStack {
             PhoneCameraPreviewLayerView(session: phoneCamera.session, fillScreen: true)
-                .frame(height: 215)
+                .frame(width: 118, height: 158)
                 .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
 
             VStack {
@@ -702,7 +702,7 @@ private struct VoiceGeminiSheetContent: View {
                     .padding(12)
             }
         }
-        .frame(height: 215)
+        .frame(width: 118, height: 158)
         .shadow(color: Color.black.opacity(0.14), radius: 10, x: 0, y: 4)
     }
 
@@ -830,6 +830,13 @@ private struct VoiceGeminiSheetContent: View {
                     .multilineTextAlignment(.center)
                     .lineLimit(3)
             }
+            if let err = liveVoice.lastErrorMessage ?? vm.lastErrorMessage {
+                Text(err)
+                    .font(.footnote)
+                    .foregroundStyle(.red.opacity(0.85))
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 8)
+            }
             Spacer()
         }
         .padding(.horizontal, 24)
@@ -863,6 +870,11 @@ private struct VoiceGeminiSheetContent: View {
             .buttonStyle(.plain)
 
             Menu {
+                Button {
+                    vm.cycleVIVEEShellTheme()
+                } label: {
+                    Label("換殼主題", systemImage: "paintpalette")
+                }
                 Toggle(isOn: $liveVoice.liveGoogleSearchEnabled) {
                     Label("Google 搜尋", systemImage: "globe")
                 }
@@ -883,6 +895,18 @@ private struct VoiceGeminiSheetContent: View {
 
     private var compactLiveBar: some View {
         HStack(spacing: 18) {
+            Button {
+                toggleLiveCamera()
+            } label: {
+                Image(systemName: isLiveCameraOn ? "video.fill" : "video")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(isLiveCameraOn ? Color.white : Color.primary)
+                    .frame(width: 44, height: 44)
+                    .background(isLiveCameraOn ? Color.green : Color(.secondarySystemGroupedBackground), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("視訊")
+
             Button {
                 liveVoice.toggleMute()
             } label: {
@@ -2458,9 +2482,6 @@ private struct VIVEEPetTabContent: View {
                     ExplorerMapContent(vm: vm, explorer: explorer, voice: voice, isEmbedded: true)
                 } else {
                     VStack(spacing: 10) {
-                            if !liveVoice.isConnected && !liveVoice.isConnecting {
-                                personaHeaderRow
-                            }
                             pet3DStageCard
                             VoiceGeminiSheetView()
                                 .environmentObject(vm)
@@ -2489,38 +2510,7 @@ private struct VIVEEPetTabContent: View {
                 }
             }
             .background(Color(.systemGroupedBackground))
-            .navigationTitle(vm.viveeState.displayName)
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    HStack(spacing: 10) {
-                        Button {
-                            vm.cycleVIVEEShellTheme()
-                        } label: {
-                            Circle()
-                                .fill(auraColor)
-                                .frame(width: 18, height: 18)
-                                .overlay(
-                                    Circle().stroke(Color(.separator), lineWidth: 1)
-                                )
-                        }
-                        .buttonStyle(.plain)
-
-                        Button {
-                            showMemorySheet = true
-                        } label: {
-                            HStack(spacing: 3) {
-                                Image(systemName: "brain.head.profile")
-                                if !vm.viveeState.memories.isEmpty {
-                                    Text("\(vm.viveeState.memories.count)")
-                                        .font(.caption2.weight(.bold))
-                                        .fixedSize(horizontal: true, vertical: false)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
             .sheet(isPresented: $showMemorySheet) {
                 VIVEEMemorySheet(vm: vm, auraColor: auraColor)
             }
@@ -2651,7 +2641,7 @@ private struct VIVEEPetTabContent: View {
                 ForEach(VIVEEPersona.allCases) { persona in
                     Button {
                         interactionToken += 1
-                        vm.selectVIVEEPersona(persona, announceAsBlindBox: false)
+                        vm.selectVIVEEPersona(persona, announceAsBlindBox: false, speakGreeting: false)
                     } label: {
                         if vm.viveeState.persona == persona {
                             Label(persona.name, systemImage: "checkmark")
@@ -2767,6 +2757,25 @@ private struct VIVEEPetTabContent: View {
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
                     .background(Color.black.opacity(0.32), in: Capsule())
+
+                    Button {
+                        showMemorySheet = true
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "brain.head.profile")
+                                .font(.caption.weight(.semibold))
+                            if !vm.viveeState.memories.isEmpty {
+                                Text("\(vm.viveeState.memories.count)")
+                                    .font(.caption2.weight(.bold))
+                            }
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Color.black.opacity(0.32), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("記憶")
 
                     Spacer()
 

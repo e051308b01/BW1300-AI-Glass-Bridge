@@ -412,15 +412,12 @@ final class BridgeViewModel: ObservableObject {
 
     /// Called whenever user switches back from iOS Wi-Fi Settings (or opens the app).
     func handleAppBecameActive() async {
-        print("[t] becameActive start \(Date())")
         mediaStore.reloadVoiceSessions()
-        print("[t] reload done \(Date())")
         ble.startAutoConnect(devicePrefix: bleDevicePrefix)
         guard !showRTSPLivePreview, Date() >= suppressAutoSyncUntil else {
             return
         }
         // Silently probe 192.168.1.254 with short timeout to detect glasses Wi-Fi automatically.
-        print("[t] probe start \(Date())")
         let quickProbeClient = makeQuickProbeClient()
         if let items = try? await quickProbeClient.fetchMediaList() {
             isOnGlassesWiFi = true
@@ -853,16 +850,25 @@ final class BridgeViewModel: ObservableObject {
         }
         voice.resetAudioRoute()
 
+        // 讓 Javis 知道使用者大概在哪：刷新一次定位，轉成地名放進開場設定
+        explorer.refreshOneShotLocation()
+        if explorer.currentLocation == nil {
+            try? await Task.sleep(nanoseconds: 800_000_000)
+        }
+        let placeName = await explorer.resolveCurrentPlaceName()
+        let locationRule = placeName.map { "使用者目前位置大約在\($0)。回答天氣、附近地點、交通這類問題時，直接用這個位置，不用再問使用者在哪裡；除非他主動問，不要每次都唸出位置。" } ?? ""
+
         let onGlassesSubnet = isOnGlassesWiFi && (BWNovatekClient.localWiFiIPv4Address()?.hasPrefix("192.168.1.") == true)
         let useSearch = liveVoice.liveGoogleSearchEnabled
         let searchRule = useSearch
-            ? "你具備即時 Google 搜尋工具，當使用者詢問最新展覽、新聞、天氣、價格、營業時間或任何即時資訊時，請直接呼叫 Google 搜尋查詢最新結果後自然回答。"
+            ? "你具備即時 Google 搜尋工具。只要問題涉及天氣、新聞、展覽、價格、營業時間或任何即時資訊，你必須先呼叫 Google 搜尋查詢，再根據結果回答；搜尋時把使用者位置一起放進查詢。絕對不要說你不知道即時資訊，也不要叫使用者自己去看窗外或自己查。"
             : ""
         let systemPrompt = """
         你是一位透過智慧眼鏡、耳機或手機與使用者即時對話的 AI 語音與視覺夥伴。
         請一律使用自然、口語、親切的台灣繁體中文回答（若使用者改講其他語言，則配合該語言回答）。
         若使用者開啟相機畫面，你會即時看到眼前的影像，請直接針對畫面中的物體、文字或場景自然互動，不用要求對方重新拍照。
         \(searchRule)
+        \(locationRule)
         回答請簡短流暢、像真人聊天一樣，不要唸出 Markdown 符號、星號或條列編號，重點控制在 2 到 4 句內，方便隨時互動與打斷。
         """
 
@@ -2234,7 +2240,7 @@ final class BridgeViewModel: ObservableObject {
         selectVIVEEPersona(all[nextIdx], announceAsBlindBox: true)
     }
 
-    func selectVIVEEPersona(_ persona: VIVEEPersona, announceAsBlindBox: Bool = false) {
+    func selectVIVEEPersona(_ persona: VIVEEPersona, announceAsBlindBox: Bool = false, speakGreeting: Bool = true) {
         viveeError = nil
         viveeState.personaIndex = persona.rawValue
         viveeHeartBurstID += 1
@@ -2248,7 +2254,7 @@ final class BridgeViewModel: ObservableObject {
         setVIVEETemporaryMood(.happy, durationSeconds: 3.0)
         if isVIVEELiveActive {
             Task { await restartVIVEELiveVoice() }
-        } else if autoSpeakAnswers {
+        } else if autoSpeakAnswers && speakGreeting {
             voice.speak(greeting, pitchMultiplier: persona.pitch)
         }
     }

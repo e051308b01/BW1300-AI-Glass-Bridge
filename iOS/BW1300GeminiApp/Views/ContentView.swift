@@ -78,16 +78,7 @@ struct ContentView: View {
             .padding(.bottom, 4)
             .background(.ultraThinMaterial)
         }
-        .task {
-            var tick = 0
-            while !Task.isCancelled {
-                tick += 1
-                print("[heartbeat] \(tick) \(Date()) tab=\(vm.selectedTab) voice=\(vm.showVoiceAssistant) cam=\(vm.showQuickCamera) interp=\(vm.showInterpreter) rtsp=\(vm.showRTSPLivePreview) map=\(vm.showExplorerMap)")
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
-            }
-        }
         .onChange(of: scenePhase) { _, phase in
-            print("[t] scenePhase \(phase) \(Date())")
             switch phase {
             case .active:
                 Task { await vm.handleAppBecameActive() }

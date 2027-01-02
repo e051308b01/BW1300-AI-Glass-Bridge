@@ -471,11 +471,8 @@ final class LocalMediaStore: ObservableObject {
         self.indexURL = baseDirectory.appendingPathComponent("index.json")
         self.voiceSessionsURL = baseDirectory.appendingPathComponent("voice_sessions.json")
         try? FileManager.default.createDirectory(at: baseDirectory, withIntermediateDirectories: true)
-        print("[t] loadIndex start \(Date())")
         loadIndex()
-        print("[t] loadIndex done records=\(records.count) \(Date())")
         loadVoiceSessions()
-        print("[t] voiceSessions done count=\(voiceSessions.count) \(Date())")
     }
 
     func fileURL(for record: StoredMediaRecord) -> URL {

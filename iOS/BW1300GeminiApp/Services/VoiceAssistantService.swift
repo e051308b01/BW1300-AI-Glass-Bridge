@@ -2318,7 +2318,7 @@ final class GeminiLiveVoiceEngine: ObservableObject {
         if lower.contains("inactivity") {
             friendly = "因超過 2 分鐘未說話，Gemini Live 已自動休眠斷線，點按鈕即可重新開始。"
         } else if lower.contains("quota") || lower.contains("resource_exhausted") || lower.contains("429") || lower.contains("rate") {
-            friendly = "免費方案目前達到即時語音配額上限，請稍候片刻再試，或暫時切換到「傳統問答」模式。"
+            friendly = "免費方案即時語音配額已達上限，請稍候再試；若常發生，可在 Google AI Studio 查看配額或升級方案。"
         } else if lower.contains("api key") || lower.contains("permission") || lower.contains("unauthorized") {
             friendly = "API Key 驗證未通過或尚未支援 \(activeModel)：\(reason)"
         } else if lower.contains("not found") || lower.contains("unsupported") {
