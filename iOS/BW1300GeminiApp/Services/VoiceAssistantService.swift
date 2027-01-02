@@ -484,6 +484,7 @@ enum InterpreterLanguage: String, CaseIterable, Identifiable, Codable, Sendable 
 enum InterpreterEngineMode: String, CaseIterable, Identifiable, Codable, Sendable {
     case geminiLiveTranslate
     case legacySpeech
+    case appleLocal
 
     var id: String { rawValue }
 
@@ -491,6 +492,7 @@ enum InterpreterEngineMode: String, CaseIterable, Identifiable, Codable, Sendabl
         switch self {
         case .geminiLiveTranslate: return "Gemini Live 直譯（推薦）"
         case .legacySpeech: return "系統辨識（備援）"
+        case .appleLocal: return "Apple 本機同傳（離線）"
         }
     }
 
@@ -498,6 +500,7 @@ enum InterpreterEngineMode: String, CaseIterable, Identifiable, Codable, Sendabl
         switch self {
         case .geminiLiveTranslate: return "Live 直譯"
         case .legacySpeech: return "備援辨識"
+        case .appleLocal: return "本機同傳"
         }
     }
 }
