@@ -844,6 +844,19 @@ private struct VoiceGeminiSheetContent: View {
     }
 
     private var startBar: some View {
+            if !ProcessInfo.processInfo.isiOSAppOnMac {
+            Button {
+                toggleLiveCamera()
+            } label: {
+                Image(systemName: isLiveCameraOn ? "video.fill" : "video")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(isLiveCameraOn ? Color.white : Color.primary)
+                    .frame(width: 44, height: 44)
+                    .background(isLiveCameraOn ? Color.green : Color(.secondarySystemGroupedBackground), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("視訊")
+            }
         HStack(spacing: 14) {
             Button {
                 Task { await vm.toggleGeminiLiveVoice() }
@@ -882,6 +895,19 @@ private struct VoiceGeminiSheetContent: View {
     }
 
     private var compactLiveBar: some View {
+            if !ProcessInfo.processInfo.isiOSAppOnMac {
+            Button {
+                toggleLiveCamera()
+            } label: {
+                Image(systemName: isLiveCameraOn ? "video.fill" : "video")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(isLiveCameraOn ? Color.white : Color.primary)
+                    .frame(width: 44, height: 44)
+                    .background(isLiveCameraOn ? Color.green : Color(.secondarySystemGroupedBackground), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("視訊")
+            }
         HStack(spacing: 18) {
             Button {
                 liveVoice.toggleMute()
@@ -940,6 +966,45 @@ private struct VoiceGeminiSheetContent: View {
 
             // Row 2: 3 spacious single-line option pills (Camera, Search, Voice)
             HStack(spacing: 8) {
+            if !ProcessInfo.processInfo.isiOSAppOnMac {
+                Button {
+                    toggleLiveCamera()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: isLiveCameraOn ? "video.fill" : "video")
+                            .font(.caption2.weight(.semibold))
+                        Text("鏡頭")
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .foregroundStyle(isLiveCameraOn ? Color.white : Color.primary)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 6)
+                    .background(
+                        isLiveCameraOn ? Color.green : Color(.tertiarySystemFill),
+                        in: Capsule()
+                    )
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    liveVoice.liveGoogleSearchEnabled.toggle()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: liveVoice.liveGoogleSearchEnabled ? "globe.asia.australia.fill" : "globe")
+                            .font(.caption2.weight(.semibold))
+                        Text("搜尋")
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .foregroundStyle(
+                        liveVoice.liveGoogleSearchEnabled
+                            ? (liveVoice.isConnected ? Color.secondary : Color.blue)
+                            : Color.secondary
+                    )
+            }
                 Button {
                     liveVoice.liveGoogleSearchEnabled.toggle()
                 } label: {
@@ -3061,6 +3126,42 @@ private struct VIVEEPetTabContent: View {
         let hasTypedText = !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 
         return HStack(spacing: 8) {
+            if !ProcessInfo.processInfo.isiOSAppOnMac {
+            Button {
+                interactionToken += 1
+                Task { await vm.lookThroughGlassesWithVIVEE() }
+            } label: {
+                Group {
+                    if vm.isCapturingBLEPhoto {
+                        ProgressView()
+                            .controlSize(.small)
+                    } else {
+                        Image(systemName: "eyeglasses")
+                            .font(.subheadline.weight(.semibold))
+                    }
+                }
+                .foregroundStyle(.primary)
+                .frame(width: 38, height: 38)
+                .background(Color(.tertiarySystemGroupedBackground), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("眼鏡拍照")
+            .disabled(vm.isVIVEETalking || vm.isCapturingBLEPhoto)
+
+            Button {
+                interactionToken += 1
+                showVIVEEPhoneCamera = true
+            } label: {
+                Image(systemName: "camera.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .frame(width: 38, height: 38)
+                    .background(Color(.tertiarySystemGroupedBackground), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("手機拍照")
+            .disabled(vm.isVIVEETalking || vm.isCapturingBLEPhoto)
+            }
             Text(vm.isVIVEELiveActive
                  ? (liveVoice.isConnecting ? "連線中..." : "語音聊進行中，先生請說。")
                  : "按右邊麥克風開始語音聊")

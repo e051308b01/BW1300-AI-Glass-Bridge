@@ -3517,13 +3517,8 @@ final class GeminiLiveTranslateEngine: ObservableObject {
         let sid = sessionID
 
         inputNode.removeTap(onBus: 0)
-        inputNode.installTap(onBus: 0, bufferSize: 2048, format: tapFormat) { [weak self] buffer, _ in
-            if let ch = buffer.floatChannelData?[0] {
-                var peak: Float = 0
-                for i in 0..<Int(buffer.frameLength) { peak = max(peak, abs(ch[i])) }
-            }
+        inputNode.installTap(onBus: 0, bufferSize: 2048, format: nil) { [weak self] buffer, _ in
             let (chunk, level) = localResampler.process(buffer: buffer)
-            if level > 0.005 { print("[Mic] level=\(level) chunk=\(chunk?.count ?? 0)") }
             if let chunk {
                 localWSQueue.async {
                     localTransport.sendAudioPCM16k(chunk)
@@ -3541,7 +3536,6 @@ final class GeminiLiveTranslateEngine: ObservableObject {
             }
         }
 
-        audioEngine.connect(audioEngine.mainMixerNode, to: audioEngine.outputNode, format: nil)
         audioEngine.prepare()
         try audioEngine.start()
     }
