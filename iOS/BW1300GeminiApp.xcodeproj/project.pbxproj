@@ -23,6 +23,7 @@
 		C51CFB5430E2A14D001711B1 /* ExplorationCardModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = C51CFB4F30E2A14D001711B1 /* ExplorationCardModels.swift */; };
 		C51CFB5530E2A14D001711B1 /* ExplorationCardCanvasView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C51CFB4E30E2A14D001711B1 /* ExplorationCardCanvasView.swift */; };
 		C51CFB5630E2A14D001711B1 /* ExplorationRoutePrivacyMask.swift in Sources */ = {isa = PBXBuildFile; fileRef = C51CFB5130E2A14D001711B1 /* ExplorationRoutePrivacyMask.swift */; };
+		C5FE9F4030E8A66B00FD6D30 /* AppleLiveTranslate.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5FE9F3F30E8A66B00FD6D30 /* AppleLiveTranslate.swift */; };
 		C991C2105F0B97DBA89C09DA /* VisionOCRService.swift in Sources */ = {isa = PBXBuildFile; fileRef = D6DF45AAE61878C9F6E80536 /* VisionOCRService.swift */; };
 		D4D05C17DAFF866624B3DBFD /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9702D0A8DF89179EED5E5189 /* SettingsView.swift */; };
 		D53AFDDCBA6DA919A2EB74C8 /* GeminiGalleryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 01205C0A449BA41F02D6E96B /* GeminiGalleryView.swift */; };
@@ -43,6 +44,7 @@
 		C51CFB4F30E2A14D001711B1 /* ExplorationCardModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExplorationCardModels.swift; sourceTree = "<group>"; };
 		C51CFB5030E2A14D001711B1 /* ExplorationCardShareSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExplorationCardShareSheet.swift; sourceTree = "<group>"; };
 		C51CFB5130E2A14D001711B1 /* ExplorationRoutePrivacyMask.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExplorationRoutePrivacyMask.swift; sourceTree = "<group>"; };
+		C5FE9F3F30E8A66B00FD6D30 /* AppleLiveTranslate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleLiveTranslate.swift; sourceTree = "<group>"; };
 		D6DF45AAE61878C9F6E80536 /* VisionOCRService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VisionOCRService.swift; sourceTree = "<group>"; };
 		E17B711D5FE172D58E223664 /* SharedCore */ = {isa = PBXFileReference; lastKnownFileType = folder; name = SharedCore; path = ../SharedCore; sourceTree = SOURCE_ROOT; };
 		E3CFDF4F943FBB1E102F3C0B /* GlassesSyncView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GlassesSyncView.swift; sourceTree = "<group>"; };
@@ -102,6 +104,7 @@
 		B95709E7DA482EC968994C60 = {
 			isa = PBXGroup;
 			children = (
+				C5FE9F3F30E8A66B00FD6D30 /* AppleLiveTranslate.swift */,
 				C51CFB5230E2A14D001711B1 /* ExplorationCard */,
 				7B0FC610C6F31E0A6841F3C5 /* BW1300GeminiApp */,
 				B63755A9137EFFDB843C1A27 /* Packages */,
@@ -233,6 +236,7 @@
 				99B2F2B65A65ACC9E35A2C78 /* GlassesWiFiManager.swift in Sources */,
 				75DCB63033A8D6963C927175 /* KeychainStore.swift in Sources */,
 				68C99DD5FAAB226C8F073ADA /* LocalMediaStore.swift in Sources */,
+				C5FE9F4030E8A66B00FD6D30 /* AppleLiveTranslate.swift in Sources */,
 				3C5B9276C1DFAAA1A476DF25 /* PhotoGeminiChatView.swift in Sources */,
 				D4D05C17DAFF866624B3DBFD /* SettingsView.swift in Sources */,
 				C991C2105F0B97DBA89C09DA /* VisionOCRService.swift in Sources */,
